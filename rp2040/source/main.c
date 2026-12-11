@@ -12,8 +12,8 @@ int main(void)
     for (;;)
     {
         gpio_put(led_pin, 1);
-        sleep_ms(500);
+        sleep_ms(200);
         gpio_put(led_pin, 0);
-        sleep_ms(500);
+        sleep_ms(200);
     }
 }

@@ -19,16 +19,14 @@ sudo dnf install cmake make git python3 \
     arm-none-eabi-binutils-cs arm-none-eabi-newlib
 
 mkdir -p "$HOME/Tools"
-git clone --branch 2.2.0 --depth 1 --recurse-submodules --shallow-submodules \
+git clone --branch 2.2.0 --depth 1 \
     https://github.com/raspberrypi/pico-sdk.git "$HOME/Tools/pico-sdk-2.2.0"
 export PICO_SDK_PATH="$HOME/Tools/pico-sdk-2.2.0"
 arm-none-eabi-gcc --version
 git -C "$PICO_SDK_PATH" rev-parse HEAD
 ```
 
-Reuse an existing SDK checkout if it is suitable; do not overwrite it.
-Submodules will be useful for future TinyUSB work. No automatic SDK
-download or picotool is needed for this first ELF-only application.
+Reuse an existing SDK checkout and Arm GNU toolchain if suitable; do not overwrite them. The devel Cup successfully built with the existing ~/Tools/gcc_toolchain_arm toolchain and SDK 2.2.0 without any submodules. For that installation, export PICO_TOOLCHAIN_PATH="$HOME/Tools/gcc_toolchain_arm" and add its bin directory to PATH before configuring. Initialise TinyUSB separately when needed. No automatic SDK download or picotool is required.
 
 From the retro-fpga root:
 
@@ -55,37 +53,52 @@ inside 0x20000000–0x20041fff, with their entire file-backed ranges inside
 SRAM. The entry point must be inside SRAM (the Thumb bit may be set).
 If any segment or entry falls outside this range, stop.
 
-Use the already qualified FT232H SWD wiring at 1 MHz. With the ELF in
-the current directory, and only if the above check passes, start OpenOCD:
+Use the qualified FT232H SWD wiring at 1 MHz. The Tray can run the
+standalone loader (copy the script and ELF to the Tray, or use a local
+checkout of this branch):
 
 ```sh
-openocd \
-    -f interface/ftdi/ft232h-module-swd.cfg \
-    -f target/rp2040.cfg \
-    -c "adapter speed 1000" \
-    -c "init; reset halt; targets rp2040.core0"
+bash program-rp2040.sh --sram rp2040_bringup.elf
 ```
 
-From a second terminal on the Tray, use a GDB build supporting Arm
-(e.g. the Arm GNU toolchain's arm-none-eabi-gdb):
+The script checks the exact ELF copy for ARM Thumb entry and SRAM-only
+LOAD ranges, then loads and verifies it with OpenOCD, selects core 0,
+and corrects TIMER DBGPAUSE before resuming at the ELF startup address.
+No flash programming command is included.
+
+### Debugger timer issue (physically confirmed)
+
+The initial 500 ms application was built on devel with Pico SDK 2.2.0.
+ELF entry 0x20000001; LOAD ranges 0x20000000–0x20004a6b
+and 0x20041000–0x200417ff. SWD execution reached sleep_until()
+at PC 0x20000c2c, but D1 stayed on. The RP2040 shared timer's
+DBGPAUSE register (0x4005402c) can pause the timer when either
+core is debug halted. After reset halt and resume of core 0,
+core 1 may remain halted. Writing 0x00000002 to DBGPAUSE
+clears the core 1 pause bit while preserving the core 0 pause bit.
+The owner confirmed that the LED then blinked. This correction is
+volatile and is needed again after reset. Keep it in the loader,
+not in portable application code.
+
+Equivalent manual OpenOCD command, **only after SRAM ELF validation**:
 
 ```sh
-arm-none-eabi-gdb rp2040_bringup.elf
+openocd \\
+    -f /usr/share/openocd/scripts/interface/ftdi/ft232h-module-swd.cfg \\
+    -f /usr/share/openocd/scripts/target/rp2040.cfg \\
+    -c "adapter speed 1000" \\
+    -c "init; reset halt; targets rp2040.core0; load_image rp2040_bringup.elf 0 elf; verify_image rp2040_bringup.elf 0 elf; mww 0x4005402C 0x00000002; resume 0x20000000; shutdown"
 ```
 
-```gdb
-target extended-remote localhost:3333
-load
-set $pc = _entry_point
-continue
-```
+The manual startup address above applies to the original verified ELF;
+use the validated entry from the new ELF if it differs.
 
-Expected: D1 changes state every 500 ms (one full cycle per second).
-Do not drive any FPGA-connected lines during this test. A reset/power
-cycle should return the RP2040 to its original flash firmware. Verify
-the factory flash SHA-256 again before accepting preservation, as
-successful RAM execution has not yet been demonstrated. This sequence
-is proposed, not yet physically qualified.
+The updated application requests 200 ms on and 200 ms off
+(400 ms period, 2.5 Hz). Rebuild, load and physically verify the faster
+heartbeat. The original 500 ms heartbeat was qualified; the combined
+loader and updated application have not yet been physically tested.
+Factory flash preservation recheck remains pending. Do not drive
+FPGA-connected lines during this test.
 
 ## Development direction
 
@@ -109,5 +122,4 @@ Hardware references:
 - [USB host power](../docs/hardware/qmtech-cyclone-v/usb-host-power.md)
 - [Pico SDK documentation](https://www.raspberrypi.com/documentation/microcontrollers/c_sdk.html)
 
-Initial source preparation only: SDK/GCC compilation, ELF inspection,
-physical execution and flash preservation recheck remain pending.
+Initial SDK/GCC compilation, SRAM ELF inspection and physical 500 ms heartbeat passed per owner evidence. Updated 200 ms build, loader execution and flash preservation recheck remain pending.
