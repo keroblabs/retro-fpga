@@ -72,8 +72,9 @@ if (!w) {
 }
 ```
 
-- STM32H7 reserves stacks in a private `FIBER_HEAP_SIZE` arena; Linux
-  maps each owned stack with a guard page. Neither uses the system heap.
+- STM32H7 allocates owned stacks from the [interface heap](../../interface/heap.h)
+  after critical startup; Linux maps each owned stack with a guard page and
+  does not use that heap for stacks.
 - `stack_size == 0` uses the platform default (2 KiB on STM32H7, 64 KiB
   on Linux). Allocation or context setup failure returns `NULL`.
 
@@ -313,9 +314,10 @@ Override from the build (e.g. `-DFIBER_MAX=16`):
 | `FIBER_COND_MAX` | `8` | Static `fiber_cond_t` pool size |
 
 The Linux builds set default and minimum stacks to 64 KiB and 16 KiB
-respectively, with 16-byte alignment. On STM32H7, the board's
-`FIBER_HEAP_SIZE` defaults to `FIBER_MAX × (FIBER_DEFAULT_STACK + 64)`
-bytes for owned stacks.
+respectively, with 16-byte alignment. On STM32H7, the board's existing
+`FIBER_HEAP_SIZE` build setting defaults to `FIBER_MAX × (FIBER_DEFAULT_STACK + 64)`
+bytes. With `USE_FIBER`, this is added to the 32 KiB backing storage budget
+for the shared heap, not reserved exclusively for owned stacks.
 
 ---
 

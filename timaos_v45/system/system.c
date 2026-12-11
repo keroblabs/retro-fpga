@@ -12,7 +12,6 @@
 #define SYSTEM_CRITICAL_END() EI()
 #endif
 
-static heap_t sys_heap;
 static bool_t sys_is_run;
 static bool_t dispatching_events;
 static bool_t shutting_down;
@@ -81,39 +80,6 @@ static void system_call_section(uint32_t type)
         {
             ((ptr_module_t)entry->handler)();
         }
-    }
-}
-
-void * sys_malloc(uint32_t size)
-{
-    return heap_malloc(&sys_heap, size);
-}
-
-void sys_free(void * ptr)
-{
-    heap_free(&sys_heap, ptr);
-}
-
-uint32_t sys_heap_total(void)
-{
-    return heap_size(&sys_heap);
-}
-
-uint32_t sys_heap_used(void)
-{
-    return heap_in_use(&sys_heap);
-}
-
-void sys_heap_list(ptr_print_t print)
-{
-    heap_list_debug(print, &sys_heap);
-}
-
-void sys_heap_check(void)
-{
-    if (!heap_check(&sys_heap))
-    {
-        DEBUG_PRINTK("System heap check failed\n");
     }
 }
 
@@ -220,17 +186,6 @@ static bool_t system_is_running(void)
     return running;
 }
 
-static bool_t system_init_heap(void)
-{
-    heap_init(&sys_heap, system_heap, system_heap_size);
-    if (heap_size(&sys_heap) == 0)
-    {
-        DEBUG_PRINTK("System heap has no usable storage\n");
-        return FALSE;
-    }
-    return TRUE;
-}
-
 void system_Startup(void)
 {
 #ifndef USE_SECTIONS
@@ -243,13 +198,15 @@ void system_Startup(void)
 
     sys_is_run = TRUE;
     system_call_section(SYSTEM_INIT_POWERUP);
-    if (!system_init_heap())
+    system_call_section(SYSTEM_INIT_CRITICAL);
+    // Keep the startup failure gate before any allocation-dependent phase.
+    if (sys_heap_total() == 0)
     {
+        DEBUG_PRINTK("System heap has no usable storage\n");
         sys_is_run = FALSE;
         return;
     }
 
-    system_call_section(SYSTEM_INIT_CRITICAL);
 #ifdef USE_FIBER
     fiber_runtime_init(DEFAULT_PREEMPTION_TIME_MS);
 #endif

@@ -69,7 +69,7 @@ or BSS-scope global, but private to the instance.
 1. **One pointer per FCB cost.** No second pool, no second heap.
 2. **Single allocation.** Private BSS lives inside the existing stack
    buffer; `fiber_create_static_ex` consumes the caller-supplied
-   buffer; `fiber_create_ex` carves one block out of `fiber_heap[]`.
+  buffer; `fiber_create_ex` requests one owned allocation from the port.
 3. **Zero-initialized on creation.** The `_ex` variants memset the
    entire stack buffer (canary excluded) so both the stack working
    area and the private BSS start at `0x00`.
@@ -266,11 +266,11 @@ fiber_create_static_ex(func, arg, buf, size, bss)
     → fiber_create_internal(..., bss=bss, owns=0, zero=TRUE)
 
 fiber_create(func, arg, size)
-    → heap_malloc(...)
+  → fiber_port_stack(FIBER_STACK_ALLOCATE, ...)
     → fiber_create_internal(..., bss=0,   owns=1, zero=FALSE)
 
 fiber_create_ex(func, arg, size, bss)
-    → heap_malloc(...)
+  → fiber_port_stack(FIBER_STACK_ALLOCATE, ...)
     → fiber_create_internal(..., bss=bss, owns=1, zero=TRUE)
 ```
 
@@ -301,24 +301,11 @@ fiber_create_ex(func, arg, size, bss)
 
 ### 7.2 Termination & reclaim
 
-`zombie_reclaim_locked` in [`fiber.c`](../fiber.c) is **unchanged**:
-
-```c
-static void zombie_reclaim_locked(struct fiber *z)
-{
-    if (z->owns_stack && z->stack_base) {
-        heap_free(fiber_heap, z->stack_base);
-    }
-    ring_unlink_locked(z);
-    fcb_release_locked(z);
-}
-```
-
-Because the BSS lives inside the stack buffer, the existing
-`heap_free(stack_base)` releases both regions in one call. The
-`fcb_release_locked` path NULLs the FCB (including the new
-`private_bss` field) via `memset` in `fcb_alloc_locked` when the FCB
-is next reused.
+`zombie_reclaim_locked` in [`fiber.c`](../fiber.c) keeps the port's existing
+`FIBER_STACK_FREE` ownership contract. Because the proposed BSS region
+lives inside the stack allocation, releasing that allocation via the port
+would reclaim both regions. The `memset` in `fcb_alloc_locked` would clear
+the proposed `private_bss` field when the FCB is next reused.
 
 ### 7.3 Access
 
@@ -443,104 +430,12 @@ by `fiber_private_bss()`.
 
 ---
 
-## 11.1 Hidden gem — private BSS as a private heap
+## 11.1 Private BSS is not a heap provider
 
-The private-BSS accessor returns a `(base, size)` pair the fiber owns
-exclusively. That is exactly the contract
-[`heap_init`](../../lib_c/heap.h) takes:
-
-```c
-bool_t heap_init(uint8_t *heap_buffer, uint32_t heap_size);
-void  *heap_malloc(uint8_t *heap_buffer, uint32_t size, void **p_parent);
-void   heap_free  (uint8_t *heap_buffer, void *data);
-```
-
-So a fiber that wants a **private heap** — not a private struct —
-can simply hand its private-BSS region to `heap_init` and use the
-returned arena from that fiber only. No new runtime support, no new
-config knob; the feature falls out of the existing `heap.c` and the
-private-BSS plumbing for free.
-
-```c
-static void worker_with_private_heap(void *arg)
-{
-    uint8_t *arena = (uint8_t *)fiber_private_bss();
-
-    /* The fiber entry function runs exactly once per fiber lifetime,
-     * so initialising the arena here is correct without any guard.
-     * (heap_init re-initialises the arena to a single free block,
-     * so do NOT call it again from inside the loop.)              */
-    heap_init(arena, /* size = */ 512);
-
-    char *line = heap_malloc(arena, 80, NULL);
-    /* … work with `line`, never visible to any other fiber …      */
-    heap_free(arena, line);
-}
-
-static uint8_t worker_buf[1024 + 512] __attribute__((aligned(16)));
-fiber_create_static_ex(worker_with_private_heap, NULL,
-                       worker_buf, sizeof worker_buf,
-                       /* private_bss_size = */ 512);
-```
-
-### Why it works
-
-| Requirement of `heap_init` / `heap_malloc` | What private BSS provides |
-|---|---|
-| Caller-owned backing buffer with stable address | `fiber_private_bss()` returns a stable pointer for the fiber's lifetime |
-| Buffer not concurrently mutated | Private BSS is unreachable from any other fiber — no concurrency |
-| Buffer aligned to at least the heap header alignment | Private BSS is aligned to `FIBER_PORT_STACK_ALIGN` (16 B RV32, 8 B ARMv6-M), exceeding `heap.c`'s requirements |
-| Caller passes the *same* `heap_buffer` to every subsequent `_malloc` / `_free` / `_info` | Fiber always reads it back from `fiber_private_bss()` — the API shape (no params) makes this hard to get wrong |
-
-### Properties
-
-- **Single allocator instance per fiber.** No interaction with the
-  firmware's `fiber_heap[]` (which backs `fiber_create()` stacks),
-  nor with any application heap. Heap fragmentation in one fiber
-  cannot affect any other fiber.
-- **Bounded blast radius.** A buggy allocator client corrupts only
-  its own arena. Other fibers' state — including their own private
-  heaps — is structurally untouched.
-- **Cleaned up automatically.** Because the arena lives inside the
-  stack buffer, `zombie_reclaim_locked` frees it together with the
-  stack when the fiber terminates. No `heap_destroy()` needed
-  (there isn't one).
-- **No lock cost.** `heap.c` is not thread-safe, but the private heap
-  is single-fiber by definition, so the missing lock is exactly the
-  right answer.
-
-### Sizing rule
-
-The same caveat as plain private-BSS use (§15, risk #1) applies, with
-one addition: the heap's own bookkeeping per allocated block must be
-budgeted on top of the user payload. From
-[heap.c](../../lib_c/heap.c) the per-block header is ~12 B — round to
-16 B for safety. Plan the buffer as:
-
-```text
-sizeof(stack working area)
-  + worst-case sum of (allocation_payload + 16)
-  + FIBER_PORT_STACK_ALIGN  (alignment slack)
-```
-
-A stack overflow that reaches into the heap arena will corrupt
-heap-block headers; the next `heap_malloc` / `heap_free` may then
-walk a corrupted free list. The mid-buffer canary parked in §17 as
-future work mitigates this; until then, oversize the stack working
-area defensively when a private heap is in use.
-
-### When to prefer the heap shape over a plain struct
-
-- The fiber needs **many short-lived allocations** of varying size
-  (e.g. building a frame, parsing IEs into temporary nodes).
-- The peak working set is bounded but the *individual* allocations
-  are not known at compile time.
-- A scratch arena would otherwise be passed into `fsm_heap_*` and
-  contend with every other producer.
-
-For state with **known, fixed layout** (the `worker_ctx_t` shape in
-§11) the struct form remains the right choice — same memory cost,
-zero allocator overhead, no header bytes, no fragmentation.
+The [interface heap](../../interface/heap.h) is a singleton backed by board
+storage. Its API cannot initialize an allocator on a private-BSS buffer.
+The proposed region can still hold a fixed-layout context or scratch
+buffer. Per-fiber heaps are outside this proposal's integration with v4.5.
 
 ---
 

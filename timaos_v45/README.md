@@ -1,3 +1,7 @@
 # TimaOS v4.5
 
-Reserved for embedded RP2040/RP2350 firmware and future TimaOS integration. No embedded firmware implementation has been imported or selected yet. Apple target assembly firmware remains in `emulators/apple_iie/firmware/`; host support remains in `host_common/`.
+TimaOS v4.5 has a [kernel](system/README.md), driver-backed
+[interface services](interface/README.md), and a reusable
+[framework](framework/README.md). The singleton heap is an interface service
+backed by board storage. The [console application](applications/console_test/cmake/README.md)
+has Linux and STM32H750 builds. RP2040/RP2350 firmware remains future work.

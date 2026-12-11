@@ -8,6 +8,13 @@ and run the HAL 1 ms SysTick before startup.
 The existing SysTick handler forwards the tick to the port; the port does
 not reprogram the timer period.
 
+Owned stacks use the [interface heap](../../../interface/README.md), which
+must already be initialized. The previous stack arena's RAM is included in
+the shared heap budget, not reserved for stacks. Creating a fiber can fail
+if other allocations exhaust or fragment that heap. Caller-owned stacks
+do not use the heap. Heap error handlers must be safe in the masked
+scheduler context if invoked during stack reclaim.
+
 Thread mode uses PSP. The assembly handoff preserves the live main stack
 and assigns a separate 8-byte-aligned MSP for exception handlers
 (`FIBER_STM32H7_IRQ_STACK_SIZE`, 2 KiB by default). Keep PendSV at the

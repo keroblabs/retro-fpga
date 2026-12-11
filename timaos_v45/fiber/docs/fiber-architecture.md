@@ -262,9 +262,10 @@ requested.
 ## 8. Memory & Performance Budget
 
 The core's fiber, mutex, and condition pools are static. Only the board
-allocates owned stacks: STM32H7 uses its dedicated `FIBER_HEAP_SIZE` arena
-and Linux maps a guard page below each stack. Neither needs the firmware's
-global heap. Switching does not allocate new stacks.
+allocates owned stacks: STM32H7 uses the [interface heap](../../interface/heap.h)
+while Linux maps a guard page below each stack. On STM32H7 the heap must be
+initialized before creating owned stacks, and stack demand counts toward
+the firmware's shared heap budget. Switching does not allocate new stacks.
 
 ---
 

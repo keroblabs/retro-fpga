@@ -6,6 +6,9 @@
 #include "fiber.h"
 #include "fiber_board_port.h"
 #include "heap.h"
+#include "system.h"
+
+#include <stddef.h>
 #endif
 
 #include <assert.h>
@@ -13,8 +16,8 @@
 #ifdef USE_FIBER
 static uint32_t irq_mask;
 static bool_t switch_pending;
-static heap_t system_heap;
-static _Alignas(void *) uint8_t heap_storage[4096];
+_Alignas(max_align_t) uint8_t system_heap[4096];
+uint32_t system_heap_size = sizeof(system_heap);
 static uint32_t idle_heap_used;
 static _Alignas(FIBER_STACK_ALIGNMENT) uint8_t port_stack[FIBER_STACK_ALIGNMENT + FIBER_DEFAULT_STACK];
 static bool_t port_stack_in_use;
@@ -111,17 +114,25 @@ static bool_t irqs_masked(void)
 static unsigned allocation_attempts;
 static unsigned live_allocations;
 static uint32_t last_allocation_size;
-#ifndef USE_FIBER
+#ifdef USE_FIBER
+// Keep observing the framework hook calls while linking the real service.
+void * __real_sys_malloc(uint32_t size);
+void __real_sys_free(void * ptr);
+#define TEST_MALLOC __wrap_sys_malloc
+#define TEST_FREE __wrap_sys_free
+#else
 static bool_t fail_allocation;
+#define TEST_MALLOC sys_malloc
+#define TEST_FREE sys_free
 #endif
 
-void * sys_malloc(uint32_t size)
+void * TEST_MALLOC(uint32_t size)
 {
     assert(irqs_masked());
     ++allocation_attempts;
     last_allocation_size = size;
 #ifdef USE_FIBER
-    void * ptr = heap_malloc(&system_heap, size);
+    void * ptr = __real_sys_malloc(size);
 #else
     if (fail_allocation) return NULL;
 
@@ -131,12 +142,12 @@ void * sys_malloc(uint32_t size)
     return ptr;
 }
 
-void sys_free(void * ptr)
+void TEST_FREE(void * ptr)
 {
     assert(irqs_masked() && live_allocations > 0);
     --live_allocations;
 #ifdef USE_FIBER
-    heap_free(&system_heap, ptr);
+    __real_sys_free(ptr);
 #else
     free(ptr);
 #endif
@@ -277,17 +288,17 @@ static void test_pipe_heap_exhaustion(void)
     assert(pipe_send(&pipe, &payloads[0], 1, NULL));
 
     // Hold the rest of the heap so allocation fails before the queue changes.
-    uint32_t available = heap_size(&system_heap) - heap_in_use(&system_heap);
-    void * rest = heap_malloc(&system_heap, available);
+    uint32_t available = heap_size() - heap_in_use();
+    void * rest = heap_malloc(available);
     assert(rest != NULL);
-    heap_set_error_handler(&system_heap, report_heap_exhaustion);
-    assert(heap_malloc(&system_heap, 1) == NULL && exhaustion_reported && !irqs_masked());
+    heap_set_error_handler(report_heap_exhaustion);
+    assert(heap_malloc(1) == NULL && exhaustion_reported && !irqs_masked());
     assert(!pipe_send(&pipe, &payloads[1], 1, NULL));
     assert(pipe_get(&pipe, NULL) == &payloads[0]);
     assert(pipe_is_empty(&pipe) && !irqs_masked());
-    heap_set_error_handler(&system_heap, NULL);
-    heap_free(&system_heap, rest);
-    assert(heap_in_use(&system_heap) == idle_heap_used);
+    heap_set_error_handler(NULL);
+    heap_free(rest);
+    assert(heap_in_use() == idle_heap_used);
 }
 
 static void test_fiber_critical_sections(void)
@@ -350,12 +361,15 @@ static void test_fiber_stack_ownership(void)
 }
 #endif
 
-int main(void)
+#ifdef USE_FIBER
+static bool_t tests_ran;
+#endif
+
+static void run_tests(void)
 {
 #ifdef USE_FIBER
-    heap_init(&system_heap, heap_storage, sizeof(heap_storage));
-    idle_heap_used = heap_in_use(&system_heap);
-    fiber_runtime_init(1);
+    assert(heap_size() == sizeof(system_heap) && fiber_is_main(fiber_self()));
+    idle_heap_used = heap_in_use();
     test_fiber_critical_sections();
     test_fiber_stack_ownership();
     test_pipe_heap_exhaustion();
@@ -369,9 +383,25 @@ int main(void)
 #endif
     test_pipe_32bit_payload();
 #ifdef USE_FIBER
-    assert(heap_check(&system_heap) && heap_in_use(&system_heap) == idle_heap_used);
+    assert(heap_in_use() == idle_heap_used);
+    tests_ran = TRUE;
+    System_PowerDown();
 #endif
     assert(!irqs_masked() && live_allocations == 0);
+}
+
+#ifdef USE_FIBER
+DECLARE_INIT_APPLICATION_SECTION(run_tests);
+#endif
+
+int main(void)
+{
+#ifdef USE_FIBER
+    system_Startup();
+    assert(tests_ran);
+#else
+    run_tests();
+#endif
     puts("framework tests passed");
     return 0;
 }

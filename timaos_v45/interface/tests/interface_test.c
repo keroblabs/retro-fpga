@@ -136,48 +136,48 @@ DECLARE_DEVICE_SECTION(clock_device);
 static void test_timers(void)
 {
     assert(clock_opens[0] == 1 && clock_opens[1] == (unsigned)split_clock);
-    timer_Init();
+    timer_init();
     assert(clock_opens[0] == 1 && clock_opens[1] == (unsigned)split_clock);
-    assert(timer_get_US() == now_us);
-    assert(timer_Now() == 0); // No RTC on this backend.
+    assert(timer_get_us() == now_us);
+    assert(timer_now() == 0); // No RTC on this backend.
 
     timer_data_t timer = {0};
-    assert(!timer_Check(&timer) && timer_Get_Counter(&timer) == 0);
+    assert(!timer_check(&timer) && timer_get_counter(&timer) == 0);
     now_ms = UINT32_MAX - 2u;
-    timer_Start(&timer, 5);
-    assert(timer_Get_Counter(&timer) == 5 && !timer_Check(&timer));
+    timer_start(&timer, 5);
+    assert(timer_get_counter(&timer) == 5 && !timer_check(&timer));
     now_ms = 1;
-    assert(timer_Get_Counter(&timer) == 1 && !timer_Check(&timer));
+    assert(timer_get_counter(&timer) == 1 && !timer_check(&timer));
     now_ms = 2;
-    assert(timer_Check(&timer) && timer_Get_Counter(&timer) == 0);
+    assert(timer_check(&timer) && timer_get_counter(&timer) == 0);
     now_ms = UINT32_MAX - 2u;
-    assert(timer_Check(&timer)); // Observed expiry does not re-arm after wrap.
+    assert(timer_check(&timer)); // Observed expiry does not re-arm after wrap.
 
-    timer_Reload(&timer);
-    assert(timer_Get_Counter(&timer) == 5 && !timer_Check(&timer));
-    timer_Stop(&timer);
-    assert(!timer_Check(&timer) && timer_Get_Counter(&timer) == 0);
-    timer_Expire(&timer);
-    assert(timer_Check(&timer) && timer_Get_Counter(&timer) == 0);
+    timer_reload(&timer);
+    assert(timer_get_counter(&timer) == 5 && !timer_check(&timer));
+    timer_stop(&timer);
+    assert(!timer_check(&timer) && timer_get_counter(&timer) == 0);
+    timer_expire(&timer);
+    assert(timer_check(&timer) && timer_get_counter(&timer) == 0);
 
     now_ms = 17;
-    timer_Start(&timer, TIMER_MAX_PERIOD_MS);
-    assert(timer_Get_Counter(&timer) == TIMER_MAX_PERIOD_MS && !timer_Check(&timer));
-    timer_Start(&timer, TIMER_MAX_PERIOD_MS + 1u);
-    assert(timer.status == TIMER_STOPPED && !timer_Check(&timer));
+    timer_start(&timer, TIMER_MAX_PERIOD_MS);
+    assert(timer_get_counter(&timer) == TIMER_MAX_PERIOD_MS && !timer_check(&timer));
+    timer_start(&timer, TIMER_MAX_PERIOD_MS + 1u);
+    assert(timer.status == TIMER_STOPPED && !timer_check(&timer));
 
-    timer_Start(&timer, 0);
+    timer_start(&timer, 0);
     short_read = TRUE;
-    assert(timer_get_MS() == 0 && timer_get_US() == 0);
-    assert(!timer_Check(&timer) && timer.status == TIMER_RUN);
+    assert(timer_get_ms() == 0 && timer_get_us() == 0);
+    assert(!timer_check(&timer) && timer.status == TIMER_RUN);
     timer_data_t retry;
-    timer_Start(&retry, 10);
-    assert(retry.status == TIMER_STOPPED && !timer_Check(&retry));
+    timer_start(&retry, 10);
+    assert(retry.status == TIMER_STOPPED && !timer_check(&retry));
 
     short_read = FALSE;
-    assert(timer_get_MS() == now_ms && timer_Check(&timer));
-    timer_Reload(&retry);
-    assert(timer_Get_Counter(&retry) == 10);
+    assert(timer_get_ms() == now_ms && timer_check(&timer));
+    timer_reload(&retry);
+    assert(timer_get_counter(&retry) == 10);
 }
 
 static void run_tests(void)

@@ -8,29 +8,15 @@
 #define FIBER_STM32H7_IRQ_STACK_SIZE 2048u
 #endif
 
-#ifndef FIBER_HEAP_SIZE
-#define FIBER_HEAP_SIZE (FIBER_MAX * (FIBER_DEFAULT_STACK + 64u))
-#endif
-
 _Static_assert(FIBER_STM32H7_IRQ_STACK_SIZE % 8u == 0u, "Exception stack must be 8-byte aligned");
 
 static _Alignas(8) uint8_t irq_stack[FIBER_STM32H7_IRQ_STACK_SIZE];
 static volatile bool_t port_initialized;
 static const fiber_cb_t * port_callbacks;
 
-static heap_t fiber_heap;
-static _Alignas(max_align_t) uint8_t fiber_heap_storage[FIBER_HEAP_SIZE];
-static bool_t stack_heap_error;
-
 void fiber_port_activate_psp(void * irq_stack_top);
 void fiber_port_tick_isr(void);
 void * fiber_port_sched_swap(void * cur_sp);
-
-static void report_stack_heap_error(uint8_t cause)
-{
-    (void)cause;
-    stack_heap_error = TRUE;
-}
 
 void fiber_port_init(uint32_t period_ms, fiber_cb_t * cb)
 {
@@ -41,9 +27,6 @@ void fiber_port_init(uint32_t period_ms, fiber_cb_t * cb)
     {
         fiber_port_fatal((uint32_t)FIBER_ERR_INVALID);
     }
-
-    heap_init(&fiber_heap, fiber_heap_storage, sizeof(fiber_heap_storage));
-    heap_set_error_handler(&fiber_heap, report_stack_heap_error);
 
     uint32_t previous = fiber_port_irq_lock();
     port_callbacks = cb;
@@ -101,7 +84,7 @@ static bool_t allocate_stack(stack_data_t * stack_data)
     if (stack_size == 0u || stack_size > UINT32_MAX - FIBER_STACK_ALIGNMENT) return FALSE;
 
     uint32_t previous = fiber_port_irq_lock();
-    void * allocation = heap_malloc(&fiber_heap, (uint32_t)(stack_size + FIBER_STACK_ALIGNMENT));
+    void * allocation = heap_malloc((uint32_t)(stack_size + FIBER_STACK_ALIGNMENT));
     fiber_port_irq_unlock(previous);
     if (allocation == NULL) return FALSE;
 
@@ -116,10 +99,14 @@ static bool_t free_stack(stack_data_t * stack_data)
 {
     if (stack_data->allocation == NULL || stack_data->stack_size == 0u) return FALSE;
 
-    // heap_free reports errors through the arena's error handler.
-    stack_heap_error = FALSE;
-    heap_free(&fiber_heap, stack_data->allocation);
-    if (stack_heap_error) return FALSE;
+    // A rejected free leaves usage unchanged. Keep both reads and the free
+    // atomic without taking over the singleton's error handler.
+    uint32_t previous = fiber_port_irq_lock();
+    uint32_t used = heap_in_use();
+    heap_free(stack_data->allocation);
+    bool_t released = heap_in_use() < used;
+    fiber_port_irq_unlock(previous);
+    if (!released) return FALSE;
 
     *stack_data = (stack_data_t){0};
     return TRUE;

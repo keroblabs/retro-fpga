@@ -21,9 +21,9 @@ function(configure_console_target target)
     target_sources(${target} PRIVATE
         ${SOURCE_FILES_FIBER}
         "${TIMA_ROOT}/interface/debug.c"
+        "${TIMA_ROOT}/interface/heap.c"
         "${TIMA_ROOT}/interface/timer.c"
         "${TIMA_ROOT}/system/device.c"
-        "${TIMA_ROOT}/system/heap.c"
         "${TIMA_ROOT}/system/system.c"
     )
     set_target_properties(${target} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)

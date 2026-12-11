@@ -3,7 +3,6 @@
 
 #include "types.h"
 
-#include "heap.h"
 #include "device.h"
 
 enum
@@ -85,6 +84,7 @@ void system_register_section(const data_section_t * entry);
     DECLARE_ENTRY_SECTION(__list_##data, LIST_SECTION, _list_)
 
 #define DECLARE_INIT_POWERUP_SECTION(a) SYSTEM_SECTION_CALL(a, SYSTEM_INIT_POWERUP)
+// Order within the critical phase is unspecified; callbacks must not require the heap.
 #define DECLARE_INIT_CRITICAL_SECTION(a) SYSTEM_SECTION_CALL(a, SYSTEM_INIT_CRITICAL)
 #define DECLARE_INIT_DEBUG_SECTION(a) SYSTEM_SECTION_CALL(a, SYSTEM_INIT_DEBUG)
 #define DECLARE_INIT_DEVICE_SECTION(a) SYSTEM_SECTION_CALL(a, SYSTEM_INIT_DEVICE)
@@ -138,13 +138,8 @@ char * system_Get_Version(void);
 uint16_t system_Get_Build_Time(void);
 uint16_t system_Get_Build_Date(void);
 
-// Link exactly one platform definition of the heap storage and its size in bytes.
-extern uint8_t system_heap[];
-extern uint32_t system_heap_size;
-
+// Compatibility queries implemented by the interface heap service.
 uint32_t sys_heap_total(void);
 uint32_t sys_heap_used(void);
-void sys_heap_list(ptr_print_t print);
-void sys_heap_check(void);
 
 #endif // TIMA_SYSTEM_H

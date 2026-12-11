@@ -1,5 +1,6 @@
 #include "system.h"
 #include "debug.h"
+#include "heap.h"
 #include "mass_mal.h"
 
 #include <assert.h>
@@ -113,51 +114,73 @@ static void heap_error_handler(uint8_t cause)
 
 static void test_heap(void)
 {
-    uint8_t storage[8192];
-    heap_t heap;
-    heap_init(&heap, storage, 1);
-    assert(heap_size(&heap) == 0 && heap_malloc(&heap, 1) == NULL && !heap_check(&heap));
-
-    heap_init(&heap, storage + 1, sizeof(storage) - 1u);
-    heap_set_error_handler(&heap, heap_error_handler);
-    uint32_t initial = heap_in_use(&heap);
-    void * allocations[120];
+    uint8_t foreign;
+    const uint32_t alignment = _Alignof(max_align_t);
+    const uint32_t requested = alignment + 1u;
+    const uint32_t initial = heap_in_use();
+    uint8_t * allocations[120];
+    heap_set_error_handler(heap_error_handler);
+    assert(initial > 0 && !irqs_masked());
 
     for (size_t i = 0; i < sizeof(allocations) / sizeof(allocations[0]); i++)
     {
-        allocations[i] = heap_malloc(&heap, 32);
-        assert(allocations[i] != NULL && (uintptr_t)allocations[i] % _Alignof(max_align_t) == 0);
-        assert(((uint8_t *)allocations[i])[31] == 0);
+        allocations[i] = heap_malloc(requested);
+        assert(allocations[i] != NULL && (uintptr_t)allocations[i] % alignment == 0);
+        for (uint32_t j = 0; j < requested; j++) assert(allocations[i][j] == 0);
     }
-    uint32_t used = heap_in_use(&heap);
-    heap_free(&heap, storage);
-    heap_free(&heap, (uint8_t *)allocations[0] + _Alignof(max_align_t));
-    assert(heap_errors == 2 && heap_error == HEAP_ERROR_INVALID && heap_in_use(&heap) == used);
+    uint32_t used = heap_in_use();
+    assert(used == initial + (sizeof(allocations) / sizeof(allocations[0])) *
+                              (initial + 2u * alignment));
+    assert(sys_heap_used() == used && !irqs_masked());
+
+    heap_free(&foreign);
+    heap_free(allocations[0] + 1);
+    heap_free(allocations[0] + alignment);
+    heap_free(NULL);
+    assert(heap_malloc(0) == NULL && heap_malloc(UINT32_MAX) == NULL);
+    assert(heap_errors == 6 && heap_error == HEAP_ERROR_INVALID && heap_in_use() == used);
+
+    memset(allocations[0], 0xA5, requested);
+    heap_free(allocations[0]);
+    uint8_t * reused = heap_malloc(requested);
+    assert(reused == allocations[0] && heap_in_use() == used);
+    for (uint32_t i = 0; i < requested; i++) assert(reused[i] == 0);
 
 #ifdef USE_FIBER
+    uint32_t saved = fiber_port_irq_lock();
     fiber_critical_enter();
 #else
     DI();
 #endif
-    for (size_t i = 0; i < sizeof(allocations) / sizeof(allocations[0]); i++)
+    // Free alternating blocks first, then fill the gaps to coalesce both neighbors.
+    for (size_t start = 0; start < 2; start++)
     {
-        heap_free(&heap, allocations[i]);
+        for (size_t i = start; i < sizeof(allocations) / sizeof(allocations[0]); i += 2)
+        {
+            heap_free(allocations[i]);
+            assert(irqs_masked());
+        }
     }
-    assert(irqs_masked() && heap_check(&heap));
 #ifdef USE_FIBER
     fiber_critical_exit();
+    assert(irqs_masked());
+    fiber_port_irq_unlock(saved);
 #else
     EI();
 #endif
-    assert(!irqs_masked() && heap_in_use(&heap) == initial);
-    heap_free(&heap, allocations[0]);
-    assert(heap_errors == 3 && heap_error == HEAP_ERROR_INVALID && heap_in_use(&heap) == initial);
+    assert(!irqs_masked() && heap_in_use() == initial);
+    heap_free(allocations[0]);
+    assert(heap_errors == 7 && heap_error == HEAP_ERROR_INVALID && heap_in_use() == initial);
 
-    void * all = heap_malloc(&heap, heap_size(&heap) - initial);
-    assert(all != NULL && heap_malloc(&heap, 1) == NULL);
-    assert(heap_error == HEAP_ERROR_NO_MEMORY);
-    heap_free(&heap, all);
-    assert(heap_check(&heap) && heap_in_use(&heap) == initial);
+    void * all = heap_malloc(heap_size() - initial);
+    assert(all != NULL && heap_in_use() == heap_size() && heap_malloc(1) == NULL);
+    assert(heap_errors == 8 && heap_error == HEAP_ERROR_NO_MEMORY && !irqs_masked());
+    heap_free(all);
+    all = heap_malloc(heap_size() - initial);
+    assert(all != NULL);
+    heap_free(all);
+    heap_set_error_handler(NULL);
+    assert(heap_in_use() == initial && !irqs_masked());
 }
 
 static unsigned callbacks;
@@ -271,7 +294,7 @@ static void test_devices(void)
     device_close(socket);
 
     device_t * api_handle = device_open("/dev/api");
-    assert(api_handle != NULL);
+    assert(api_handle != NULL && sys_heap_used() > idle_heap);
     unsigned * api_out = NULL;
     device_ioctrl(api_handle, DEVICE_GET_API, &api_out);
     assert(api_out == &test_api);
@@ -364,7 +387,7 @@ static void run_tests(void)
 #ifdef USE_FIBER
     assert(fiber_main() != NULL && fiber_is_main(fiber_self()));
 #endif
-    assert(sys_heap_total() == system_heap_size);
+    assert(sys_heap_total() == system_heap_size && heap_size() == sys_heap_total());
     void * allocation = sys_malloc(1);
     uintptr_t address = (uintptr_t)allocation;
     uintptr_t base = (uintptr_t)system_heap;
@@ -385,6 +408,8 @@ DECLARE_INIT_APPLICATION_SECTION(run_tests);
 
 int main(void)
 {
+    assert(heap_size() == 0 && heap_in_use() == 0);
+    assert(heap_malloc(1) == NULL && !irqs_masked());
     system_Startup();
     assert(callbacks == 1 && !irqs_masked());
 #ifdef USE_FIBER

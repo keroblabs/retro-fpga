@@ -1,6 +1,6 @@
 #include "heap.h"
+#include "system.h"
 
-#include <inttypes.h>
 #include <stddef.h>
 
 #ifdef USE_FIBER
@@ -11,6 +11,16 @@
 #define HEAP_CRITICAL_START() DI()
 #define HEAP_CRITICAL_END() EI()
 #endif
+
+typedef struct
+{
+    uint8_t * memory;
+    uint32_t size;
+    uint32_t used;
+    heap_handler_t error_hdl;
+} heap_t;
+
+static heap_t heap;
 
 typedef struct
 {
@@ -45,46 +55,39 @@ static heap_header_t * heap_block_at(const heap_t * heap, uint32_t offset)
     return block;
 }
 
-void heap_init(heap_t * heap, uint8_t * buffer, uint32_t size)
+static void heap_init(void)
 {
-    if (heap == NULL) return;
-    *heap = (heap_t){0};
-    if (buffer == NULL) return;
-
-    uint32_t padding = (uint32_t)((0u - (uintptr_t)buffer) & (HEAP_ALIGNMENT - 1u));
-    if (size < padding) return;
-    size = (size - padding) & ~(HEAP_ALIGNMENT - 1u);
+    uint32_t padding = (uint32_t)((0u - (uintptr_t)system_heap) & (HEAP_ALIGNMENT - 1u));
+    if (system_heap_size < padding) return;
+    uint32_t size = (system_heap_size - padding) & ~(HEAP_ALIGNMENT - 1u);
     if (size < HEAP_MIN_BLOCK_SIZE) return;
 
-    heap->memory = buffer + padding;
-    heap->size = size;
-    heap->used = HEAP_HEAD_SIZE;
-    heap_header_t * first = (heap_header_t *)heap->memory;
+    heap.memory = system_heap + padding;
+    heap.size = size;
+    heap.used = HEAP_HEAD_SIZE;
+    heap_header_t * first = (heap_header_t *)heap.memory;
     *first = (heap_header_t){HEAP_FREE_BLOCK, size - HEAP_HEAD_SIZE};
 }
+DECLARE_INIT_CRITICAL_SECTION(heap_init);
 
-void heap_set_error_handler(heap_t * heap, heap_handler_t handler)
+void heap_set_error_handler(heap_handler_t handler)
 {
-    if (heap == NULL) return;
-
     HEAP_CRITICAL_START();
-    heap->error_hdl = handler;
+    heap.error_hdl = handler;
     HEAP_CRITICAL_END();
 }
 
-uint32_t heap_in_use(heap_t * heap)
+uint32_t heap_in_use(void)
 {
-    if (heap == NULL) return 0;
-
     HEAP_CRITICAL_START();
-    uint32_t used = heap->used;
+    uint32_t used = heap.used;
     HEAP_CRITICAL_END();
     return used;
 }
 
-uint32_t heap_size(heap_t * heap)
+uint32_t heap_size(void)
 {
-    return heap != NULL ? heap->size : 0;
+    return heap.size;
 }
 
 static heap_header_t * heap_reserve(heap_t * heap, uint32_t size)
@@ -119,19 +122,17 @@ static heap_header_t * heap_reserve(heap_t * heap, uint32_t size)
     return NULL;
 }
 
-void * heap_malloc(heap_t * heap, uint32_t size)
+void * heap_malloc(uint32_t size)
 {
-    if (heap == NULL) return NULL;
-
     HEAP_CRITICAL_START();
     if (size == 0 || size > UINT32_MAX - (HEAP_ALIGNMENT - 1u))
     {
-        heap_report(heap, HEAP_ERROR_INVALID);
+        heap_report(&heap, HEAP_ERROR_INVALID);
         HEAP_CRITICAL_END();
         return NULL;
     }
     uint32_t aligned_size = (size + HEAP_ALIGNMENT - 1u) & ~(HEAP_ALIGNMENT - 1u);
-    heap_header_t * block = heap_reserve(heap, aligned_size);
+    heap_header_t * block = heap_reserve(&heap, aligned_size);
     HEAP_CRITICAL_END();
     if (block == NULL) return NULL;
 
@@ -198,51 +199,36 @@ static void heap_release(heap_t * heap, const void * memory)
     heap_report(heap, HEAP_ERROR_INVALID);
 }
 
-void heap_free(heap_t * heap, void * memory)
+void heap_free(void * memory)
 {
-    if (heap == NULL) return;
-
     HEAP_CRITICAL_START();
     if (memory != NULL)
     {
-        heap_release(heap, memory);
+        heap_release(&heap, memory);
     }
     else
     {
-        heap_report(heap, HEAP_ERROR_INVALID);
+        heap_report(&heap, HEAP_ERROR_INVALID);
     }
     HEAP_CRITICAL_END();
 }
 
-static bool_t heap_walk(heap_t * heap, ptr_print_t print)
+void * sys_malloc(uint32_t size)
 {
-    uint32_t used = 0;
-    for (uint32_t offset = 0; offset < heap->size;)
-    {
-        const heap_header_t * block = heap_block_at(heap, offset);
-        if (block == NULL) return FALSE;
-
-        bool_t free = block->signature == HEAP_FREE_BLOCK;
-        used += HEAP_HEAD_SIZE + (free ? 0 : block->size);
-        if (print != NULL)
-            print("Type %s %" PRIu32 " bytes\r\n", free ? "free" : "data", block->size);
-        offset += HEAP_HEAD_SIZE + block->size;
-    }
-    return heap->size != 0 && heap->used == used;
+    return heap_malloc(size);
 }
 
-bool_t heap_list_debug(ptr_print_t print, heap_t * heap)
+void sys_free(void * ptr)
 {
-    if (heap == NULL) return FALSE;
-
-    HEAP_CRITICAL_START();
-    bool_t valid = heap_walk(heap, print);
-    if (!valid) heap_report(heap, heap->size == 0 ? HEAP_ERROR_INVALID : HEAP_ERROR_CORRUPTED);
-    HEAP_CRITICAL_END();
-    return valid;
+    heap_free(ptr);
 }
 
-bool_t heap_check(heap_t * heap)
+uint32_t sys_heap_total(void)
 {
-    return heap_list_debug(NULL, heap);
+    return heap_size();
+}
+
+uint32_t sys_heap_used(void)
+{
+    return heap_in_use();
 }
