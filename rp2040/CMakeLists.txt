@@ -1,0 +1,38 @@
+cmake_minimum_required(VERSION 3.18)
+
+# External SDK checkout: no TimaOS, host emulator, or network fetch dependency.
+if(NOT PICO_SDK_PATH AND DEFINED ENV{PICO_SDK_PATH})
+    set(PICO_SDK_PATH "$ENV{PICO_SDK_PATH}")
+endif()
+if(NOT PICO_SDK_PATH)
+    message(FATAL_ERROR "Set PICO_SDK_PATH to a local Raspberry Pi Pico SDK checkout (see README.md)")
+endif()
+get_filename_component(PICO_SDK_PATH "${PICO_SDK_PATH}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+if(NOT EXISTS "${PICO_SDK_PATH}/pico_sdk_init.cmake")
+    message(FATAL_ERROR "Invalid PICO_SDK_PATH: ${PICO_SDK_PATH}")
+endif()
+
+set(PICO_BOARD qmtech_rp2040 CACHE STRING "RP2040 daughterboard")
+if(NOT PICO_BOARD STREQUAL "qmtech_rp2040")
+    message(FATAL_ERROR "Only qmtech_rp2040 is qualified for this initial bring-up configuration")
+endif()
+list(APPEND PICO_BOARD_HEADER_DIRS "${CMAKE_CURRENT_LIST_DIR}/boards")
+set(PICO_NO_PICOTOOL 1)
+include("${PICO_SDK_PATH}/pico_sdk_init.cmake")
+
+project(retro_rp2040 LANGUAGES C CXX ASM)
+if(NOT CMAKE_C_COMPILER_ID STREQUAL "GNU")
+    message(FATAL_ERROR "Use the Arm GNU embedded toolchain for this target")
+endif()
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+pico_sdk_init()
+
+add_executable(rp2040_bringup source/main.c)
+target_link_libraries(rp2040_bringup PRIVATE pico_stdlib)
+target_compile_options(rp2040_bringup PRIVATE -Wall -Wextra)
+pico_enable_stdio_uart(rp2040_bringup 0)
+pico_enable_stdio_usb(rp2040_bringup 0)
+# Deliberately no flash-linked build or UF2 during the preservation phase.
+pico_set_binary_type(rp2040_bringup no_flash)
