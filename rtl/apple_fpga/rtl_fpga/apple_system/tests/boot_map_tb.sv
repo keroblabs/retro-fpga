@@ -1,0 +1,126 @@
+`timescale 1ns/1ps
+module boot_map_tb;
+    parameter integer CLOCK_HZ=100_700_000;
+    reg clk=0;
+    always #5 clk=~clk;
+    reg reset_n=0, cpu_ready=0, cpu_rise_ce=0, cpu_fall_ce=0;
+    reg [15:0] core_addr=0;
+    reg core_rw=1, core_m1=0;
+    reg [7:0] core_wdata=0;
+    wire [7:0] core_rdata;
+    wire core_rdata_valid,core_done;
+    wire [23:0] cpu_addr;
+    wire cpu_sdram_n,cpu_rw,cpu_m1;
+    wire [7:0] cpu_wdata;
+    reg [7:0] cpu_rdata=0;
+    reg cpu_rdata_valid=0,cpu_done=0;
+    wire SW_TEXT,SW_MIXED,SW_PAGE2,SW_HIRES,SW_ALTCHAR,SW_80COL;
+    wire dhires_enable,color_enable,spi_miso,CAS_OUT,SPK_OUT,AN0,AN1,AN2,AN3;
+    reg v_blanking=0,spi_cs=1,spi_clk=0,spi_mosi=0,CAS_IN=0;
+    apple_system #(.CLOCK_HZ(CLOCK_HZ)) dut (.*);
+
+    // Standalone public-interface test. SDRAM response is a fixed dummy
+    // byte; this test certifies selection/address/ownership, not SDRAM.
+    task automatic access_cpu(input [15:0] addr,input bit rd,input [7:0] data,
+                              input bit mem,input [23:0] translated,
+                              input [7:0] expected,input bit overlay=0);
+        @(negedge clk);
+        core_addr=addr; core_rw=rd; core_wdata=data;
+        core_m1=rd;
+        #1;
+        if (cpu_sdram_n==mem || (mem && cpu_addr!=translated))
+            $fatal(1,"mapping: %h rw=%b expected mem=%b %h got mem=%b %h",
+                   addr,rd,mem,translated,!cpu_sdram_n,cpu_addr);
+        if (cpu_rw!=rd || cpu_m1!=rd || cpu_wdata!=data)
+            $fatal(1,"CPU forwarding mismatch");
+        cpu_rise_ce=1;
+        @(negedge clk);
+        cpu_rise_ce=0;
+        if (overlay) begin
+            if (core_done || core_rdata_valid)
+                $fatal(1,"PROM data claimed before synchronous read");
+            // A deselected bridge completion must not override the PROM.
+            cpu_done=1; cpu_rdata=8'h99; cpu_rdata_valid=1;
+        end else if (mem) begin
+            if (core_done || core_rdata_valid)
+                $fatal(1,"memory completed before response");
+            cpu_done=1; cpu_rdata=expected; cpu_rdata_valid=rd;
+        end else begin
+            if (!core_done || core_rdata_valid!=rd ||
+                (rd && core_rdata!=expected))
+                $fatal(1,"local cycle completion %h",addr);
+        end
+        @(negedge clk);
+        if (mem || overlay)
+            if (!core_done || core_rdata_valid!=rd ||
+                (rd && core_rdata!=expected))
+                $fatal(1,"memory/overlay completion %h expected %h got %h",
+                       addr,expected,core_rdata);
+        cpu_done=0; cpu_rdata_valid=0;
+        // Hold the bus until the end of the real CPU phase.
+        repeat (3) @(negedge clk);
+        if (rd && (!core_rdata_valid || core_rdata!=expected))
+            $fatal(1,"read data not retained through high phase");
+        cpu_fall_ce=1;
+        @(negedge clk); cpu_fall_ce=0;
+    endtask
+
+    task automatic sw(input [15:0] addr,input [7:0] data=0);
+        access_cpu(addr,0,data,0,0,0);
+    endtask
+    task automatic reset_system;
+        @(negedge clk); reset_n=0; cpu_ready=0;
+        repeat (5) @(negedge clk);
+        reset_n=1;
+        repeat (5) @(negedge clk);
+        cpu_ready=1;
+    endtask
+
+    initial begin
+        reset_system();
+        access_cpu(16'hff00,1,0,0,0,8'h78,1);
+        access_cpu(16'hff27,1,0,0,0,8'h0f,1);
+        access_cpu(16'hfffc,1,0,0,0,8'h00,1);
+        access_cpu(16'hfffd,1,0,0,0,8'hff,1);
+        // MAIN and every AUX bank, including bank 15 while boot is active.
+        access_cpu(16'h0800,0,8'h11,1,24'h000800,0);
+        sw(16'hc003); sw(16'hc005); sw(16'hc009);
+        for (int bank=0;bank<16;bank++) begin
+            sw(16'hc073,8'hf0 | 8'(bank));
+            access_cpu(16'h0200,0,8'ha5,1,(24'(bank+1)<<16)|24'h000200,0);
+            access_cpu(16'h0000,1,0,1,24'(bank+1)<<16,8'h42);
+        end
+        // Language-card RAM writes can load the two ROM D-page halves.
+        access_cpu(16'hc081,1,0,0,0,0);
+        access_cpu(16'hc081,1,0,0,0,0);
+        access_cpu(16'hd000,0,8'h5a,1,24'h10d000,0);
+        access_cpu(16'hc089,1,0,0,0,0);
+        access_cpu(16'hc089,1,0,0,0,0);
+        access_cpu(16'hd000,0,8'h5b,1,24'h10c000,0);
+        // Leave C073 at 15 intentionally to prove immediate protection.
+        sw(16'hc046);
+        access_cpu(16'h0200,0,8'hbb,1,24'h010200,0);
+        access_cpu(16'h0000,1,0,1,24'h010000,8'h12);
+        access_cpu(16'hd000,0,8'hbb,1,24'h01c000,0);
+        sw(16'hc073,8'h0f);
+        access_cpu(16'h0200,0,8'hcc,1,24'h010200,0);
+        sw(16'hc073,8'h06);
+        access_cpu(16'h0200,0,8'hcc,1,24'h070200,0);
+        // Normal ROM reads remain available; writes with LC disabled do not.
+        access_cpu(16'hc082,1,0,0,0,0);
+        access_cpu(16'hfffc,1,0,1,24'h10fffc,8'h34);
+        access_cpu(16'hfffd,1,0,1,24'h10fffd,8'h12);
+        access_cpu(16'hd000,0,8'h00,0,0,0);
+        access_cpu(16'hc600,1,0,1,24'h106000,8'h01);
+        access_cpu(16'hc800,1,0,1,24'h106800,8'h02);
+        access_cpu(16'hcfff,1,0,1,24'h106fff,8'h03);
+        access_cpu(16'hc800,1,0,0,0,0);
+        access_cpu(16'hc300,1,0,1,24'h10c300,8'h04);
+        reset_system();
+        access_cpu(16'hff00,1,0,0,0,8'h78,1);
+        sw(16'hc005); sw(16'hc073,8'h0f);
+        access_cpu(16'h0200,0,8'h01,1,24'h100200,0);
+        $display("PASS FPGA bootstrap map and PROM ownership %0d Hz",CLOCK_HZ);
+        $finish;
+    end
+endmodule

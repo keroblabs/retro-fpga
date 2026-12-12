@@ -41,11 +41,15 @@ module apple_system_mmu (
     wire slot_rom = rw & ~internal_cxrom &
                     (IOSEL_INT | (IOSTB_INT & (slot_index!=3'd0)));
     wire rom_read = rom_enabled | slot_rom;
-    // 17 RAM banks need A20. Bank 17 is dedicated protected ROM backing.
-    // Preserve existing Stage 1 firmware: AUX6 points there ONLY during boot.
+    // Bank 16 (AUX15) is the sole Apple/slot ROM backing bank.
+    // C073=15 aliases AUX0 after boot, including a selector left at 15
+    // when C046 is written. All other AUX banks are always ordinary RAM.
+    localparam [4:0] ROM_BANK = 5'd16;
+    wire [3:0] effective_aux = (!boot_active && aux_bank==4'd15) ?
+                               4'd0 : aux_bank;
     wire [4:0] ram_bank = aux_selected ?
-        ((boot_active && aux_bank==4'd6) ? 5'd17 : ({1'b0,aux_bank}+5'd1)) : 5'd0;
-    wire [4:0] bank = rom_read ? 5'd17 : ram_bank;
+                         ({1'b0,effective_aux}+5'd1) : 5'd0;
+    wire [4:0] bank = rom_read ? ROM_BANK : ram_bank;
     wire [15:0] ram_offset = {address[15:13],
                   (DXXX_INT & exp16_ram_en) ? EXP16_BANK : address[12],address[11:0]};
     wire [15:0] slot_offset = IOSEL_INT ?
@@ -53,7 +57,10 @@ module apple_system_mmu (
                     {1'b0,slot_index,address[11:0]};
     assign cpu_addr = {3'b000,bank,rom_read ?
                        (rom_enabled ? address : slot_offset) : ram_offset};
-    assign cpu_sdram_n = ~(reset_n & (ram_enabled | rom_read));
+    // Independent final write guard: normal CPU writes can never reach
+    // the reserved ROM bank after bootstrap, even if mapping changes.
+    wire rom_write_denied = !rw && !boot_active && bank==ROM_BANK;
+    assign cpu_sdram_n = ~(reset_n & (ram_enabled | rom_read) & ~rom_write_denied);
     assign C0XX_N = ~C0XX_INT;
 
     always @(posedge clk) begin

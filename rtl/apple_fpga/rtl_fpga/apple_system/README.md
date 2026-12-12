@@ -28,10 +28,12 @@ Internal slot selection remains because onboard slot ROMs still require it.
 |---|---|
 | 000000–00FFFF | MAIN |
 | 010000–01FFFF | AUX0 |
-| 020000–10FFFF | AUX1–15 (linear) |
-| 110000–11FFFF | Protected Apple and slot ROM storage |
+| 020000–0FFFFF | AUX1–14 (linear) |
+| 100000–10FFFF | AUX15: reserved Apple and slot ROM storage |
 
-MAIN plus 16 AUX banks is 17 × 64 KiB = 1088 KiB; A20 is required.
+MAIN plus AUX0–14 is 1 MiB usable RAM after boot. AUX15 is 64 KiB ROM
+backing (writable through AUX selection only during bootstrap). A20 is
+required; the generic SDRAM bridge is unchanged.
 A23:21 are zero; the bridge still owns physical MAIN/AUX0 interleaving.
 C073 captures bits 3:0, upper bits ignored. MAIN always selects bank 0.
 RAMRD/RAMWR/ALTZP/80STORE and language card priorities follow the CPLD.
@@ -42,13 +44,42 @@ C019 exposes VBLBAR (the inverse of the VGA block's active-high v_blanking).
 
 ### Bootstrap compatibility
 
-The existing 64-byte Stage 0 is copied, unchanged except for module name.
-Stage 1 currently writes C073=6 to load ROM; to preserve the firmware, AUX6
-temporarily selects backing bank 17 only during boot. C046 ends the overlay
-and remap; thereafter all sixteen AUX banks are independent, including AUX6,
-and ordinary RAM writes cannot reach bank 17. Existing slot ROM offsets
-are unchanged. Stage 1 firmware and controller stream are not modified.
-This boot compatibility decision must be exercised in the new system tests.
+The single-stage 256-byte FPGA boot ROM at $FF00–$FFFF uses the existing
+`../p_memory/prom.v` synchronous ROM. Source `boot_rom.asm` derives from
+the archived production direct-download receiver. The only binary change
+is the C073 selector immediate (06 -> 0F). It requests existing BOOT_DOWNLOAD
+command $10 directly, validates the ACK/status, E013 payload length, all
+six headers and END, then installs the six-byte handoff at MAIN $0800.
+The handoff writes C046 and jumps through the downloaded reset vector.
+No Stage 1 download ($11) is required; the controller protocol is unchanged.
+
+During boot, C073=15 permits ordinary AUX RAM accesses to reserved bank 16,
+including ALTZP and language-card write paths. After C046, C073=15 aliases
+AUX0 (including a selector left at 15 across handoff), following the prior
+CPLD unavailable-bank convention. A final write guard also protects the
+ROM backing. Internal Apple and onboard slot ROM reads continue to use bank
+16; slot offsets are unchanged. AUX6 is ordinary RAM at all times.
+Reset re-enables the boot overlay and ROM loading. The old CPLD boot
+firmware, two-stage controller service and all VGA/memory RTL remain intact.
+
+The PROM address is captured at cpu_rise_ce and read data returned one
+master clock later; core_done is not asserted until the data is valid.
+Override BOOT_ROM_FILE with an absolute or project-relative path when
+integrating; the default boot_rom.hex is relative to simulation/build cwd.
+
+Regenerate the image with XA from this directory:
+
+```sh
+python3 generate_boot_rom.py --check
+# omit --check to regenerate boot_rom.hex
+```
+
+A directed standalone public-interface test is available with
+`bash test_boot_map.sh` (or set `VERILATOR_BIN` as below). It checks the
+PROM latency, vectors, every AUX bank during boot, language-card writes,
+post-handoff AUX15 alias, slot/system ROM reads and reset reopening boot.
+It uses a dummy SDRAM response, not the memory subsystem. It does not
+execute firmware; full boot acceptance requires real CPU execution.
 
 ## Timing changes
 

@@ -1,7 +1,8 @@
 // FPGA-only Apple system control plane, derived from rtl_single/cpld_top.v.
 // No CPU core or SDRAM controller is instantiated here.
 module apple_system #(
-    parameter integer CLOCK_HZ = 100_700_000
+    parameter integer CLOCK_HZ = 100_700_000,
+    parameter BOOT_ROM_FILE = "boot_rom.hex"
 ) (
     input wire clk,
     // SPI reset asserts asynchronously; CPU state resets on master edges.
@@ -41,10 +42,15 @@ module apple_system #(
         else if (cpu_fall_ce) cycle_started <= 1'b0;
     end
     reg boot_active;
-    wire boot_rom_select=boot_active & core_rw & (&core_addr[15:6]);
+    wire boot_rom_select=boot_active & core_rw & (&core_addr[15:8]);
     wire boot_exit_select=boot_active & ~core_rw & (core_addr==16'hc046);
     wire [7:0] boot_instruction;
-    apple_system_boot_stage0_rom u_boot(.addr(core_addr[5:0]),.data(boot_instruction));
+    // Synchronous FPGA ROM: capture address at rise, consume q one
+    // master edge later. The CPU has the rest of its high phase to sample.
+    prom #(.DATA_WIDTH(8),.DEPTH(256),.INIT_FILE(BOOT_ROM_FILE)) u_boot (
+        .clock(clk),.rdaddress(core_addr[7:0]),
+        .rden(rise & boot_rom_select),.q(boot_instruction)
+    );
     always @(posedge clk) begin
         if (!reset_n) boot_active <= 1'b1;
         else if (fall && boot_exit_select) boot_active <= 1'b0;
@@ -128,10 +134,11 @@ module apple_system #(
     // Snapshot ownership at rise; local reads never use the bridge's
     // deselected-slot completion. Memory responses are retained until the
     // next rise so the CPU can sample at the end of the high phase.
-    reg memory_cycle, read_cycle;
+    reg memory_cycle, read_cycle, boot_read_pending;
     always @(posedge clk) begin
         if (!reset_n) begin
             memory_cycle <= 1'b0;
+            boot_read_pending <= 1'b0;
             read_cycle <= 1'b0;
             core_rdata <= 8'd0;
             core_rdata_valid <= 1'b0;
@@ -140,14 +147,19 @@ module apple_system #(
             core_done <= 1'b0;
             if (rise) begin
                 memory_cycle <= !cpu_sdram_n;
+                boot_read_pending <= boot_rom_select;
                 read_cycle <= core_rw;
                 core_rdata_valid <= 1'b0;
-                if (cpu_sdram_n) begin
-                    core_rdata <= boot_rom_select ? boot_instruction :
-                                  (!io_select_n ? io_rdata : 8'h00);
+                if (cpu_sdram_n && !boot_rom_select) begin
+                    core_rdata <= !io_select_n ? io_rdata : 8'h00;
                     core_rdata_valid <= core_rw;
                     core_done <= 1'b1;
                 end
+            end else if (boot_read_pending) begin
+                core_rdata <= boot_instruction;
+                core_rdata_valid <= 1'b1;
+                core_done <= 1'b1;
+                boot_read_pending <= 1'b0;
             end else if (memory_cycle && cpu_done) begin
                 if (!read_cycle || cpu_rdata_valid) begin
                     if (read_cycle) core_rdata <= cpu_rdata;
