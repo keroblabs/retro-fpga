@@ -1,9 +1,10 @@
 Run the headless CPU bus regression from the repository root:
 
 ```sh
-bash verilog/verification/tests/run_cpu_bus_tests.sh
+bash rtl/apple_fpga/rtl_verilog_dev/verification/tests/run_cpu_bus_tests.sh
 ```
 
+The script selects only sources in `rtl/apple_fpga/rtl_fpga` and runs from that directory.
 It builds the real `apple_vga_memory` RTL with the production C++ CPU, SDRAM
 and VGA models and request pipes. It checks both supported master clocks and
 CAS latencies 2/3, including a stack-based write queued immediately after

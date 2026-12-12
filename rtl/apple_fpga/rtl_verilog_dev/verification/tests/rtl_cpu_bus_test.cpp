@@ -67,7 +67,7 @@ static void retrace(void *, uint16_t *pixels)
 
 int main()
 {
-    auto *rom = fopen("verilog/apple_vga/charmap.hex", "r");
+    auto *rom = fopen("apple_vga/charmap.hex", "r");
     assert(rom);
     for (auto &byte : character_rom) {
         unsigned value;
