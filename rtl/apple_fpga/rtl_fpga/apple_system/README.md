@@ -67,7 +67,10 @@ master clock later; core_done is not asserted until the data is valid.
 Override BOOT_ROM_FILE with an absolute or project-relative path when
 integrating; the default boot_rom.hex is relative to simulation/build cwd.
 
-Regenerate the image with XA from this directory:
+Regenerate the image using the bundled `emulators/apple_iie/xa_embedded`
+assembler from this directory. The generator builds a small temporary
+host adapter with `cc` (or `CC`), without linking the emulator or modifying
+XA. An external assembler remains optional via `--xa /path/to/xa`:
 
 ```sh
 python3 generate_boot_rom.py --check
