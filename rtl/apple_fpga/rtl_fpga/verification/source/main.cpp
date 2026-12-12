@@ -74,7 +74,7 @@ struct Driver {
         }
         raster.sample(p);
     }
-    void transfer(uint32_t addr, uint8_t data, bool read=false) {
+    uint8_t transfer(uint32_t addr, uint8_t data, bool read=false) {
         cpu_bus_t request{addr,data,bool_t(read),FALSE};
         cpu_bus_request(rtl,&request);
         unsigned ticks=0;
@@ -90,6 +90,7 @@ struct Driver {
             throw std::runtime_error("incorrect CPU bus response");
         }
         if (!read) ++writes;
+        return response.data;
     }
 };
 
@@ -156,17 +157,21 @@ static void write_ppm(const std::string& path,const std::vector<uint16_t>& data)
 }
 
 static unsigned compare_frame(const Scenario& s,const Font& font,bool dump,
-                              bool flash=false, const std::string& suffix="")
+                              bool flash=false, const std::string& suffix="",
+                              const Scenario* upper=nullptr, unsigned split=0,
+                              unsigned guard=0)
 {
     std::vector<uint16_t> expected(captured_pixels);
-    unsigned errors=0, lit=0;
+    unsigned errors=0, lit=0, samples=0;
     for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
-        const auto want=pixel(s,font,x,y,flash);
+        const auto want=pixel(upper && y<split ? *upper : s,font,x,y,flash);
+        const bool check=!(upper && guard && y>=split-guard && y<split+guard);
         lit += want!=0;
         for (unsigned dy=0;dy<2;++dy) for (unsigned dx=0;dx<2;++dx) {
             const unsigned i=(y*2+dy)*SDL_SCREEN_WIDTH+x*2+dx;
             expected[i]=want;
-            if (captured[i]!=want) {
+            if (check) ++samples;
+            if (check && captured[i]!=want) {
                 if (errors<8)
                     std::fprintf(stderr,"%s pixel VGA(%u,%u) SDL(%u,%u): expected=%04x actual=%04x\n",
                                  s.name,x,y,x*2+dx,y*2+dy,unsigned(want),unsigned(captured[i]));
@@ -175,6 +180,7 @@ static unsigned compare_frame(const Scenario& s,const Font& font,bool dump,
         }
     }
     require(lit!=0,"invalid all-black reference pattern");
+    if (guard) std::printf("Compared %u samples; %u excluded near live switch\n",samples,captured_pixels-samples);
     if (dump || errors) {
         write_ppm(std::string(s.name)+suffix+"-actual.ppm",captured);
         write_ppm(std::string(s.name)+suffix+"-expected.ppm",expected);
@@ -182,13 +188,289 @@ static unsigned compare_frame(const Scenario& s,const Font& font,bool dump,
     return errors;
 }
 
+// Phase 3: transitions are executed on one continuously running RTL instance.
+// The only control inputs are public soft switches and CPU transactions.
+static Scenario named(const char* name)
+{
+    for (unsigned i=0;i<scenario_count;++i)
+        if (std::strcmp(name,scenarios[i].name)==0) return scenarios[i];
+    throw std::runtime_error("unknown reference scenario");
+}
+
+static void apply_mode(Driver& d,const Scenario& s)
+{
+    auto& p=*d.rtl->p_model;
+    p.SW_TEXT=s.mode==Mode::Text;
+    p.SW_HIRES=s.mode==Mode::Hires;
+    p.SW_MIXED=s.mixed;
+    p.SW_PAGE2=s.page2;
+    p.SW_ALTCHAR=s.alternate;
+    p.SW_80COL=s.text80;
+    p.dhires_enable=s.wide;
+    p.color_enable=s.color;
+    p.mem_instance=s.region;
+    p.cpu_sdram_n=FALSE;
+}
+
+static void advance_frames(Driver& d,unsigned count)
+{
+    const unsigned target=frames+count;
+    for (unsigned clocks=0;frames<target && clocks<(count+1)*frame_clocks;++clocks)
+        d.tick();
+    require(frames==target,"dynamic retrace timeout");
+    require(d.rtl->p_model->v_blanking,"retrace callback outside vertical blanking");
+}
+
+static void wait_active(Driver& d,unsigned y)
+{
+    // The independent public-pin observer counts DE samples since VSYNC.
+    // No internal raster counters or fetch pointers are read.
+    const unsigned start=frames, target=y*width+1;
+    require(d.raster.synced && d.raster.active<target,"active scan target already passed");
+    for (unsigned clocks=0;d.raster.active<target && clocks<frame_clocks;++clocks) {
+        d.tick();
+        require(frames==start,"missed active scan target");
+    }
+    require(d.raster.active==target && d.rtl->p_model->vga_de &&
+            !d.rtl->p_model->v_blanking,"not at requested active scan position");
+}
+
+static void checkpoint(Driver& d,const Scenario& s,const Font& font,bool dump,
+                       const std::string& label,const Scenario* upper=nullptr,
+                       unsigned split=0,unsigned guard=0)
+{
+    require(d.raster.checked>0,"no complete dynamic raster checked");
+    // Only the region/ALTCHAR test uses low character codes; it checks
+    // that all checkpoints precede the first flash transition.
+    if (s.pattern==Pattern::AllGlyphs)
+        require(frames<15,"dynamic glyph case reached flash transition");
+    const unsigned errors=compare_frame(s,font,dump,false,"-"+label,upper,split,guard);
+    std::printf("%s frame %u (%s): %u mismatches\n",s.name,frames,label.c_str(),errors);
+    if (errors) throw std::runtime_error("dynamic frame mismatch: "+label);
+}
+
+static void display_next(Driver& d,const Scenario& s,const Font& font,bool dump,
+                         const std::string& label)
+{
+    require(d.rtl->p_model->v_blanking,"mode change outside vertical blanking");
+    apply_mode(d,s);
+    advance_frames(d,1); // no discarded frames: first new active frame must match
+    checkpoint(d,s,font,dump,label);
+}
+
+static void write_text_row(Driver& d,const Scenario& s,unsigned row)
+{
+    for (unsigned col=0;col<40;++col)
+        for (bool aux:{false,true})
+            d.transfer(address(s,false,row*8,col,aux),text_byte(s,row,col,aux));
+}
+
+static void write_hires_line(Driver& d,const Scenario& s,unsigned line)
+{
+    for (unsigned col=0;col<40;++col)
+        for (bool aux:{false,true})
+            d.transfer(address(s,true,line,col,aux),hires_byte(s,line,col,aux));
+}
+
+static void scroll_once(Driver& d,const Scenario& before,const Scenario& after)
+{
+    // Copy ascending rows so each source is still intact. Every byte is
+    // actually read through the CPU port, then written through the same port.
+    // Even in TEXT40 scroll AUX as a distinct guard pattern.
+    for (unsigned row=0;row<23;++row)
+        for (unsigned col=0;col<40;++col)
+            for (bool aux:{false,true}) {
+                const auto value=d.transfer(address(before,false,(row+1)*8,col,aux),
+                                            text_byte(before,row+1,col,aux),true);
+                d.transfer(address(after,false,row*8,col,aux),value);
+            }
+    write_text_row(d,after,23);
+    for (bool aux:{false,true}) {
+        d.transfer(address(after,false,0,0,aux),text_byte(after,0,0,aux),true);
+        d.transfer(address(after,false,23*8,39,aux),text_byte(after,23,39,aux),true);
+    }
+}
+
+static const char* dynamic_names[] = {
+    "live_pages", "live_hires_pages", "live_modes", "live_region_alt", "scroll40", "scroll80",
+    "active_text_writes", "active_hires_writes", "midframe_page"
+};
+
+static bool is_dynamic(const char* name)
+{
+    for (const char* n:dynamic_names) if (std::strcmp(name,n)==0) return true;
+    return false;
+}
+
+static void dynamic_test(const char* test,Driver& d,const Font& font,bool dump)
+{
+    const std::string name=test;
+    Scenario a=named("text40"), b=named("text40_page2");
+    auto tag=[&](Scenario& s){s.name=test;};
+    auto start=[&](const Scenario& s) {
+        // Preload may end during active scanning. Align even the initial
+        // mode change to blanking; never split fetch metadata mid-line.
+        advance_frames(d,1);
+        apply_mode(d,s);
+        advance_frames(d,1);
+        checkpoint(d,s,font,dump,"initial");
+    };
+
+    if (name=="live_pages" || name=="midframe_page") {
+        // Both text pages are populated once. Flip only the external page
+        // selector; an accidental write or reset cannot hide stale video.
+        tag(a); tag(b);
+        load_display(d,a); load_display(d,b);
+        start(a);
+        if (name=="midframe_page") {
+            wait_active(d,200);
+            const unsigned frame=frames, writes=d.writes;
+            apply_mode(d,b);
+            advance_frames(d,1);
+            require(frames==frame+1 && d.writes==writes,"unexpected frame/write during page flip");
+            // At y=200 the fetcher may already own nearby source lines.
+            // Do not specify cycle-exact tearing inside this 16-row guard.
+            checkpoint(d,b,font,dump,"split-page",&a,200,8);
+            advance_frames(d,1);
+            checkpoint(d,b,font,dump,"fully-page2");
+        } else {
+            display_next(d,b,font,dump,"page2-40");
+            display_next(d,a,font,dump,"page1-40");
+            a.text80=a.wide=true; b.text80=b.wide=true;
+            display_next(d,a,font,dump,"page1-80");
+            display_next(d,b,font,dump,"page2-80");
+            display_next(d,a,font,dump,"return-page1-80");
+        }
+    } else if (name=="live_hires_pages") {
+        a=named("hires_mono"); b=named("hires_color");
+        tag(a); tag(b); a.color=true;
+        load_display(d,a); load_display(d,b); start(a);
+        display_next(d,b,font,dump,"hgr-page2");
+        display_next(d,a,font,dump,"hgr-page1");
+        a.wide=a.text80=true; b.wide=b.text80=true;
+        display_next(d,a,font,dump,"dhgr-page1");
+        display_next(d,b,font,dump,"dhgr-page2");
+        display_next(d,a,font,dump,"dhgr-return-page1");
+    } else if (name=="live_modes") {
+        // Text page 1 and LORES page 2 occupy distinct storage. HGR uses
+        // page 1 at $2000. Mixed text reuses the existing text page.
+        Scenario lo=named("double_lores"), hi=named("hires_mono");
+        tag(a); tag(lo); tag(hi);
+        load_display(d,a); load_display(d,lo); load_display(d,hi);
+        start(a);
+        Scenario next=a;
+        next.text80=next.wide=true;
+        display_next(d,next,font,dump,"text80");
+        next=lo; next.wide=next.text80=false; next.color=false;
+        display_next(d,next,font,dump,"lores40");
+        display_next(d,lo,font,dump,"double-lores");
+        display_next(d,hi,font,dump,"hires-mono");
+        next=hi; next.color=true;
+        display_next(d,next,font,dump,"hires-color");
+        next.wide=next.text80=true;
+        display_next(d,next,font,dump,"dhires-color");
+        next.color=false;
+        display_next(d,next,font,dump,"dhires-mono");
+        next.color=true; next.mixed=true;
+        display_next(d,next,font,dump,"mixed80");
+        next.wide=next.text80=false;
+        display_next(d,next,font,dump,"mixed40");
+        display_next(d,a,font,dump,"return-text40");
+    } else if (name=="live_region_alt") {
+        a=named("text80"); b=named("text80_region2");
+        tag(a); tag(b);
+        // All glyph classes, including $40-$7F whose appearance actually
+        // differs when ALTCHAR changes. The region shifts the byte pattern.
+        a.pattern=b.pattern=Pattern::AllGlyphs;
+        load_display(d,a); load_display(d,b); start(a);
+        display_next(d,b,font,dump,"region2");
+        b.alternate=true;
+        display_next(d,b,font,dump,"region2-alt");
+        a.alternate=true;
+        display_next(d,a,font,dump,"region0-alt");
+        a.alternate=false;
+        display_next(d,a,font,dump,"region0-normal");
+    } else if (name=="scroll40" || name=="scroll80") {
+        a=named(name=="scroll80"?"text80":"text40"); tag(a);
+        load_display(d,a); start(a);
+        for (unsigned n=1;n<=2;++n) {
+            wait_active(d,100);
+            b=a; b.scroll_rows=n;
+            const unsigned before=d.writes;
+            scroll_once(d,a,b);
+            require(d.writes-before==1920,"scroll did not write both banks/all rows");
+            // Scrolling can overlap visible scanning; compare only a
+            // complete frame after the final write, not an atomic scroll.
+            advance_frames(d,2);
+            checkpoint(d,b,font,dump,"scroll-"+std::to_string(n));
+            a=b;
+        }
+    } else if (name=="active_text_writes" || name=="active_hires_writes") {
+        const bool hires=name=="active_hires_writes";
+        a=named(hires?"dhires_color":"text80"); tag(a);
+        load_display(d,a); start(a);
+        wait_active(d,200);
+        const unsigned frame=frames, before=d.writes;
+        b=a; b.edits=3;
+        // Early row/line has already scanned; late row/line is far ahead
+        // of the line buffers. Write both during this same active frame.
+        if (hires) {
+            write_hires_line(d,b,24);
+            write_hires_line(d,b,160);
+        } else {
+            write_text_row(d,b,3);
+            write_text_row(d,b,20);
+        }
+        require(frames==frame && d.raster.active<300*width &&
+                d.writes-before==160,"writes missed intended active-scan window");
+        // Expected current frame: early row still old, late row new.
+        Scenario partial=a; partial.edits=2;
+        advance_frames(d,1);
+        checkpoint(d,partial,font,dump,"same-frame");
+        advance_frames(d,1);
+        checkpoint(d,b,font,dump,"next-frame");
+        // Restore original bytes and prove the updates are reversible.
+        if (hires) { write_hires_line(d,a,24); write_hires_line(d,a,160); }
+        else { write_text_row(d,a,3); write_text_row(d,a,20); }
+        advance_frames(d,2);
+        checkpoint(d,a,font,dump,"restored");
+    } else {
+        throw std::runtime_error("unknown dynamic test");
+    }
+    std::printf("PASS %s: %u CPU writes, %u complete rasters, no reset or RTL errors\n",
+                test,d.writes,d.raster.checked);
+}
+
+static int run_dynamic(const char* name,bool dump)
+{
+    rtl_data_t* rtl=nullptr;
+    try {
+        const auto font=load_font();
+        system_timer_init();
+        rtl=static_cast<rtl_data_t*>(rtl_init(FALSE));
+        require(rtl!=nullptr,"RTL initialization failed");
+        rtl_vga_bus_set_retrace_callback(retrace);
+        rtl_reset(rtl);
+        Driver d(rtl);
+        dynamic_test(name,d,font,dump);
+        rtl_destroy(rtl);
+        return 0;
+    } catch (const std::exception& e) {
+        std::fprintf(stderr,"FAIL %s: %s\n",name,e.what());
+        if (rtl) rtl_destroy(rtl);
+        return 1;
+    }
+}
+
 int main(int argc,char** argv)
 {
     if (argc<2 || argc>3 || (argc==3 && std::strcmp(argv[2],"--dump"))) {
         std::fprintf(stderr,"Usage: video_tests <scenario> [--dump]\n");
         for (unsigned i=0;i<scenario_count;++i) std::fprintf(stderr,"  %s\n",scenarios[i].name);
+        for (const char* name:dynamic_names) std::fprintf(stderr,"  %s\n",name);
         return 2;
     }
+    if (is_dynamic(argv[1])) return run_dynamic(argv[1],argc==3);
     const Scenario* selected=nullptr;
     for (unsigned i=0;i<scenario_count;++i)
         if (std::strcmp(argv[1],scenarios[i].name)==0) selected=&scenarios[i];

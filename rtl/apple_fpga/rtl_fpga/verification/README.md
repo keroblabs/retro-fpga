@@ -127,3 +127,48 @@ including the literal 16-entry DHGR solid-colour table (e.g. AUX/MAIN bytes
 stimulus fail if any promised combination is absent. This is not an analog
 NTSC fidelity claim. Both clock profiles, dynamic mode changes and stress
 remain later phases. The corrected RTL has not yet been regression-tested on devel.
+
+## Phase 3 — dynamic video operation
+
+Phase 2 acceptance: developer reported **19/19** tests passing after the
+flash correction at `d08516cf4cccaaa331672b7fe2abb936994b453a` (12 December 2026).
+Nine additional cases are labelled `phase3`:
+
+| Case | Acceptance |
+|---|---|
+| live_pages | Preload both text pages; flip 40/80-column pages and return without rewriting |
+| live_hires_pages | Preload both graphics pages and flip in HGR/DHGR colour without rewriting |
+| live_modes | TEXT40/80, LORES/DLORES, HGR/DHGR mono and colour, MIXED40/80 and back |
+| live_region_alt | Switch memory instance 0/2 and ALTCHAR without reset |
+| scroll40 | Two successive upward text scrolls using real CPU reads and writes |
+| scroll80 | Same operation in both displayed banks |
+| active_text_writes | Update already-scanned and not-yet-scanned rows in the same frame; verify current/next/restored frames |
+| active_hires_writes | Same experiment on two DHGR colour source lines |
+| midframe_page | PAGE2 switch at active VGA row 200, compare upper/lower regions, then exact next frame |
+
+All tests retain the existing CPU/SDRAM/VGA models and check sticky errors
+and complete raster counts throughout. Each case starts with one reset;
+no reset or direct storage access occurs during a transition. Vblank changes
+must be visible in the **first** following captured frame. The midframe
+page switch deliberately excludes 16 VGA rows (192–207) from the split-frame
+comparison to allow nearby prefetched lines; the complete subsequent frame
+is exact. This does not specify cycle-exact tearing. Active writes are timed
+from external DE samples, not internal RTL counters. Early rows must remain
+old in that frame, late rows must reflect the writes, and the next full frame
+must contain both updates. Scroll checks compare completed frames after the
+copy; they do not require an atomic frame update while software scrolls.
+
+```sh
+cmake --build "$V/build" --parallel 4
+ctest --test-dir "$V/build" -L phase3 --output-on-failure
+ctest --test-dir "$V/build" --output-on-failure
+(cd "$V/build" && ./video_tests active_text_writes --dump)
+```
+
+The test driver controls the wrapper's public switch inputs, not Apple I/O
+addresses. Real soft-switch access, 80STORE, and mixed-mode changes inside
+an already-prefetched line remain integration or more precise timing work.
+ALTCHAR transition case uses all character codes with a region-dependent
+pattern and asserts that checkpoints precede the first flash transition;
+full flash-cycle tests remain Phase 2. No production RTL or original SDL project
+was changed. The nine new scenarios require execution on devel.

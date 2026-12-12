@@ -43,11 +43,17 @@ uint32_t address(const Scenario& s, bool hires, unsigned line, unsigned col, boo
 uint8_t text_byte(const Scenario& s, unsigned row, unsigned col, bool aux)
 {
     if (s.pattern == Pattern::AllGlyphs)
-        return uint8_t(row*40 + col + (aux ? 101 : 0));
+        return uint8_t(row*40 + col + (aux ? 101 : 0) + s.region*5);
+    if (row + s.scroll_rows >= 24) return 0xA0;
+    const unsigned original_row = row;
+    row += s.scroll_rows;
     // High-bit-set normal glyphs, including the alternate-ROM upper half.
     // Distinct rows, columns, pages and bank lanes make ordering errors visible.
-    return uint8_t(0xA0 + (row*13 + col*7 + (aux ? 29 : 0)
+    uint8_t ch = uint8_t(0xA0 + (row*13 + col*7 + (aux ? 29 : 0)
                         + (s.page2 ? 17 : 0) + s.region*5)%96);
+    if ((original_row==3 && (s.edits&1)) || (original_row==20 && (s.edits&2)))
+        ch ^= 0x1f;
+    return ch;
 }
 uint8_t lores_byte(const Scenario& s, unsigned row, unsigned col, bool aux)
 {
@@ -96,7 +102,10 @@ uint8_t hires_byte(const Scenario& s, unsigned line, unsigned col, bool aux)
     // pixels, runs, both bit-7 palettes and crossings between adjacent bytes.
     unsigned v = (line*11 + col*29 + (aux ? 53 : 0) + (s.page2 ? 19 : 0))
                ^ (0x55 >> ((line+col)%3));
-    return uint8_t((v & 127) | (((col+line+unsigned(aux)+unsigned(s.page2))%2)*128));
+    uint8_t value = uint8_t((v & 127) | (((col+line+unsigned(aux)+unsigned(s.page2))%2)*128));
+    if ((line==24 && (s.edits&1)) || (line==160 && (s.edits&2)))
+        value ^= 0xff;
+    return value;
 }
 
 uint16_t rgb565(uint16_t rgb)

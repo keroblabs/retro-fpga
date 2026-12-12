@@ -14,6 +14,9 @@ struct Scenario {
     unsigned region;
     Pattern pattern = Pattern::Baseline;
     bool flash_cycle = false;
+    // Dynamic test oracle state; zero preserves all static cases.
+    unsigned scroll_rows = 0;
+    unsigned edits = 0; // bit 0: earlier row/line, bit 1: later row/line
 };
 extern const Scenario scenarios[];
 extern const unsigned scenario_count;
