@@ -1,0 +1,38 @@
+#ifndef _hex_loader_h_
+#define _hex_loader_h_
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+////////////////////////////////////////////////////////////////////////////////////////
+
+#include "types.h"
+
+////////////////////////////////////////////////////////////////////////////////////////
+
+typedef struct list_item_t_
+{
+    struct list_item_t_ * p_next;
+    uint8_t data[];
+
+} list_item_t;
+
+typedef struct linked_list_t_
+{
+    list_item_t * first;
+    list_item_t * last;
+
+} linked_list_t;
+
+////////////////////////////////////////////////////////////////////////////////////////
+
+int8_t hex_loader_image(const char* hexFileName, uint8_t *mem, uint32_t mem_size, bool_t intel_format);
+
+////////////////////////////////////////////////////////////////////////////////////////
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* _hex_loader_h_ */
