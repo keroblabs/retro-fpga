@@ -172,3 +172,63 @@ ALTCHAR transition case uses all character codes with a region-dependent
 pattern and asserts that checkpoints precede the first flash transition;
 full flash-cycle tests remain Phase 2. No production RTL or original SDL project
 was changed. The nine new scenarios require execution on devel.
+
+## Phase 4 — memory stress, refresh and reset recovery
+
+Phase 3 acceptance: developer reported **28/28** passing at
+`4ac88407ffebd1cdb5fd877810fa8462e4511c7b` (12 December 2026). Four new tests are labelled `phase4`.
+
+| Case | Acceptance |
+|---|---|
+| cache_coherence | Conflicting 1 KiB-spaced tags; instruction/data reads before and after writes; neighbour byte preservation; all banks and lanes |
+| memory_random | Fixed-seed byte scoreboard across all 16 regions; mixed reads, instruction reads and writes; at least 50,000 operations and eight raster intervals |
+| refresh_traffic | Sustained cache-hit bursts, writes and random reads; verify each captured frame during traffic |
+| reset_recovery | Cancel unread completion, armed write and queued write; retained RAM, fresh cache, initialization, refresh and identical graphics after reset |
+
+The external pin observer checks the programmed CAS mode, all physical banks
+and write lanes during traffic, and maximum command-to-command refresh gap
+against floor(CLOCK_HZ*tREFI/1e9). It does not infer refresh from a cache hit
+or an internal debug flag. The functional SDRAM model does not simulate
+physical cell leakage, electrical timing or board timing; this checks
+controller command scheduling, not physical retention. The displayed
+DHIRES colour image is checked under stress; non-video writes must not
+corrupt it. Reset explicitly resets the host capture observer but not RAM.
+
+Default profile (100.7 MHz CAS 2, tREFI 7812 ns):
+
+```sh
+cmake -S "$V" -B "$V/build" -DCMAKE_BUILD_TYPE=Release
+cmake --build "$V/build" --parallel 4
+ctest --test-dir "$V/build" -L phase4 --output-on-failure
+ctest --test-dir "$V/build" --output-on-failure
+```
+
+Alternative supported profiles, each isolated from the default model:
+
+```sh
+for hz in 100700000 50350000; do
+    for cl in 2 3; do
+        B="$V/build-${hz}-cl${cl}"
+        cmake -S "$V" -B "$B" -DCMAKE_BUILD_TYPE=Release \\
+            -DVIDEO_CLOCK_HZ="$hz" -DVIDEO_CAS_LATENCY="$cl" || break 2
+        cmake --build "$B" --parallel 4 || break 2
+        ctest --test-dir "$B" --output-on-failure || break 2
+    done
+done
+```
+
+Shorter refresh interval stress (100.7 MHz CAS 2):
+
+```sh
+B="$V/build-fast-refresh"
+cmake -S "$V" -B "$B" -DCMAKE_BUILD_TYPE=Release -DVIDEO_REFI_NS=1953
+cmake --build "$B" --parallel 4
+ctest --test-dir "$B" -L phase4 --output-on-failure
+```
+
+The conditional CMP0144 policy setting removes the developer warning on
+newer CMake without raising the minimum supported CMake version. Generated
+clock and refresh settings are explicit in both RTL and host compilation.
+No RTL or original harness source was modified; all new tests and alternative
+profiles await execution. Physical timing and board-specific SDRAM geometry
+remain Phase 5 work.

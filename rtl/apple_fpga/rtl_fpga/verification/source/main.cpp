@@ -4,6 +4,7 @@
 #include "pipe.h"
 #include "system_timer.h"
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <stdexcept>
@@ -11,7 +12,10 @@
 #include <vector>
 
 using namespace video;
-static constexpr unsigned frame_clocks = 800*525*4; // default 100.7 MHz
+static constexpr unsigned clocks_per_pixel = VIDEO_CLOCK_HZ/25175000;
+static constexpr unsigned frame_clocks = 800*525*clocks_per_pixel;
+static constexpr unsigned refresh_limit = uint64_t(VIDEO_CLOCK_HZ)*VIDEO_REFI_NS/1000000000;
+static_assert(clocks_per_pixel==2 || clocks_per_pixel==4);
 static constexpr unsigned captured_pixels = SDL_SCREEN_WIDTH*SDL_SCREEN_HEIGHT;
 static_assert(SDL_SCREEN_WIDTH == width*2 && SDL_SCREEN_HEIGHT == height*2);
 static std::vector<uint16_t> captured(captured_pixels);
@@ -58,9 +62,45 @@ struct Raster {
     }
 };
 
+// Observe commands on the external SDRAM pins (not internal cache state).
+struct MemoryMonitor {
+    bool enabled=false, tracking=false;
+    unsigned refreshes=0, reads=0, writes=0, max_gap=0, last=0;
+    unsigned bank_mask=0, lane_mask=0, observed_cas=0;
+    void sample(const model_test_t& p,unsigned cycle) {
+        if (!enabled) return;
+        const unsigned cmd=(p.SD_ras<<2)|(p.SD_cas<<1)|p.SD_we;
+        if (p.SD_cke && !p.SD_cs && cmd==0)
+            observed_cas=(p.SD_addr>>4)&7;
+        if (!p.SD_ready) { tracking=false; return; }
+        if (!tracking) { tracking=true; last=cycle; }
+        if (p.SD_cke && !p.SD_cs) {
+            if (cmd==1) {
+                ++refreshes;
+                max_gap=std::max(max_gap,cycle-last);
+                last=cycle;
+            } else if (cmd==4 || cmd==5) {
+                bank_mask |= 1u<<p.SD_ba;
+                if (cmd==4) { ++writes; lane_mask |= (~unsigned(p.SD_dqm))&15; }
+                else ++reads;
+            }
+        }
+        if (cycle-last>refresh_limit) {
+            std::fprintf(stderr,"Refresh overdue: %u clocks, limit %u, cycle %u\n",
+                         cycle-last,refresh_limit,cycle);
+            throw std::runtime_error("SDRAM refresh deadline missed");
+        }
+    }
+    void report() const {
+        std::printf("SDRAM: %u reads, %u writes, %u refreshes, max observed gap %u/%u clocks, banks=%x lanes=%x CAS=%u\n",
+                    reads,writes,refreshes,max_gap,refresh_limit,bank_mask,lane_mask,observed_cas);
+    }
+};
+
 struct Driver {
     rtl_data_t* rtl;
     Raster raster;
+    MemoryMonitor memory;
     unsigned writes=0;
     explicit Driver(rtl_data_t* model): rtl(model) {}
     void tick() {
@@ -73,10 +113,12 @@ struct Driver {
             throw std::runtime_error("sticky RTL error");
         }
         raster.sample(p);
+        memory.sample(p,rtl->clock_counter);
     }
-    uint8_t transfer(uint32_t addr, uint8_t data, bool read=false) {
-        cpu_bus_t request{addr,data,bool_t(read),FALSE};
-        cpu_bus_request(rtl,&request);
+    uint8_t response(const cpu_bus_t& request) {
+        const auto addr=request.addr;
+        const auto data=request.data;
+        const bool read=request.rw;
         unsigned ticks=0;
         while (!cpu_bus_request_done(rtl) && ticks<200000) { tick(); ++ticks; }
         require(cpu_bus_request_done(rtl),"CPU bus timeout");
@@ -84,13 +126,18 @@ struct Driver {
         require(result!=nullptr,"missing CPU response");
         const auto response=*result;
         pipe_release_buffer(reinterpret_cast<uint8_t*>(result));
-        if (response.addr!=addr || bool(response.rw)!=read || response.m1 || response.data!=data) {
+        if (response.addr!=addr || bool(response.rw)!=read || response.m1!=request.m1 || response.data!=data) {
             std::fprintf(stderr,"CPU %s address=%06x expected=%02x got=%02x\n",
                          read?"read":"write",unsigned(addr),unsigned(data),unsigned(response.data));
             throw std::runtime_error("incorrect CPU bus response");
         }
         if (!read) ++writes;
         return response.data;
+    }
+    uint8_t transfer(uint32_t addr,uint8_t data,bool read=false,bool instruction=false) {
+        cpu_bus_t request{addr,data,bool_t(read),bool_t(instruction)};
+        cpu_bus_request(rtl,&request);
+        return response(request);
     }
 };
 
@@ -291,9 +338,176 @@ static void scroll_once(Driver& d,const Scenario& before,const Scenario& after)
     }
 }
 
+// Phase 4 patterns live outside the displayed region 0 memory. The
+// independent expected-byte scoreboard never reads the SDRAM model array.
+static uint32_t prng(uint32_t& state)
+{
+    state ^= state<<13;
+    state ^= state>>17;
+    state ^= state<<5;
+    return state;
+}
+
+static void stress_test(const std::string& name,Driver& d,const Font& font,bool dump)
+{
+    Scenario s=named("dhires_color");
+    s.name=name.c_str();
+    d.memory.enabled=true;
+    load_display(d,s);
+    advance_frames(d,1);
+    apply_mode(d,s);
+    advance_frames(d,1);
+    checkpoint(d,s,font,dump,"initial");
+    require(d.memory.observed_cas==VIDEO_CAS_LATENCY,"SDRAM programmed wrong CAS");
+    const unsigned baseline_refreshes=d.memory.refreshes;
+    const unsigned baseline_writes=d.memory.writes;
+    const unsigned baseline_frames=frames;
+    if (name=="cache_coherence") {
+        // Linear memory beyond each region's first 128 KiB. 1024-byte
+        // strides collide in a 256-line, four-byte direct-mapped cache.
+        // Across regions 0/4/8/12 also exercise every physical SDRAM bank.
+        for (unsigned bank=0;bank<4;++bank) {
+            const uint32_t a=(bank<<22)|0x22000, b=a+0x400;
+            for (unsigned lane=0;lane<4;++lane) {
+                d.transfer(a+lane,uint8_t(0x30+lane+bank*4));
+                d.transfer(b+lane,uint8_t(0x70+lane+bank*4));
+            }
+            for (unsigned repeat=0;repeat<64;++repeat) {
+                const unsigned lane=repeat%4;
+                uint8_t old=uint8_t(0x30+lane+bank*4);
+                if (repeat>=4) old=uint8_t(0xc0+((repeat-4+bank*17)%64));
+                const uint8_t value=uint8_t(0xc0+((repeat+bank*17)%64));
+                d.transfer(a+lane,old,true,false);
+                d.transfer(a+lane,old,true,true);
+                d.transfer(a+lane,value);
+                d.transfer(a+lane,value,true,true);
+                d.transfer(a+lane,value,true,false);
+                for (unsigned neighbour=0;neighbour<4;++neighbour) {
+                    unsigned last=repeat-(repeat%4)+neighbour;
+                    if (last>repeat && last>=4) last-=4;
+                    const uint8_t expect=(last>repeat)
+                        ? uint8_t(0x30+neighbour+bank*4)
+                        : uint8_t(0xc0+((last+bank*17)%64));
+                    d.transfer(a+neighbour,expect,true,neighbour%2);
+                }
+                d.transfer(b+lane,uint8_t(0x70+lane+bank*4),true,false);
+                d.transfer(b+lane,uint8_t(0x70+lane+bank*4),true,true);
+                d.transfer(a+lane,value,true,false);
+                d.transfer(a+lane,value,true,true);
+            }
+        }
+    } else if (name=="memory_random" || name=="refresh_traffic") {
+        // Use 256 distinct logical addresses, with both packed MAIN/AUX
+        // lanes in regions 1..15 plus linear addresses in all 16 regions.
+        std::array<uint32_t,256> addr{};
+        std::array<uint8_t,256> expected{};
+        for (unsigned i=0;i<256;++i) {
+            const unsigned region=i/16, lane=i%4, group=(i%16)/4;
+            if (region && group<2)
+                addr[i]=(region<<20)|((lane&1)?0x10000:0)|0x4000|(group*0x200)|(lane>>1);
+            else
+                addr[i]=(region<<20)|0x24000|(group*0x400)|lane;
+            expected[i]=uint8_t(0x31+i*13);
+            d.transfer(addr[i],expected[i]);
+        }
+        uint32_t seed=0x65c02a11u;
+        unsigned operations=0, checked_frames=0, hot_reads=0;
+        unsigned last_frame=frames;
+        // Each iteration has real bus traffic, even when the cache hits.
+        // Run for at least eight complete raster intervals and 50k requests.
+        // Check each newly captured frame before it can be overwritten.
+        while (operations<50000 || frames<baseline_frames+8) {
+            const uint32_t r=prng(seed);
+            unsigned i=(r>>8)&255;
+            if (name=="refresh_traffic") {
+                // Long bursts of repeated I/D cache hits, alternating with
+                // conflicting addresses and write-heavy traffic.
+                const unsigned epoch=(operations/2048)%3;
+                if (epoch==0) i=0;
+                if (epoch==0) {
+                    d.transfer(addr[i],expected[i],true,operations%2);
+                    ++hot_reads;
+                } else if (epoch==1 || (r&3)==0) {
+                    expected[i]=uint8_t(r>>24);
+                    d.transfer(addr[i],expected[i]);
+                } else d.transfer(addr[i],expected[i],true,r&1);
+            } else if ((r&3)==0) {
+                expected[i]=uint8_t(r>>24);
+                d.transfer(addr[i],expected[i]);
+            } else d.transfer(addr[i],expected[i],true,r&1);
+            ++operations;
+            if (frames!=last_frame) {
+                require(frames==last_frame+1,"stress skipped a captured frame");
+                checkpoint(d,s,font,dump,"traffic-"+std::to_string(frames));
+                ++checked_frames;
+                last_frame=frames;
+            }
+            require(operations<500000,"stress failed to advance raster");
+        }
+        for (unsigned i=0;i<256;++i) {
+            d.transfer(addr[i],expected[i],true,false);
+            d.transfer(addr[i],expected[i],true,true);
+        }
+        require(checked_frames>=7,"insufficient frames under CPU traffic");
+        if (name=="refresh_traffic") require(hot_reads>=2048,"no sustained cache-hit burst");
+        std::printf("Traffic: %u requests, %u checked live frames, %u repeated hot reads, seed 65c02a11\n",
+                    operations,checked_frames,hot_reads);
+    } else if (name=="reset_recovery") {
+        const uint32_t address=0x22000;
+        d.transfer(address,0x69);
+        d.transfer(address+1,0x5a);
+        d.transfer(address,0x69,true,true);
+        // One unread completion, one armed write (presented in low CPU
+        // phase, not yet captured), and one queued write. Reset must cancel
+        // all three host requests, without committing either write.
+        cpu_bus_t req{address,0,TRUE,FALSE};
+        cpu_bus_request(d.rtl,&req);
+        for (unsigned n=0;!cpu_bus_request_done(d.rtl)&&n<200000;++n) d.tick();
+        require(cpu_bus_request_done(d.rtl),"missing unread response before reset");
+        req={address+1,0xe1,FALSE,FALSE};
+        cpu_bus_request(d.rtl,&req);
+        for (unsigned n=0;d.rtl->p_model->cpu_rw&&n<200000;++n) d.tick();
+        require(!d.rtl->p_model->cpu_rw && !d.rtl->p_model->cpu_clk,
+                "write not armed before reset");
+        req={address+2,0xe2,FALSE,FALSE};
+        cpu_bus_request(d.rtl,&req);
+        rtl_reset(d.rtl);
+        require(!cpu_bus_request_done(d.rtl) && d.rtl->p_model->cpu_rw &&
+                !d.rtl->p_model->cpu_ready,"reset did not cancel transactions");
+        // Reset only the external video observer's capture bookkeeping,
+        // not SDRAM storage. Real RTL reinitializes SDRAM and its caches.
+        rtl_vga_bus_init(d.rtl,0);
+        frames=0;
+        d.raster=Raster{};
+        d.memory=MemoryMonitor{};
+        d.memory.enabled=true;
+        d.transfer(address,0x69,true,true); // queued before SDRAM ready
+        d.transfer(address+1,0x5a,true,false);
+        d.transfer(address+2,0xa0,true,false);
+        d.transfer(address+1,0xb7);
+        d.transfer(address+1,0xb7,true,true);
+        advance_frames(d,1);
+        apply_mode(d,s);
+        advance_frames(d,1);
+        checkpoint(d,s,font,dump,"after-reset");
+        require(d.memory.observed_cas==VIDEO_CAS_LATENCY,"reset programmed wrong CAS");
+        require(d.memory.refreshes>0,"no refresh after reset");
+        d.memory.report();
+        return;
+    }
+    advance_frames(d,2);
+    checkpoint(d,s,font,dump,"final");
+    require(d.memory.refreshes>baseline_refreshes,"no refresh during stress");
+    require(d.memory.writes>baseline_writes,"no physical writes during stress");
+    require(d.memory.bank_mask==15 && d.memory.lane_mask==15,
+            "missing physical bank or write byte lane coverage");
+    d.memory.report();
+}
+
 static const char* dynamic_names[] = {
     "live_pages", "live_hires_pages", "live_modes", "live_region_alt", "scroll40", "scroll80",
-    "active_text_writes", "active_hires_writes", "midframe_page"
+    "active_text_writes", "active_hires_writes", "midframe_page",
+    "cache_coherence", "memory_random", "refresh_traffic", "reset_recovery"
 };
 
 static bool is_dynamic(const char* name)
@@ -305,6 +519,13 @@ static bool is_dynamic(const char* name)
 static void dynamic_test(const char* test,Driver& d,const Font& font,bool dump)
 {
     const std::string name=test;
+    if (name=="cache_coherence" || name=="memory_random" ||
+        name=="refresh_traffic" || name=="reset_recovery") {
+        stress_test(name,d,font,dump);
+        std::printf("PASS %s: %u CPU writes, %u Hz CAS %u, no RTL errors\n",
+                    test,d.writes,VIDEO_CLOCK_HZ,VIDEO_CAS_LATENCY);
+        return;
+    }
     Scenario a=named("text40"), b=named("text40_page2");
     auto tag=[&](Scenario& s){s.name=test;};
     auto start=[&](const Scenario& s) {
