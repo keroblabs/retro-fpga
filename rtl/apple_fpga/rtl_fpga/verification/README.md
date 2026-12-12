@@ -110,16 +110,20 @@ The ROM address oracle is based on character classes, not the current
 Verilog Boolean expression. The reference still shares the character
 asset, so authentic glyph artwork is not independently certified.
 
-**Open defect candidate (static review, not yet executed):**
-`video_data.v` currently uses `cur_byte[7] & ~flash_pending` to select
-normal/inverse font storage. It appears to invert normal characters during
-the second phase and never make $40-$7F flash. The new tests assert the
-intended character semantics; a failure is expected if that defect is
-confirmed. No production RTL correction is bundled with this test commit.
+**Confirmed failing regressions (owner report, 12 December 2026):**
+The pre-fix `video_data.v` uses `cur_byte[7] & ~flash_pending` to select
+normal/inverse font storage. The old expression inverts normal characters during
+the second phase and never make $40-$7F flash. The owner reported 4/6 Phase 2 tests passing; `flash40` and `flash80_alt`
+failed at baseline `b9bc40fc461513f5b16c7e388520646f843f403e`. The correction selects the normal ROM bank
+for all high-bit-set characters and for $40-$7F only when ALTCHAR is off
+and the captured flash phase is high. The existing module-level
+`video_data_tb.sv` oracle also used the faulty expression; it now selects
+banks by independent character classes. The Phase 2 frame oracle and
+stimulus remain unchanged. The corrected RTL still needs execution on devel.
 
 Colour vectors are checked against the existing digital rendering contract,
 including the literal 16-entry DHGR solid-colour table (e.g. AUX/MAIN bytes
 08/11/22/44 = deep red and 11/22/44/08 = dark blue). Coverage checks on the
 stimulus fail if any promised combination is absent. This is not an analog
 NTSC fidelity claim. Both clock profiles, dynamic mode changes and stress
-remain later phases. New tests have not yet been executed on devel.
+remain later phases. The corrected RTL has not yet been regression-tested on devel.

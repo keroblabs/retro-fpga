@@ -47,9 +47,13 @@ module video_data #(
                                         (state == ST_READ_MAIN) ||
                                         (state == ST_READ_AUX_NEXT) ||
                                         (state == ST_READ_MAIN_NEXT);
+    // Normal characters never flash. Only $40-$7F with ALTCHAR off
+    // alternate between inverse and normal ROM banks.
+    wire                normal_glyph = cur_byte[7] |
+                              (cur_byte[6] & ~alternate_pending & flash_pending);
     wire [11:0]         char_rom_addr = {
             alternate_pending,
-            cur_byte[7] & ~flash_pending,
+            normal_glyph,
             cur_byte[6] & (cur_byte[7] | alternate_pending),
             cur_byte[5:0],
             char_line

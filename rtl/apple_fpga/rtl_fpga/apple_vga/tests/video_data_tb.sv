@@ -44,12 +44,16 @@ module video_data_tb #(
                                              input int row_number);
         bit [31:0] result;
         bit [7:0] character;
-        int address;
+        int address, glyph_bank;
         for (int byte_number = 0; byte_number < 4; byte_number++) begin
             character = raw_word[byte_number * 8 +: 8];
-            address = (alternate ? 2048 : 0) +
-                      ((character[7] && !flash) ? 1024 : 0) +
-                      ((character[6] && (character[7] || alternate)) ? 512 : 0) +
+            // Character classes, independent of the RTL bit expression.
+            if (character >= 8'hC0) glyph_bank = 3;
+            else if (character >= 8'h80) glyph_bank = 2;
+            else if (character < 8'h40) glyph_bank = 0;
+            else if (alternate) glyph_bank = 1;
+            else glyph_bank = flash ? 2 : 0;
+            address = (alternate ? 2048 : 0) + glyph_bank * 512 +
                       (int'(character) % 64) * 8 + row_number;
             result[byte_number * 8 +: 8] = reference_rom[address];
         end
