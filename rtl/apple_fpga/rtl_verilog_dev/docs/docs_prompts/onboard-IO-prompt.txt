@@ -1,0 +1,19 @@
+onboard module changes:
+1) paddle trigger should actually be read-only access, but Apple reference hardware says "any access" and read access is used by the huge majority of programmers. Let's set to "any access" but with a note about read-only
+2) channel flow control: we need to improve the channel communication as suggested. Update the RTL and documentation.
+3) Module partitioning: yes, we must split this module in small blocks. Update the design document with a good module division based on the architecture. Please note that item 4 below will include the disk driver controller block in the design document.
+4) disk drive controller block: look at ./rtl_archive/disk_drive/disc_drive.c. Analyse and understand the stepper motor control, read and write, motor enable/disable, disk enable/disable and data port. The goal is to add a SPI channel where the SPI master would transfer nibblezed data at the expected Apple II disk controller standard rate. 
+4.1) We need an architecture document in ./docs_architecture describing in details how the it works, data rate, CPU interaction at 1MHz, all disk procedures assuming the disk controller is installed in the slot 6. Perform web search when needed. The document is only about the disk drive controller to help understand it and follow the same structure of all other documents in ./docs_architecture.
+4.2) We need a design document to implement disk drive controller block in the onboard_io module. We need an interface to the SPI master as described below:
+4.2.1) address $10: [5:0] current track number based on the CPU access to $C0s0 - $C0s7 (s = $E for slot 6). [6] motor state, [7] drive state, [8] 1=write and 0=read, [9] 1= CPU has read the pending read data, [10] 1= CPU has written a data to be transfer to the drive. This register is not accessible by the CPU and it is read only for the SPI master.
+4.2.2) address $11: read = get the data the cpu wrote tha will be transfered to the disk, and clear $10 bit 10. write = put a data for the CPU to read fro the disk drive, and clear $10 bit 9. Only bits 7:0 of register $11 are used. The data transfer is nibbled so it's the SPI master responsibility to prepare the data when reading images like DSK.
+4.2.3) the CPU will have exposed the standard disk-drive address register, then the RTL will process and translate to data transfer or motor step movement.
+4.2.4) it is the SPI master responsibility to produce and consume data at the specified disk drive rate to avoid overrun/underrun.
+4.2.4) it is the SPI master responsibility to read the currernt track and prepare the nibbled data at the expected time for the CPU to avoid underrun.
+4.2.5) the RTL block will only be the interface between the slot DEVSEL addresses and the SPI slave registers.
+4.2.6) create the design document (more like an addendum for the onboard IO module), review to look for gaps and inconsistencies. Once approved, it will be ready to implement in the onboard IO block (keep in mind the item 3 above).
+4.3) once the Apple II disk controller reference and the design document are done, reviewed and fixed, onboard IO document should be updated with the new block (item 5 below).
+5) update the onboard IO document including the module partitioning, disk controller block and paddle trigger. Review the document looking for gaps and inconsistencies, fix any of the issues found, leave the open items in the document for future discussions. Once you are happy with the document, proceed to step 6.
+6) implementation of the RTL based on the design documents (onboard IO and disk controller). Review the implentation, verify compilation, look for inconsistences with documentation and fix any issue. Make sure it integrated with apple2_top module.
+7) update the apple2_top module design document, and test plan. Make sure these documents are consistent with no gap and reflect the present design.
+

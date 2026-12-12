@@ -1,0 +1,6 @@
+`verilator_config
+// Existing CPU debug declarations/unconnected ALU carry outputs.
+lint_off -rule UNUSEDSIGNAL -file "*/65C816/*.v"
+lint_off -rule PINCONNECTEMPTY -file "*/65C816/*.v"
+// Shared UART header declares constants for all three UART modules.
+lint_off -rule UNUSEDPARAM -file "*/uart_block/*"
