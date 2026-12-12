@@ -78,7 +78,7 @@ python3 generate_boot_rom.py --check
 ```
 
 A directed standalone public-interface test is available with
-`bash test_boot_map.sh` (or set `VERILATOR_BIN` as below). It checks the
+`bash test_boot_map.sh` (or set `APPLE_VERILATOR` as below). It checks the
 PROM latency, vectors, every AUX bank during boot, language-card writes,
 post-handoff AUX15 alias, slot/system ROM reads and reset reopening boot.
 It uses a dummy SDRAM response, not the memory subsystem. It does not
@@ -103,9 +103,16 @@ not claimed. Existing C070/C073 paddle trigger behaviour is retained.
 From this directory:
 
 ```sh
-VERILATOR_BIN="$HOME/Tools/verilator/bin/verilator" bash build.sh
+unset VERILATOR_BIN
+export APPLE_VERILATOR="$HOME/Tools/verilator/bin/verilator"
+bash build.sh
+bash test_boot_map.sh
 ```
 
+Do not export VERILATOR_BIN to the Perl wrapper: it is Verilator's own
+binary override and can cause recursive launcher processes and OOM. Both
+scripts explicitly unset it, use APPLE_VERILATOR as an optional CLI path,
+print progress, enforce timeouts, and use one compilation job for the test.
 This performs lint on both master clock configurations. This initial source
 drop is **not yet accepted**: the existing CPLD regression results do not
 automatically certify the new clock enables or address mapping. Next:
