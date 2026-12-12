@@ -113,14 +113,15 @@ a future address-routing layer, not a phase access-enable input.
 ### CPU address interleave
 
 The MMU instantiates [mmu_addr_shuffle](mmu_addr_shuffle.v) before the CPU cache.
-Only the first 128 KiB of each 1 MiB region is shuffled, across all sixteen regions:
+Only the first 128 KiB is shuffled:
 
 ```verilog
-cpu_physical_addr = (cpu_addr[19:17] == 3'b000) ?
+cpu_physical_addr = (cpu_addr[23:17] == 7'b0000000) ?
    {cpu_addr[23:17], cpu_addr[15:0], ~cpu_addr[16]} : cpu_addr;
 ```
 
-Within each shuffled range, the first 64 KiB is MAIN and the second is AUX.
+The first 64 KiB is MAIN and the second is AUX0. AUX1–AUX15 are linear
+at 0x020000..0x10FFFF; the rest of the 24-bit backing space stays linear.
 An aligned physical word contains `{MAIN+1, AUX+1, MAIN+0, AUX+0}`, from bits
 `[31:24]` down to `[7:0]`. One video transaction therefore supplies four seven-bit
 pixel groups. CPU reads and writes both use the translated physical address;
@@ -243,7 +244,7 @@ The [phase testbench](tests/sdram_mmu_bridge_tb.sv) checks 50.35/100.7 MHz, CAS=
 a shorter refresh interval, a two-entry cache, byte lanes, neighboring-byte
 preservation, aligned video words, captured payloads, mandatory/held phases,
 overrun routing, and reset. Directed MAIN/AUX writes verify packed video words
-and shared CPU cache lines in all sixteen 1 MiB regions. Boundary checks cover
+and shared CPU cache lines in MAIN/AUX0. Boundary checks cover
 both 64 KiB halves of each shuffled range and both ends of every unshuffled
 128 KiB window, with video addresses left unchanged.
 All six configurations exercise independent instruction/data allocations and

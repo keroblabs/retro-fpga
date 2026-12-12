@@ -4,27 +4,25 @@
 
 namespace video {
 // Every scenario fills all visible cells in both banks, not just a few probes.
-// Region 2 also exercises mem_instance independently of the CPU's byte address.
 const Scenario scenarios[] = {
-    {"text40",           Mode::Text,  false,false,false,false,false,false,0},
-    {"text40_page2",     Mode::Text,  false,false,true, false,false,false,0},
-    {"text80",           Mode::Text,  true, false,false,false,false,true, 0},
-    {"text80_alt_page2", Mode::Text,  true, false,true, true, false,true, 0},
-    {"text80_region2",   Mode::Text,  true, false,false,false,false,true, 2},
-    {"lores",            Mode::Lores, false,false,false,false,false,false,0},
-    {"double_lores",     Mode::Lores, true, true, true, false,false,true, 0},
-    {"hires_mono",       Mode::Hires, false,false,false,false,false,false,0},
-    {"hires_color",      Mode::Hires, false,true, true, false,false,false,0},
-    {"dhires_mono",      Mode::Hires, true, false,false,false,false,true, 0},
-    {"dhires_color",     Mode::Hires, true, true, false,false,false,true, 0},
-    {"mixed40",          Mode::Hires, false,true, false,false,true, false,0},
-    {"mixed80",          Mode::Hires, true, true, true, true, true, true, 0},
-    {"glyph40_alt",      Mode::Text, false,false,false,true, false,false,0, Pattern::AllGlyphs},
-    {"glyph80",          Mode::Text, true, false,true, false,false,true, 0, Pattern::AllGlyphs},
-    {"flash40",          Mode::Text, false,false,false,false,false,false,0, Pattern::AllGlyphs,true},
-    {"flash80_alt",      Mode::Text, true, false,true, true, false,true, 0, Pattern::AllGlyphs,true},
-    {"hires_vectors",    Mode::Hires,false,true, false,false,false,false,0, Pattern::HgrVectors},
-    {"dhires_vectors",   Mode::Hires,true, true, true, false,false,true, 0, Pattern::DhgrVectors},
+    {"text40",           Mode::Text,  false,false,false,false,false,false},
+    {"text40_page2",     Mode::Text,  false,false,true, false,false,false},
+    {"text80",           Mode::Text,  true, false,false,false,false,true},
+    {"text80_alt_page2", Mode::Text,  true, false,true, true, false,true},
+    {"lores",            Mode::Lores, false,false,false,false,false,false},
+    {"double_lores",     Mode::Lores, true, true, true, false,false,true},
+    {"hires_mono",       Mode::Hires, false,false,false,false,false,false},
+    {"hires_color",      Mode::Hires, false,true, true, false,false,false},
+    {"dhires_mono",      Mode::Hires, true, false,false,false,false,true},
+    {"dhires_color",     Mode::Hires, true, true, false,false,false,true},
+    {"mixed40",          Mode::Hires, false,true, false,false,true, false},
+    {"mixed80",          Mode::Hires, true, true, true, true, true, true},
+    {"glyph40_alt",      Mode::Text, false,false,false,true, false,false, Pattern::AllGlyphs},
+    {"glyph80",          Mode::Text, true, false,true, false,false,true, Pattern::AllGlyphs},
+    {"flash40",          Mode::Text, false,false,false,false,false,false, Pattern::AllGlyphs,true},
+    {"flash80_alt",      Mode::Text, true, false,true, true, false,true, Pattern::AllGlyphs,true},
+    {"hires_vectors",    Mode::Hires,false,true, false,false,false,false, Pattern::HgrVectors},
+    {"dhires_vectors",   Mode::Hires,true, true, true, false,false,true, Pattern::DhgrVectors},
 };
 const unsigned scenario_count = sizeof(scenarios)/sizeof(scenarios[0]);
 
@@ -36,21 +34,21 @@ uint32_t address(const Scenario& s, bool hires, unsigned line, unsigned col, boo
     const unsigned offset = (row % 8)*128 + (row / 8)*40 + col;
     const unsigned base = hires ? (s.page2 ? 0x4000 : 0x2000)
                                 : (s.page2 ? 0x0800 : 0x0400);
-    return (s.region << 20) + (aux ? 0x10000 : 0) + base + offset
+    return (aux ? 0x10000 : 0) + base + offset
          + (hires ? (line % 8)*1024 : 0);
 }
 
 uint8_t text_byte(const Scenario& s, unsigned row, unsigned col, bool aux)
 {
     if (s.pattern == Pattern::AllGlyphs)
-        return uint8_t(row*40 + col + (aux ? 101 : 0) + s.region*5);
+        return uint8_t(row*40 + col + (aux ? 101 : 0));
     if (row + s.scroll_rows >= 24) return 0xA0;
     const unsigned original_row = row;
     row += s.scroll_rows;
     // High-bit-set normal glyphs, including the alternate-ROM upper half.
     // Distinct rows, columns, pages and bank lanes make ordering errors visible.
     uint8_t ch = uint8_t(0xA0 + (row*13 + col*7 + (aux ? 29 : 0)
-                        + (s.page2 ? 17 : 0) + s.region*5)%96);
+                        + (s.page2 ? 17 : 0))%96);
     if ((original_row==3 && (s.edits&1)) || (original_row==20 && (s.edits&2)))
         ch ^= 0x1f;
     return ch;

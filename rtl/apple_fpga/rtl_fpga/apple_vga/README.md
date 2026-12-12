@@ -11,7 +11,7 @@ The memory wrapper connects separate instruction/data caches through the MMU.
 - Strict RTL lint passes at 100.7 MHz and 50.35 MHz.
 - Phase 1 unit and real-MMU/SDRAM simulations pass at both frequencies.
 - Text conversion and complete video/memory Phase 1 simulations pass at
-  both frequencies, including both text widths and all 16 memory regions.
+  both frequencies, including both text widths and fixed MAIN/AUX0 video.
 - Phase 1 synthesis RAM inference and board-specific FPGA timing remain
   unverified: synthesis/Quartus tools and board constraints are unavailable.
 - Native 40/80-column LORES, its complete RGB444 palette, both nibbles,
@@ -63,7 +63,7 @@ the repository's C++20 Verilator build convention.
 | [tests/apple_vga_tb.sv](tests/apple_vga_tb.sv) | Packing, LORES and legacy RGB, raster, and protocol-fault tests |
 | [tests/apple_vga_mmu_tb.sv](tests/apple_vga_mmu_tb.sv) | Phase 1 real-MMU and pin-level SDRAM tests |
 | [tests/video_data_tb.sv](tests/video_data_tb.sv) | All character codes/rows, ROM controls, bypass, and reset tests |
-| [tests/apple_vga_memory_tb.sv](tests/apple_vga_memory_tb.sv) | Complete-controller Phase 1, all-region address and CPU boundary tests |
+| [tests/apple_vga_memory_tb.sv](tests/apple_vga_memory_tb.sv) | Complete-controller Phase 1, fixed video address and CPU boundary tests |
 
 ## Complete Video And Memory Controller
 
@@ -96,8 +96,7 @@ Tests explicitly use the provided [character ROM](charmap.hex).
 | `SW_80COL` | Width when effective `SW_TEXT=1`: `0` selects 40 text columns, `1` selects 80 |
 | `dhires_enable` | Graphics width when effective `SW_TEXT=0`: `0` selects 40 LORES columns or 280 bitmap pixels, `1` selects 80 LORES columns or 560 bitmap pixels |
 | `color_enable` | Bitmap artifact colour when high, monochrome when low; forced low for converted text and ignored by native LORES |
-| `mem_instance[3:0]` | Select the video memory's 1 MiB region, 0..15 |
-| `cpu_addr[23:0]` | MMU-translated CPU byte address; already includes its region |
+| `cpu_addr[23:0]` | MMU-translated CPU backing byte address; MAIN/AUX0–15 |
 | `cpu_sdram_n` | Active-low CPU SDRAM select; high completes the CPU slot without cache/SDRAM access or read data; video/refresh continue |
 | `cpu_rw`, `cpu_wdata` | Selected CPU phase: `1` reads a byte, `0` writes a byte |
 | `cpu_m1` | Active high selects instruction reads; low selects data reads; writes always use data and invalidate both caches |
@@ -127,10 +126,10 @@ state with each request; all sequential logic continues to use `clk`.
 
 The address generator emits the already interleaved physical video
 address; it must not pass through the CPU shuffle again. For CPU traffic,
-the MMU interleaves only region offsets `0x00000..0x1FFFF`
-within each of the sixteen 1 MiB regions. The first 64 KiB is MAIN and
-the next 64 KiB AUX. Region offsets `0x20000..0xFFFFF` pass through
-unchanged. Video requests bypass the CPU cache and its address shuffle.
+the bridge interleaves only `0x000000..0x01FFFF`: MAIN and AUX0.
+AUX1–AUX15 occupy `0x020000..0x10FFFF` linearly. Video always uses
+MAIN/AUX0, with no memory-instance input. Higher backing addresses pass
+through unchanged for future MMU allocations. Video requests bypass the CPU cache and its address shuffle.
 
 `cpu_m1` is captured with the address/direction at CPU-phase acceptance.
 `CACHE_INDEX_BITS` applies to each cache, giving 1 KiB instruction and 1 KiB data

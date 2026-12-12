@@ -716,7 +716,7 @@ and idle when both banks are ready or no future source line needs filling.
 | `apple_vga_artifact` | Logical HGR neighbour/parity colour selection and DHGR phase window |
 | `apple_vga_palette` | Fixed RGB444 palette and aligned four-bit/channel output registers |
 | `apple_vga_mmu_adapter` | External-address fetch adapter and mandatory idle-result filtering |
-| `video_addr_gen` | Text/LORES/HIRES pages, 1 MiB video-region selection and glyph row |
+| `video_addr_gen` | Text/LORES/HIRES pages, fixed MAIN/AUX0 addressing and glyph row |
 | `video_data` | Request-latched text controls, four synchronous glyph reads, atomic packed result and graphics bypass |
 | `apple_vga_memory` | Complete renderer/address/text/adapter/MMU wiring and CPU startup qualification |
 
@@ -740,7 +740,7 @@ The [complete wrapper](apple_vga_memory.v) owns that startup qualification
 and exports `cpu_ready` for external CPU reset release. It exposes the
 full 24-bit CPU interface, active-high `cpu_m1`, and SDRAM pins, and takes raw
 `SW_TEXT`, `SW_HIRES`, `SW_MIXED`, `SW_PAGE2`, `SW_ALTCHAR`, `SW_80COL`,
-`dhires_enable`, `color_enable`, and `mem_instance`. After the mixed-mode
+`dhires_enable` and `color_enable`. After the mixed-mode
 override, effective `SW_TEXT=1` selects `SW_80COL` for 40/80-column width;
 effective `SW_TEXT=0` selects `dhires_enable` for graphics width. Converted
 text (`TEXT=1`, `HIRES=0`) forces the renderer's `color_enable` low.
@@ -748,11 +748,12 @@ Request capture, per-bank metadata, and the artifact pipeline carry the
 selected width and colour enable separately.
 
 The address generator's output is already physically interleaved as
-`{mem_instance, 3'b000, apple_byte_address[15:0], 1'b0}`. This preserves
+`{7'b0000000, apple_byte_address[15:0], 1'b0}`. This preserves
 the AUX/MAIN packed-word format and bypasses the CPU address shuffle.
 CPU logical addresses are translated only by the bridge:
-the first 128 KiB of each 1 MiB region is MAIN/AUX-interleaved, and
-higher offsets are unchanged, across all sixteen regions.
+only the first 128 KiB is MAIN/AUX0-interleaved. AUX1–AUX15 occupy
+linear 64 KiB banks at 0x020000..0x10FFFF; higher backing addresses remain
+linear. CPU bank selection belongs to the external Apple MMU.
 For reads, sampled `cpu_m1=1` selects the instruction cache and `0` the data
 cache. The bridge instantiates two `direct_mapped_cache` modules with independent
 storage. Writes always use data and invalidate the corresponding physical index

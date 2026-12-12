@@ -68,10 +68,12 @@ abort, multiple outstanding client operations, or clock-domain crossing. Externa
 address-map/bank logic supplies the 24-bit CPU address before storage shuffling;
 video supplies a physical 24-bit byte address directly.
 
-For `cpu_addr[19:17] == 3'b000`, the physical CPU address is
+For `cpu_addr[23:17] == 7'b0000000`, the physical CPU address is
 `{cpu_addr[23:17], cpu_addr[15:0], ~cpu_addr[16]}`; otherwise it is unchanged.
 This interleaves the first 64 KiB (MAIN) with the second 64 KiB (AUX), only within
-the first 128 KiB of every 1 MiB region across the full 16 MiB address space.
+the first 128 KiB. AUX1–AUX15 occupy linear banks at 0x020000..0x10FFFF;
+remaining SDRAM backing addresses are linear. External MMU logic determines
+Apple-visible RAM and other mappings.
 The combinational shuffle precedes cache lookup and adds no pipeline stage.
 Video bypasses this translation and reads the packed physical word directly.
 
@@ -484,7 +486,7 @@ bus, and compares returned data against the reference memory.
 | Behavior | Current directed/scoreboard coverage |
 |---|---|
 | CPU/video selection | Alternating phases across all four SDRAM banks; only selected address is used |
-| CPU address shuffle | Independent physical-address reference; MAIN/AUX packing and shared cache lines in all sixteen 1 MiB regions; shuffled/unshuffled window boundaries |
+| CPU address shuffle | Independent physical-address reference; MAIN/AUX0 packing and shared cache lines; shuffled/unshuffled window boundaries |
 | CPU byte writes/reads | All four offsets, neighboring-byte preservation, read-valid versus write completion |
 | Video reads | Full aligned words at all low address offsets; physical addresses bypass the CPU shuffle |
 | CPU cache | Zero-read hits after two clocks, indexed invalidation, conflict replacement, and uncached video bypass |

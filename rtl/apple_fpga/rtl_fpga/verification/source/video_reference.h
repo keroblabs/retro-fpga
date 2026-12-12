@@ -11,7 +11,6 @@ struct Scenario {
     const char* name;
     Mode mode;
     bool wide, color, page2, alternate, mixed, text80;
-    unsigned region;
     Pattern pattern = Pattern::Baseline;
     bool flash_cycle = false;
     // Dynamic test oracle state; zero preserves all static cases.

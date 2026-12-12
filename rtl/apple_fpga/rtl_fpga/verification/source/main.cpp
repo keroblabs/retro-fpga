@@ -255,7 +255,6 @@ static void apply_mode(Driver& d,const Scenario& s)
     p.SW_80COL=s.text80;
     p.dhires_enable=s.wide;
     p.color_enable=s.color;
-    p.mem_instance=s.region;
     p.cpu_sdram_n=FALSE;
 }
 
@@ -287,7 +286,7 @@ static void checkpoint(Driver& d,const Scenario& s,const Font& font,bool dump,
                        unsigned split=0,unsigned guard=0)
 {
     require(d.raster.checked>0,"no complete dynamic raster checked");
-    // Only the region/ALTCHAR test uses low character codes; it checks
+    // Only the ALTCHAR test uses low character codes; it checks
     // that all checkpoints precede the first flash transition.
     if (s.pattern==Pattern::AllGlyphs)
         require(frames<15,"dynamic glyph case reached flash transition");
@@ -338,7 +337,7 @@ static void scroll_once(Driver& d,const Scenario& before,const Scenario& after)
     }
 }
 
-// Phase 4 patterns live outside the displayed region 0 memory. The
+// Phase 4 patterns avoid displayed MAIN/AUX0 screen addresses. The
 // independent expected-byte scoreboard never reads the SDRAM model array.
 static uint32_t prng(uint32_t& state)
 {
@@ -363,9 +362,9 @@ static void stress_test(const std::string& name,Driver& d,const Font& font,bool 
     const unsigned baseline_writes=d.memory.writes;
     const unsigned baseline_frames=frames;
     if (name=="cache_coherence") {
-        // Linear memory beyond each region's first 128 KiB. 1024-byte
+        // Linear backing memory beyond the first 128 KiB. 1024-byte
         // strides collide in a 256-line, four-byte direct-mapped cache.
-        // Across regions 0/4/8/12 also exercise every physical SDRAM bank.
+        // Also exercise every physical SDRAM bank, independent of Apple RAM size.
         for (unsigned bank=0;bank<4;++bank) {
             const uint32_t a=(bank<<22)|0x22000, b=a+0x400;
             for (unsigned lane=0;lane<4;++lane) {
@@ -397,16 +396,18 @@ static void stress_test(const std::string& name,Driver& d,const Font& font,bool 
             }
         }
     } else if (name=="memory_random" || name=="refresh_traffic") {
-        // Use 256 distinct logical addresses, with both packed MAIN/AUX
-        // lanes in regions 1..15 plus linear addresses in all 16 regions.
+        // First 136 probes: eight bytes in each of the 17 Apple RAM
+        // banks. Remaining probes retain coverage of all physical SDRAM
+        // banks, including backing storage outside the Apple RAM range.
         std::array<uint32_t,256> addr{};
         std::array<uint8_t,256> expected{};
         for (unsigned i=0;i<256;++i) {
-            const unsigned region=i/16, lane=i%4, group=(i%16)/4;
-            if (region && group<2)
-                addr[i]=(region<<20)|((lane&1)?0x10000:0)|0x4000|(group*0x200)|(lane>>1);
-            else
-                addr[i]=(region<<20)|0x24000|(group*0x400)|lane;
+            if (i<17*8)
+                addr[i]=((i/8)<<16)|0x9000|(i%8);
+            else {
+                const unsigned j=i-17*8;
+                addr[i]=((j%4)<<22)|0x180000|((j/4)*0x400)|(j%4);
+            }
             expected[i]=uint8_t(0x31+i*13);
             d.transfer(addr[i],expected[i]);
         }
@@ -505,7 +506,8 @@ static void stress_test(const std::string& name,Driver& d,const Font& font,bool 
 }
 
 static const char* dynamic_names[] = {
-    "live_pages", "live_hires_pages", "live_modes", "live_region_alt", "scroll40", "scroll80",
+    "live_pages", "live_hires_pages", "live_modes", "live_altchar", "scroll40", "scroll80",
+    "aux_bank_isolation",
     "active_text_writes", "active_hires_writes", "midframe_page",
     "cache_coherence", "memory_random", "refresh_traffic", "reset_recovery"
 };
@@ -597,20 +599,57 @@ static void dynamic_test(const char* test,Driver& d,const Font& font,bool dump)
         next.wide=next.text80=false;
         display_next(d,next,font,dump,"mixed40");
         display_next(d,a,font,dump,"return-text40");
-    } else if (name=="live_region_alt") {
-        a=named("text80"); b=named("text80_region2");
-        tag(a); tag(b);
-        // All glyph classes, including $40-$7F whose appearance actually
-        // differs when ALTCHAR changes. The region shifts the byte pattern.
-        a.pattern=b.pattern=Pattern::AllGlyphs;
+    } else if (name=="live_altchar") {
+        a=named("text80"); tag(a);
+        a.pattern=Pattern::AllGlyphs;
+        load_display(d,a); start(a);
+        b=a; b.alternate=true;
+        display_next(d,b,font,dump,"alternate");
+        display_next(d,a,font,dump,"normal");
+        display_next(d,b,font,dump,"alternate-again");
+        display_next(d,a,font,dump,"return-normal");
+    } else if (name=="aux_bank_isolation") {
+        // Logical MAIN=bank 0, AUX0=bank 1, AUX1..15=banks 2..16.
+        // Each extra AUX bank receives different data at screen-like
+        // offsets and at both ends of its 64 KiB range. No video switch
+        // or RAM preload is used to hide accidental aliasing.
+        a=named("text80"); tag(a);
+        b=named("dhires_color"); tag(b);
         load_display(d,a); load_display(d,b); start(a);
-        display_next(d,b,font,dump,"region2");
-        b.alternate=true;
-        display_next(d,b,font,dump,"region2-alt");
-        a.alternate=true;
-        display_next(d,a,font,dump,"region0-alt");
-        a.alternate=false;
-        display_next(d,a,font,dump,"region0-normal");
+        constexpr unsigned offsets[]={0,1,0x400,0x401,0x800,0x2000,
+                                      0x2001,0x4000,0xfffe,0xffff};
+        auto value=[](unsigned bank,unsigned i) {
+            return uint8_t(0x31+bank*11+i*19);
+        };
+        // Test MAIN/AUX0 boundary addresses away from visible screen data.
+        for (unsigned bank=0;bank<17;++bank) {
+            for (unsigned i=0;i<10;++i) {
+                if (bank<2 && i>=2 && i<8) continue;
+                d.transfer((bank<<16)|offsets[i],value(bank,i));
+            }
+        }
+        for (unsigned bank=0;bank<17;++bank)
+            for (unsigned i=0;i<10;++i) {
+                if (bank<2 && i>=2 && i<8) continue;
+                d.transfer((bank<<16)|offsets[i],value(bank,i),true,false);
+                d.transfer((bank<<16)|offsets[i],value(bank,i),true,true);
+            }
+        advance_frames(d,2);
+        checkpoint(d,a,font,dump,"text-unchanged");
+        display_next(d,b,font,dump,"hires-unchanged");
+        // Change every visible-address sentinel in extra AUX banks while
+        // graphics is running; MAIN/AUX0 must remain exactly unchanged.
+        for (unsigned bank=2;bank<17;++bank)
+            for (unsigned i=2;i<8;++i)
+                d.transfer((bank<<16)|offsets[i],uint8_t(value(bank,i)^0xff));
+        for (unsigned bank=2;bank<17;++bank)
+            for (unsigned i=0;i<10;++i)
+                d.transfer((bank<<16)|offsets[i],
+                           uint8_t(value(bank,i)^((i>=2&&i<8)?0xff:0)),true);
+        advance_frames(d,2);
+        checkpoint(d,b,font,dump,"hires-after-aux-writes");
+        display_next(d,a,font,dump,"text-after-aux-writes");
+        std::printf("Verified distinct MAIN/AUX0..15 bank boundaries and video isolation\n");
     } else if (name=="scroll40" || name=="scroll80") {
         a=named(name=="scroll80"?"text80":"text40"); tag(a);
         load_display(d,a); start(a);
@@ -715,7 +754,6 @@ int main(int argc,char** argv)
         p.SW_80COL=s.text80;
         p.dhires_enable=s.wide;
         p.color_enable=s.color;
-        p.mem_instance=s.region;
         p.cpu_sdram_n=FALSE;
         Driver driver(rtl);
         load_display(driver,s);

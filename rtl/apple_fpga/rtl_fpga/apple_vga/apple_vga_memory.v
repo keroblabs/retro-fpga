@@ -19,7 +19,6 @@ module apple_vga_memory #(
     input wire          SW_80COL,
     input wire          dhires_enable,
     input wire          color_enable,
-    input wire [3:0]    mem_instance,
 
     output wire         cpu_clk,
     output wire         cpu_rise_ce,
@@ -157,7 +156,6 @@ module apple_vga_memory #(
         .SW_PAGE2           (SW_PAGE2),
         .SW_HIRES_eff       (fetch_hires),
         .SW_TEXT_eff        (fetch_text && !fetch_hires),
-        .mem_instance       (mem_instance),
         .video_logical_addr (translated_address),
         .video_char_line    (video_char_line)
     );

@@ -102,8 +102,8 @@ module sdram_mmu_bridge_tb #(
     integer debug_hit_refreshes = 0, debug_max_refresh_gap_ns = 0;
 
     function automatic bit [23:0] cpu_physical_address(input bit [23:0] address);
-        if (address[19:0] < 20'h20000)
-            return (address & 24'hf00000) | ((address & 24'h00ffff) << 1) |
+        if (address < 24'h020000)
+            return ((address & 24'h00ffff) << 1) |
                 24'(!address[16]);
         return address;
     endfunction
@@ -456,6 +456,7 @@ module sdram_mmu_bridge_tb #(
         end
         for (int region_number = 0; region_number < 16; region_number++) begin
             region_base = 24'(region_number) << 20;
+            if (region_number == 0) begin
             run_phase(1, region_base | 24'h000400, 1, 8'h10 + 8'(region_number));
             run_phase(0, region_base | 24'h000800, 0, 0);
             run_phase(1, region_base | 24'h010400, 1, 8'h40 + 8'(region_number));
@@ -478,6 +479,7 @@ module sdram_mmu_bridge_tb #(
             run_phase(0, region_base | 24'h000800, 0, 0);
             if (cpu_hits != hits_before + 3)
                 $fatal(1, "MMU MAIN/AUX bytes did not share one physical cache line");
+            end
             for (int window_number = 0; window_number < 8; window_number++) begin
                 for (int boundary_number = 0;
                      boundary_number < ((window_number == 0) ? 4 : 2); boundary_number++) begin
@@ -490,6 +492,7 @@ module sdram_mmu_bridge_tb #(
                         endcase
                         logical_address |= region_base;
                         physical_address |= region_base;
+                        if (region_number != 0) physical_address = logical_address;
                     end else begin
                         logical_address = region_base | (24'(window_number) << 17) |
                             ((boundary_number == 0) ? 24'd0 : 24'h01ffff);
@@ -503,6 +506,28 @@ module sdram_mmu_bridge_tb #(
                     run_phase(1, logical_address, 0, 0);
                     run_phase(0, logical_address, 0, 0);
                 end
+            end
+        end
+        // Explicitly verify each Apple RAM bank's start/end and byte lanes.
+        // Read the physical word through the generic bridge's raw video
+        // port; the production VGA address generator cannot select these
+        // extra banks. A CPU readback alone could miss a symmetric bad map.
+        for (int bank_number = 0; bank_number < 17; bank_number++) begin
+            for (int probe = 0; probe < 4; probe++) begin
+                logical_address = (24'(bank_number) << 16) |
+                    ((probe < 2) ? 24'(probe) : 24'(65532 + probe));
+                physical_address = logical_address;
+                if (bank_number < 2)
+                    physical_address = 24'(2 * (int'(logical_address) % 65536) +
+                                           (bank_number == 0 ? 1 : 0));
+                written_byte = 8'(bank_number * 11 + probe * 37);
+                run_phase(1, logical_address, 1, written_byte);
+                run_phase(0, physical_address, 0, 0);
+                if (video_rdata[8*int'(physical_address[1:0]) +: 8] != written_byte)
+                    $fatal(1, "Apple bank %0d mapping %h -> %h failed",
+                           bank_number, logical_address, physical_address);
+                run_phase(1, logical_address, 0, 0);
+                run_phase(0, physical_address, 0, 0);
             end
         end
         @(negedge clk);

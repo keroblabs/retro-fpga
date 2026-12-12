@@ -23,7 +23,6 @@ module apple_vga_memory_tb #(
                         directed_cpu = 1'b0;
     reg                 dhires_enable = 1'b0,
                         color_enable = 1'b1;
-    reg [3:0]          mem_instance = 4'd0;
     reg [23:0]         cpu_addr = 24'h004004;
     reg [7:0]          cpu_wdata = 8'd0;
     wire [7:0]         cpu_rdata;
@@ -46,7 +45,6 @@ module apple_vga_memory_tb #(
     bit [7:0]          written_bytes [int unsigned];
     reg [7:0]          probe_line = 8'd0;
     reg [4:0]          probe_word = 5'd0;
-    reg [3:0]          probe_instance = 4'd0;
     reg                 probe_page2 = 1'b0, probe_hires = 1'b0, probe_text = 1'b0;
     wire [23:0]        probe_address;
     wire [2:0]         probe_char_line;
@@ -99,7 +97,6 @@ module apple_vga_memory_tb #(
         .SW_PAGE2               (sw_page2),
         .dhires_enable          (dhires_enable),
         .color_enable           (color_enable),
-        .mem_instance           (mem_instance),
         .cpu_clk                (cpu_clk),
         .cpu_rise_ce            (cpu_rise_ce),
         .cpu_fall_ce            (cpu_fall_ce),
@@ -145,7 +142,6 @@ module apple_vga_memory_tb #(
         .SW_PAGE2               (probe_page2),
         .SW_HIRES_eff           (probe_hires),
         .SW_TEXT_eff            (probe_text),
-        .mem_instance           (probe_instance),
         .video_logical_addr     (probe_address),
         .video_char_line        (probe_char_line)
     );
@@ -169,21 +165,19 @@ module apple_vga_memory_tb #(
     );
 
     function automatic [23:0] video_address(input int line_number, input int word_number,
-                                            input bit page2, input bit hires, input int instance_number);
+                                            input bit page2, input bit hires);
         int apple_address, row_number;
         row_number = line_number / 8;
         apple_address = (row_number % 8) * 128 + (row_number / 8) * 40 + 2 * word_number;
         if (hires) apple_address += (page2 ? 16384 : 8192) + (line_number % 8) * 1024;
         else apple_address += page2 ? 2048 : 1024;
-        return 24'(instance_number * 1048576 + 2 * apple_address);
+        return 24'(2 * apple_address);
     endfunction
 
     function automatic [23:0] cpu_physical(input bit [23:0] logical_address);
-        int region_offset;
-        region_offset = int'(logical_address) % 1048576;
-        if (region_offset >= 131072) return logical_address;
-        return (logical_address & 24'hf00000) +
-               24'(2 * (region_offset % 65536) + (region_offset < 65536 ? 1 : 0));
+        if (logical_address >= 24'h020000) return logical_address;
+        return 24'(2 * (int'(logical_address) % 65536) +
+                   (logical_address < 24'h010000 ? 1 : 0));
     endfunction
 
     function automatic [7:0] memory_byte(input bit [23:0] physical_address);
@@ -215,13 +209,16 @@ module apple_vga_memory_tb #(
     function automatic [31:0] rendered_word(input bit [31:0] raw_word, input int line_number);
         bit [31:0] result;
         bit [7:0] character;
-        int address_number;
+        int address_number, glyph_bank;
         if (!text_line(line_number)) return raw_word;
         for (int byte_number = 0; byte_number < 4; byte_number++) begin
             character = raw_word[byte_number * 8 +: 8];
-            address_number = (sw_altchar ? 2048 : 0) +
-                             ((character[7] && !dut.flash_clk) ? 1024 : 0) +
-                             ((character[6] && (character[7] || sw_altchar)) ? 512 : 0) +
+            if (character >= 8'hc0) glyph_bank = 3;
+            else if (character >= 8'h80) glyph_bank = 2;
+            else if (character < 8'h40) glyph_bank = 0;
+            else if (sw_altchar) glyph_bank = 1;
+            else glyph_bank = dut.flash_clk ? 2 : 0;
+            address_number = (sw_altchar ? 2048 : 0) + glyph_bank * 512 +
                              (int'(character) % 64) * 8 + line_number % 8;
             result[byte_number * 8 +: 8] = reference_rom[address_number];
         end
@@ -297,9 +294,9 @@ module apple_vga_memory_tb #(
                 pending = 1;
                 raw_received = 0;
                 expected_raw = memory_word(video_address(int'(dut.fetch_apple_line), int'(dut.fetch_word),
-                    sw_page2, hires_line(int'(dut.fetch_apple_line)), int'(mem_instance)));
+                    sw_page2, hires_line(int'(dut.fetch_apple_line))));
                 if (dut.translated_address != video_address(int'(dut.fetch_apple_line), int'(dut.fetch_word),
-                    sw_page2, hires_line(int'(dut.fetch_apple_line)), int'(mem_instance)) ||
+                    sw_page2, hires_line(int'(dut.fetch_apple_line))) ||
                     dut.video_char_line != (text_line(int'(dut.fetch_apple_line)) ? dut.fetch_apple_line[2:0] : 3'd0))
                     $fatal(1, "mixed address/glyph-row mismatch at Apple line %0d", dut.fetch_apple_line);
                 expected_rendered = rendered_word(expected_raw, int'(dut.fetch_apple_line));
@@ -380,7 +377,7 @@ module apple_vga_memory_tb #(
                             dut.u_vga.apple_line, horizontal);
                     expected_replay = rendered_word(memory_word(video_address(int'(dut.u_vga.apple_line),
                         int'(dut.u_vga.word_index), sw_page2,
-                        hires_line(int'(dut.u_vga.apple_line)), int'(mem_instance))),
+                        hires_line(int'(dut.u_vga.apple_line)))),
                         int'(dut.u_vga.apple_line));
                     if (dut.u_vga.current_word != expected_replay)
                         $fatal(1, "wrapper lost/misrendered packed word during synchronous replay");
@@ -458,8 +455,7 @@ module apple_vga_memory_tb #(
         $readmemh("apple_vga/charmap.hex", reference_rom);
         address_checks = 0;
         boundary_operations = 0;
-        for (int instance_number = 0; instance_number < 16; instance_number++) begin
-            probe_instance = 4'(instance_number);
+        begin
             for (int page = 0; page < 2; page++) begin
                 probe_page2 = 1'(page);
                 for (int hires = 0; hires < 2; hires++) begin
@@ -472,10 +468,10 @@ module apple_vga_memory_tb #(
                                 probe_word = 5'(word_number);
                                 #0.002;
                                 if (probe_address != video_address(line_number, word_number, 1'(page),
-                                                                  1'(hires), instance_number) ||
+                                                                  1'(hires)) ||
                                     probe_char_line != (text_mode != 0 ? 3'(line_number % 8) : 3'd0))
-                                    $fatal(1, "video address/character-row mismatch region=%0d page=%0d hires=%0d line=%0d word=%0d",
-                                        instance_number, page, hires, line_number, word_number);
+                                    $fatal(1, "video address/character-row mismatch page=%0d hires=%0d line=%0d word=%0d",
+                                        page, hires, line_number, word_number);
                                 address_checks++;
                             end
                         end
@@ -491,7 +487,6 @@ module apple_vga_memory_tb #(
             sw_mixed = scenario >= 6;
             sw_page2 = 1'(scenario % 2);
             sw_altchar = 1'(scenario % 2);
-            mem_instance = scenario == 5 ? 4'hf : 4'(scenario * 3);
             sw_80col = scenario == 1 || scenario == 3;
             // Opposite input widths prove that each mode uses its own switch.
             dhires_enable = scenario == 0 || scenario == 2 || scenario == 4 || scenario == 5;
@@ -504,7 +499,7 @@ module apple_vga_memory_tb #(
                 sw_80col = 1'(scenario % 2);
                 color_enable = 1;
             end
-            cpu_addr = {mem_instance, 20'h04004};
+            cpu_addr = 24'h004004;
             cpu_rw = 1;
             repeat (5) @(negedge clk);
             reset_n = 1;
@@ -515,8 +510,8 @@ module apple_vga_memory_tb #(
             if (!cpu_ready || cpu_operations < 10000 || cpu_misses != cpu_operations ||
                 discarded_reads < 1000 || refreshes < 100 || largest_fill_time >= 800 * PIXEL_DIV)
                 $fatal(1, "wrapper phase/refill/refresh coverage incomplete");
-            $display("PASS VGA memory %0d Hz scenario=%0d region=%h text=%0d hires=%0d mixed=%0d 80col=%0d dhires=%0d color=%0d page=%0d: frames=%0d raw/rendered words=%0d/%0d ROM=%0d CPU misses=%0d refreshes=%0d max refresh gap=%0d ns bank fill=%0d/%0d clocks",
-                CLOCK_HZ, scenario, mem_instance, sw_text, sw_hires, sw_mixed, sw_80col, dhires_enable, color_enable, sw_page2,
+            $display("PASS VGA memory %0d Hz scenario=%0d text=%0d hires=%0d mixed=%0d 80col=%0d dhires=%0d color=%0d page=%0d: frames=%0d raw/rendered words=%0d/%0d ROM=%0d CPU misses=%0d refreshes=%0d max refresh gap=%0d ns bank fill=%0d/%0d clocks",
+                CLOCK_HZ, scenario, sw_text, sw_hires, sw_mixed, sw_80col, dhires_enable, color_enable, sw_page2,
                 frames_checked, raw_results, rendered_results, rom_reads, cpu_misses, refreshes,
                 maximum_refresh_gap, largest_fill_time, 800 * PIXEL_DIV);
             if (scenario < SCENARIOS - 1) begin
@@ -544,7 +539,7 @@ module apple_vga_memory_tb #(
         end
         if (instruction_hits < 96 || data_hits < 96)
             $fatal(1, "CPU boundary readbacks did not exercise both caches");
-        $display("PASS VGA memory %0d Hz Phase 1: %0d arithmetic address probes across all 16 MiB, 52 healthy frames across twenty-two mode/page/region cases including a full 30-frame flash cycle and all mixed TEXT/HIRES and independent text/graphics width combinations, line-160 prefetch/address/glyph/RGB/width boundary, ordered four-byte glyph conversion, synchronous replay, raster/public pixel enable, reset recovery, %0d CPU boundary write/read/hit operations, idle-result filtering and real SDRAM refresh; FPGA inference/timing unverified",
+        $display("PASS VGA memory %0d Hz Phase 1: %0d arithmetic video address probes in MAIN/AUX0, 52 healthy frames across twenty-two mode/page cases including a full 30-frame flash cycle and all mixed TEXT/HIRES and independent text/graphics width combinations, line-160 prefetch/address/glyph/RGB/width boundary, ordered four-byte glyph conversion, synchronous replay, raster/public pixel enable, reset recovery, %0d CPU boundary write/read/hit operations, idle-result filtering and real SDRAM refresh; FPGA inference/timing unverified",
             CLOCK_HZ, address_checks, boundary_operations);
         $finish;
     end

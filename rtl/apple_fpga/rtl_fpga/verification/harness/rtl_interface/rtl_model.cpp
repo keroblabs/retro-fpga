@@ -19,7 +19,6 @@ static void reset_pre_block_input(rtl_data_t * rtl_data)
     rtl_data->p_model->dhires_enable    = FALSE;
 
     rtl_data->p_model->color_enable     = FALSE;
-    rtl_data->p_model->mem_instance     = 0;
     rtl_data->p_model->cpu_sdram_n       = FALSE; // Standalone client: every CPU slot targets SDRAM.
 }
 

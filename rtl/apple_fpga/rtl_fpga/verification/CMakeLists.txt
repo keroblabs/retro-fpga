@@ -84,7 +84,7 @@ verilate(video_tests
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CHAR_ROM}")
 
 enable_testing()
-foreach(mode text40 text40_page2 text80 text80_alt_page2 text80_region2
+foreach(mode text40 text40_page2 text80 text80_alt_page2 aux_bank_isolation
         lores double_lores hires_mono hires_color dhires_mono dhires_color
         mixed40 mixed80)
     add_test(NAME video.${mode} COMMAND video_tests ${mode})
@@ -100,7 +100,7 @@ foreach(mode glyph40_alt glyph80 flash40 flash80_alt hires_vectors dhires_vector
 endforeach()
 
 # Phase 3: dynamic operation in a single running production model.
-foreach(mode live_pages live_hires_pages live_modes live_region_alt scroll40 scroll80
+foreach(mode live_pages live_hires_pages live_modes live_altchar scroll40 scroll80
         active_text_writes active_hires_writes midframe_page)
     add_test(NAME video.${mode} COMMAND video_tests ${mode})
     set_tests_properties(video.${mode} PROPERTIES TIMEOUT 300 LABELS phase3

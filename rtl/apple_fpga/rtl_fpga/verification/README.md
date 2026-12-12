@@ -6,7 +6,7 @@ fresh Verilated **production** `apple_vga_memory` using only the RTL in
 SDRAM and VGA capture models and their small C support library in `harness/`
 are unmodified copies from the working standalone verification at
 `3332d6e8cd5116a4ad4becf91479351229779a0e`. They are local to this suite so it survives archiving
-`rtl_verilog_dev`. The original interactive project is not changed.
+`rtl_verilog_dev`. The interactive project remains separate; its reset initializer now matches the removed video region port.
 
 ## Run (from retro-fpga root)
 
@@ -42,7 +42,7 @@ or bus/raster timeouts separately.
 ## First regression matrix
 
 - TEXT40 on both pages, TEXT80, alternate character bank/page 2,
-  and region 2.
+  and expanded AUX bank isolation (replaces the old region 2 case).
 - LORES and double LORES, both nibbles, all 16 colour indices.
 - HIRES and DHIRES, monochrome and digital artifact colour.
 - Mixed graphics/text, 40 and 80 columns, line 160 boundary.
@@ -119,14 +119,14 @@ for all high-bit-set characters and for $40-$7F only when ALTCHAR is off
 and the captured flash phase is high. The existing module-level
 `video_data_tb.sv` oracle also used the faulty expression; it now selects
 banks by independent character classes. The Phase 2 frame oracle and
-stimulus remain unchanged. The corrected RTL still needs execution on devel.
+stimulus remain unchanged. The corrected RTL passed all 19 cases on devel.
 
 Colour vectors are checked against the existing digital rendering contract,
 including the literal 16-entry DHGR solid-colour table (e.g. AUX/MAIN bytes
 08/11/22/44 = deep red and 11/22/44/08 = dark blue). Coverage checks on the
 stimulus fail if any promised combination is absent. This is not an analog
 NTSC fidelity claim. Both clock profiles, dynamic mode changes and stress
-remain later phases. The corrected RTL has not yet been regression-tested on devel.
+remain later phases. The corrected RTL passed on devel before the single-instance map change.
 
 ## Phase 3 — dynamic video operation
 
@@ -139,7 +139,7 @@ Nine additional cases are labelled `phase3`:
 | live_pages | Preload both text pages; flip 40/80-column pages and return without rewriting |
 | live_hires_pages | Preload both graphics pages and flip in HGR/DHGR colour without rewriting |
 | live_modes | TEXT40/80, LORES/DLORES, HGR/DHGR mono and colour, MIXED40/80 and back |
-| live_region_alt | Switch memory instance 0/2 and ALTCHAR without reset |
+| live_altchar | Switch ALTCHAR repeatedly without reset (replaces live_region_alt) |
 | scroll40 | Two successive upward text scrolls using real CPU reads and writes |
 | scroll80 | Same operation in both displayed banks |
 | active_text_writes | Update already-scanned and not-yet-scanned rows in the same frame; verify current/next/restored frames |
@@ -168,10 +168,9 @@ ctest --test-dir "$V/build" --output-on-failure
 The test driver controls the wrapper's public switch inputs, not Apple I/O
 addresses. Real soft-switch access, 80STORE, and mixed-mode changes inside
 an already-prefetched line remain integration or more precise timing work.
-ALTCHAR transition case uses all character codes with a region-dependent
-pattern and asserts that checkpoints precede the first flash transition;
+ALTCHAR transition case uses all character codes and asserts that checkpoints precede the first flash transition;
 full flash-cycle tests remain Phase 2. No production RTL or original SDL project
-was changed. The nine new scenarios require execution on devel.
+was changed. The nine scenarios passed at the pre-map-change baseline.
 
 ## Phase 4 — memory stress, refresh and reset recovery
 
@@ -181,7 +180,7 @@ Phase 3 acceptance: developer reported **28/28** passing at
 | Case | Acceptance |
 |---|---|
 | cache_coherence | Conflicting 1 KiB-spaced tags; instruction/data reads before and after writes; neighbour byte preservation; all banks and lanes |
-| memory_random | Fixed-seed byte scoreboard across all 16 regions; mixed reads, instruction reads and writes; at least 50,000 operations and eight raster intervals |
+| memory_random | Fixed-seed byte scoreboard across all 17 Apple RAM banks plus wider backing storage; mixed reads, instruction reads and writes; at least 50,000 operations and eight raster intervals |
 | refresh_traffic | Sustained cache-hit bursts, writes and random reads; verify each captured frame during traffic |
 | reset_recovery | Cancel unread completion, armed write and queued write; retained RAM, fresh cache, initialization, refresh and identical graphics after reset |
 
@@ -229,6 +228,26 @@ ctest --test-dir "$B" -L phase4 --output-on-failure
 The conditional CMP0144 policy setting removes the developer warning on
 newer CMake without raising the minimum supported CMake version. Generated
 clock and refresh settings are explicit in both RTL and host compilation.
-No RTL or original harness source was modified; all new tests and alternative
-profiles await execution. Physical timing and board-specific SDRAM geometry
+At the Phase 4 baseline no production RTL or original harness source was
+modified. The owner subsequently reported all profiles passing. Physical timing and board-specific SDRAM geometry
 remain Phase 5 work.
+
+## Single Apple memory instance (current contract)
+
+Owner reported all Phase 4 cases, clock/CAS profiles and fast-refresh test
+passing at `f7b66e184ef64c0be896f2ced3c94a386733c563` before this address-map change. The new logical
+Apple RAM layout is MAIN ($000000–$00FFFF), AUX0 ($010000–$01FFFF),
+AUX1–AUX15 ($020000–$10FFFF), a total of 1088 KiB. Only the first
+128 KiB is physically interleaved. The remaining 24-bit backing space is
+still supported by the generic SDRAM bridge; future MMU routing determines
+what is Apple-visible RAM. The VGA scan always uses MAIN/AUX0.
+
+Replaced `text80_region2` with `aux_bank_isolation`, which checks distinct
+values in all 17 banks at screen-like addresses and bank boundaries and
+compares text and DHGR output before/after writes to AUX1–15. Replaced
+`live_region_alt` with repeated `live_altchar` changes using the same RAM.
+All other CTest names are unchanged, total 32. Random stress now includes
+all 17 Apple RAM banks and raw backing addresses across four SDRAM banks.
+The standalone SV address reference and bridge tests follow the new map;
+legacy archived RTL is not changed. Rebuild the interactive Verilated model
+as well, because the generated port list has changed. New results pending.

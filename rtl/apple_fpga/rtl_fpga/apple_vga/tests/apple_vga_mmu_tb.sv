@@ -219,8 +219,8 @@ module apple_vga_mmu_tb #(
                 last_phase = mmu_phase;
                 if (mmu_phase) begin
                     physical_cpu_address = cpu_address;
-                    if (cpu_address[19:0] < 20'h20000)
-                        physical_cpu_address = (cpu_address & 24'hf00000) |
+                    if (cpu_address < 24'h020000)
+                        physical_cpu_address =
                             ((cpu_address & 24'h00ffff) << 1) | 24'(!cpu_address[16]);
                     expected_cpu_halfword = initial_halfword(physical_cpu_address & 24'hfffffe);
                     expected_cpu = physical_cpu_address[0] ?
