@@ -61,7 +61,7 @@ module apple_system #(
     wire EXP16_BANK,EXP16_RAM,EXP16_WRITE;
     apple_system_mmu u_mmu (
         .clk(clk),.reset_n(reset_n),.cpu_fall_ce(fall),.address(core_addr),
-        .rw(core_rw),.wdata(core_wdata),.boot_active(boot_active),
+        .rw(core_rw),.C073_BANK_DATA(core_wdata[3:0]),.boot_active(boot_active),
         .EXP16_BANK(EXP16_BANK),.EXP16_RAM(EXP16_RAM),.EXP16_WRITE(EXP16_WRITE),
         .SW_RAMRD(SW_RAMRD),.SW_RAMWR(SW_RAMWR),.SW_80STORE(SW_80STORE),
         .SW_HIRES(SW_HIRES),.SW_PAGE2(page2_raw),.SW_ALTZP(SW_ALTZP),

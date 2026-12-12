@@ -4,7 +4,7 @@ module apple_system_mmu (
     input wire clk, reset_n, cpu_fall_ce,
     input wire [15:0] address,
     input wire rw,
-    input wire [7:0] wdata,
+    input wire [3:0] C073_BANK_DATA,
     input wire boot_active,
     input wire EXP16_BANK, EXP16_RAM, EXP16_WRITE,
     input wire SW_RAMRD, SW_RAMWR, SW_80STORE, SW_HIRES, SW_PAGE2, SW_ALTZP,
@@ -69,7 +69,7 @@ module apple_system_mmu (
             slot_latch <= 3'd0;
         end else if (cpu_fall_ce) begin
             if (C0XX_INT && address[7:0]==8'h73 && !rw)
-                aux_bank <= wdata[3:0];
+                aux_bank <= C073_BANK_DATA;
             if (IOSEL_INT) slot_latch <= address[10:8];
             else if (CFFF_INT) slot_latch <= 3'd0;
         end
