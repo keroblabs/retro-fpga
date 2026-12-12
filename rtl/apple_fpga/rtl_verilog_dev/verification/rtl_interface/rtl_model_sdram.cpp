@@ -106,7 +106,7 @@ void rtl_sdram_bus_init(rtl_data_t *rtl_data, uint32_t create_size)
     ram_memory = (uint32_t *)malloc(memory_size * sizeof(uint32_t));
     if (ram_memory != NULL)
     {
-        memset(ram_memory, 0x00, memory_size * sizeof(uint32_t));
+        memset(ram_memory, 0xA0, memory_size * sizeof(uint32_t));
 
         //ram_memory[0x800 >> 2] = 0xB200B100; // MAIN: '1', '2'
         //ram_memory[0x804 >> 2] = 0xB400B300; // MAIN: '3', '4'

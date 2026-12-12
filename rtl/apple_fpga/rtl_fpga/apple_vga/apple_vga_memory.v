@@ -1,7 +1,7 @@
 module apple_vga_memory #(
     parameter integer   CLOCK_HZ         = 100_700_000,
     parameter [11:0]    BORDER_RGB       = 12'h000,
-    parameter           CHAR_ROM_FILE    = "./charmap.hex",
+    parameter           CHAR_ROM_FILE    = "../../rtl_fpga/apple_vga/charmap.hex",
     parameter integer   POWERUP_DELAY_US = 655,
     parameter integer   CAS_LATENCY      = 2,
     parameter integer   T_REFI_NS        = 7812,
