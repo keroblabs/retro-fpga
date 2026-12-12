@@ -79,3 +79,47 @@ not a reason to silently alter the expected pixels.
 
 The suite was authored against the named working baseline; its execution
 and any new PASS results must be established on the developer machine.
+
+## Phase 2 — character and digital artifact accuracy
+
+Phase 1's 13 tests passed on the developer machine (owner report,
+12 December 2026, commit `9c2777a7bcf4fbe2bd10a062abaee2c66c6b6a68`). The six new cases are labelled
+`phase2` and preserve all original test names:
+
+```sh
+ctest --test-dir "$V/build" -L phase2 --output-on-failure
+ctest --test-dir "$V/build" -R '^video.flash40$' -V
+```
+
+| Case | Acceptance |
+|---|---|
+| glyph40_alt | All 256 codes in MAIN, ALTCHAR enabled, eight glyph rows |
+| glyph80 | All 256 codes in both MAIN and AUX, ALTCHAR disabled, page 2 |
+| flash40 | All codes, both flash phases and transitions at frames 15/16 and 30/31 |
+| flash80_alt | All codes in both banks; ALTCHAR glyphs and normal/inverse text remain stable throughout the same flash cycle |
+| hires_vectors | All 32 combinations of previous/current/next bit, parity and bit 7, including byte and packed-word crossings |
+| dhires_vectors | All 16 solid fills; 64 window/phase combinations, byte and word crossings, line end padding and varying ignored bit 7 |
+
+The flash tests compare a stable initial frame and frames 14, 15, 16, 17,
+29, 30, 31 and 32. They count VSYNC-driven retrace callbacks rather than
+reading internal flash state. Failure images include the frame number.
+The expected initial phase is inverse for flashing codes, followed by
+normal after 15 frames. Normal codes $80-$FF must never flash; inverse
+codes $00-$3F must remain inverse; ALTCHAR disables flashing in $40-$7F.
+The ROM address oracle is based on character classes, not the current
+Verilog Boolean expression. The reference still shares the character
+asset, so authentic glyph artwork is not independently certified.
+
+**Open defect candidate (static review, not yet executed):**
+`video_data.v` currently uses `cur_byte[7] & ~flash_pending` to select
+normal/inverse font storage. It appears to invert normal characters during
+the second phase and never make $40-$7F flash. The new tests assert the
+intended character semantics; a failure is expected if that defect is
+confirmed. No production RTL correction is bundled with this test commit.
+
+Colour vectors are checked against the existing digital rendering contract,
+including the literal 16-entry DHGR solid-colour table (e.g. AUX/MAIN bytes
+08/11/22/44 = deep red and 11/22/44/08 = dark blue). Coverage checks on the
+stimulus fail if any promised combination is absent. This is not an analog
+NTSC fidelity claim. Both clock profiles, dynamic mode changes and stress
+remain later phases. New tests have not yet been executed on devel.

@@ -155,12 +155,13 @@ static void write_ppm(const std::string& path,const std::vector<uint16_t>& data)
     std::fclose(f);
 }
 
-static unsigned compare_frame(const Scenario& s,const Font& font,bool dump)
+static unsigned compare_frame(const Scenario& s,const Font& font,bool dump,
+                              bool flash=false, const std::string& suffix="")
 {
     std::vector<uint16_t> expected(captured_pixels);
     unsigned errors=0, lit=0;
     for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
-        const auto want=pixel(s,font,x,y);
+        const auto want=pixel(s,font,x,y,flash);
         lit += want!=0;
         for (unsigned dy=0;dy<2;++dy) for (unsigned dx=0;dx<2;++dx) {
             const unsigned i=(y*2+dy)*SDL_SCREEN_WIDTH+x*2+dx;
@@ -175,8 +176,8 @@ static unsigned compare_frame(const Scenario& s,const Font& font,bool dump)
     }
     require(lit!=0,"invalid all-black reference pattern");
     if (dump || errors) {
-        write_ppm(std::string(s.name)+"-actual.ppm",captured);
-        write_ppm(std::string(s.name)+"-expected.ppm",expected);
+        write_ppm(std::string(s.name)+suffix+"-actual.ppm",captured);
+        write_ppm(std::string(s.name)+suffix+"-expected.ppm",expected);
     }
     return errors;
 }
@@ -196,6 +197,7 @@ int main(int argc,char** argv)
     rtl_data_t* rtl=nullptr;
     try {
         const auto font=load_font();
+        verify_vector_coverage(s);
         system_timer_init();
         rtl=static_cast<rtl_data_t*>(rtl_init(FALSE));
         require(rtl!=nullptr,"RTL initialization failed");
@@ -218,18 +220,37 @@ int main(int argc,char** argv)
         for (unsigned clocks=0;frames<target && clocks<3*frame_clocks;++clocks) driver.tick();
         require(frames>=target,"no complete post-write VGA frame");
         require(driver.raster.checked>0,"no complete pin-level raster verified");
-        // Normal/alternate glyph oracle is intentionally pre-flash. Detect
-        // accidental long simulations instead of silently comparing wrong phase.
         require(rtl->clock_counter < 14*frame_clocks,"test reached character flash transition");
-        const unsigned errors=compare_frame(s,font,argc==3);
+        uint64_t errors=compare_frame(s,font,argc==3);
+        unsigned comparisons=1;
+        if (s.flash_cycle) {
+            // A retrace callback follows the frame whose active image
+            // has just finished. Falling VSYNC #15 changes the flash
+            // state for active image #16; #30 restores the reset phase.
+            // Count public frame callbacks, never peek at internal flash_clk.
+            for (unsigned wanted : {14u,15u,16u,17u,29u,30u,31u,32u}) {
+                for (unsigned ticks=0;frames<wanted && ticks<33*frame_clocks;++ticks)
+                    driver.tick();
+                require(frames==wanted,"flash frame timeout or skipped retrace");
+                const bool flash=wanted>=16 && wanted<=30;
+                const unsigned mismatches=compare_frame(s,font,argc==3,flash,
+                    "-frame"+std::to_string(wanted));
+                ++comparisons;
+                errors+=mismatches;
+                std::printf("%s frame %u expected flash phase %u: %u mismatches\n",
+                            s.name,wanted,unsigned(flash),mismatches);
+            }
+        }
         if (errors) {
-            std::fprintf(stderr,"FAIL %s: %u of %u SDL samples differ (see PPM pair)\n",
-                         s.name,errors,captured_pixels);
+            std::fprintf(stderr,"FAIL %s: %llu of %llu SDL samples differ across %u compared frames (see PPM pairs)\n",
+                         s.name,static_cast<unsigned long long>(errors),
+                         static_cast<unsigned long long>(captured_pixels)*comparisons,comparisons);
             rtl_destroy(rtl);
             return 1;
         }
-        std::printf("PASS %s: %u CPU writes, %u complete rasters, %u pixel samples, no RTL errors\n",
-                    s.name,driver.writes,driver.raster.checked,captured_pixels);
+        std::printf("PASS %s: %u CPU writes, %u complete rasters, %llu pixel samples across %u compared frames, no RTL errors\n",
+                    s.name,driver.writes,driver.raster.checked,
+                    static_cast<unsigned long long>(captured_pixels)*comparisons,comparisons);
         rtl_destroy(rtl);
         return 0;
     } catch (const std::exception& e) {

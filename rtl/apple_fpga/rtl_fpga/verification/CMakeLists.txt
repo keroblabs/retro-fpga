@@ -70,3 +70,10 @@ foreach(mode text40 text40_page2 text80 text80_alt_page2 text80_region2
     set_tests_properties(video.${mode} PROPERTIES TIMEOUT 180
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 endforeach()
+
+# Phase 2: preserve all original Phase 1 CTest names.
+foreach(mode glyph40_alt glyph80 flash40 flash80_alt hires_vectors dhires_vectors)
+    add_test(NAME video.${mode} COMMAND video_tests ${mode})
+    set_tests_properties(video.${mode} PROPERTIES TIMEOUT 300 LABELS phase2
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+endforeach()
