@@ -7,6 +7,8 @@ of the FPGA bring-up. This first executable is a GPIO25 LED heartbeat
 on the QMTECH Cyclone V RP2040 daughterboard. No FPGA-facing GPIO, UART,
 USB host/device, SPI, or storage is configured by the application.
 
+For the complete build, transfer, SWD wiring, timer diagnostics and backup workflow, see [RP2040 workflow](../docs/rp2040-workflow.md).
+
 ## Toolchain on the devel Cup
 
 Use CMake and Arm GNU GCC, not native x86 GCC. The initial SDK API
@@ -105,7 +107,7 @@ The updated application requests 200 ms on and 200 ms off
 (400 ms period, 2.5 Hz). Rebuild, load and physically verify the faster
 heartbeat. The original 500 ms heartbeat was qualified; the combined
 loader's first attempt did not blink; the revised post-SDK startup
-correction and 200 ms heartbeat await physical qualification.
+correction and 200 ms heartbeat were physically confirmed by the owner.
 Factory flash preservation recheck remains pending. Do not drive
 FPGA-connected lines during this test.
 
@@ -131,4 +133,4 @@ Hardware references:
 - [USB host power](../docs/hardware/qmtech-cyclone-v/usb-host-power.md)
 - [Pico SDK documentation](https://www.raspberrypi.com/documentation/microcontrollers/c_sdk.html)
 
-Initial SDK/GCC compilation, SRAM ELF inspection and physical 500 ms heartbeat passed per owner evidence. The initial 200 ms loader test did not blink; revised post-SDK startup correction, faster heartbeat and flash preservation recheck remain pending.
+Initial SDK/GCC compilation, SRAM ELF inspection and physical 500 ms heartbeat passed per owner evidence. The initial 200 ms loader test did not blink; the revised post-SDK startup correction and faster heartbeat passed per owner confirmation. Flash preservation recheck remains pending.
