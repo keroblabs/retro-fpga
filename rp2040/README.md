@@ -63,7 +63,8 @@ bash program-rp2040.sh --sram rp2040_bringup.elf
 
 The script checks the exact ELF copy for ARM Thumb entry and SRAM-only
 LOAD ranges, then loads and verifies it with OpenOCD, selects core 0,
-and corrects TIMER DBGPAUSE before resuming at the ELF startup address.
+and resumes at the ELF startup address. The firmware sets the timer's
+core 1 debug-pause policy after SDK startup.
 No flash programming command is included.
 
 ### Debugger timer issue (physically confirmed)
@@ -76,18 +77,25 @@ DBGPAUSE register (0x4005402c) can pause the timer when either
 core is debug halted. After reset halt and resume of core 0,
 core 1 may remain halted. Writing 0x00000002 to DBGPAUSE
 clears the core 1 pause bit while preserving the core 0 pause bit.
-The owner confirmed that the LED then blinked. This correction is
-volatile and is needed again after reset. Keep it in the loader,
-not in portable application code.
+The owner confirmed that the LED then blinked. This correction is volatile. The first automated loader attempted it
+before entering the SDK runtime, but the owner reported that the LED
+stopped blinking again. Pico SDK 2.2.0's runtime_init.c resets and
+releases peripherals including TIMER before main(), restoring the
+pause bits. Apply the correction at entry to main() instead using
+hw_clear_bits(&timer_hw->dbgpause, TIMER_DBGPAUSE_DBG1_BITS).
+This changes only the core 1 pause bit; the core 0 debug policy is
+preserved. This is an RP2040 startup policy, not a portable protocol
+requirement. Revisit when both cores are actively used. The loader no
+longer attempts the premature register write.
 
 Equivalent manual OpenOCD command, **only after SRAM ELF validation**:
 
 ```sh
-openocd \\
-    -f /usr/share/openocd/scripts/interface/ftdi/ft232h-module-swd.cfg \\
-    -f /usr/share/openocd/scripts/target/rp2040.cfg \\
-    -c "adapter speed 1000" \\
-    -c "init; reset halt; targets rp2040.core0; load_image rp2040_bringup.elf 0 elf; verify_image rp2040_bringup.elf 0 elf; mww 0x4005402C 0x00000002; resume 0x20000000; shutdown"
+openocd \
+    -f /usr/share/openocd/scripts/interface/ftdi/ft232h-module-swd.cfg \
+    -f /usr/share/openocd/scripts/target/rp2040.cfg \
+    -c "adapter speed 1000" \
+    -c "init; reset halt; targets rp2040.core0; load_image rp2040_bringup.elf 0 elf; verify_image rp2040_bringup.elf 0 elf; resume 0x20000000; shutdown"
 ```
 
 The manual startup address above applies to the original verified ELF;
@@ -96,7 +104,8 @@ use the validated entry from the new ELF if it differs.
 The updated application requests 200 ms on and 200 ms off
 (400 ms period, 2.5 Hz). Rebuild, load and physically verify the faster
 heartbeat. The original 500 ms heartbeat was qualified; the combined
-loader and updated application have not yet been physically tested.
+loader's first attempt did not blink; the revised post-SDK startup
+correction and 200 ms heartbeat await physical qualification.
 Factory flash preservation recheck remains pending. Do not drive
 FPGA-connected lines during this test.
 
@@ -122,4 +131,4 @@ Hardware references:
 - [USB host power](../docs/hardware/qmtech-cyclone-v/usb-host-power.md)
 - [Pico SDK documentation](https://www.raspberrypi.com/documentation/microcontrollers/c_sdk.html)
 
-Initial SDK/GCC compilation, SRAM ELF inspection and physical 500 ms heartbeat passed per owner evidence. Updated 200 ms build, loader execution and flash preservation recheck remain pending.
+Initial SDK/GCC compilation, SRAM ELF inspection and physical 500 ms heartbeat passed per owner evidence. The initial 200 ms loader test did not blink; revised post-SDK startup correction, faster heartbeat and flash preservation recheck remain pending.

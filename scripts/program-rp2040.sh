@@ -55,5 +55,5 @@ openocd \
     -f /usr/share/openocd/scripts/interface/ftdi/ft232h-module-swd.cfg \
     -f /usr/share/openocd/scripts/target/rp2040.cfg \
     -c "adapter speed 1000" \
-    -c "init; reset halt; targets rp2040.core0; load_image image.elf 0 elf; verify_image image.elf 0 elf; mdw 0x4005402C; mww 0x4005402C 0x00000002; mdw 0x4005402C; resume $entry; shutdown"
+    -c "init; reset halt; targets rp2040.core0; load_image image.elf 0 elf; verify_image image.elf 0 elf; resume $entry; shutdown"
 echo "OpenOCD returned successfully; confirm physical operation separately."
