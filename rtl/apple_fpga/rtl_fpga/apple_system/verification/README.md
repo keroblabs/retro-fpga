@@ -260,3 +260,35 @@ SDRAM/cache path and video controls, retaining the software CPU and SPI stimulus
 initially to isolate integration defects. Then qualify the hardware CPU core,
 complete firmware/OS startup and board timing. Retain both standalone suites
 as regressions; no host-side compensation for RTL defects.
+
+
+## Phase 6A: isolated staged-register DMA engine (8 additional cases, 52 total)
+
+See [DMA.md](../DMA.md) for the approved RTL and register contract. The
+new Verilator top is apple_system_dma; system_tests and its original
+44 cases are unchanged. The test driver advances the physical bus
+period continuously (96/48 master edges). It drives staged bytes and
+control_wr directly and checks only public pins; no SPI selectors,
+internal state or substituted production logic are used.
+
+| Test | Coverage |
+| --- | --- |
+| ownership | CPU halt request/ack and physical-fall grant/release, idle ownership, target switches, invalid accesses |
+| transfers | All 256 values each direction, all 17 logical banks, data-pin stability, earliest and last valid response, 546 transactions |
+| increment | First access requires staged address, bank carry, read/write continuation, boundary rejection, preserved sequence after rejection, invalidation on mode change/resume/reset |
+| interlocks | Readiness wait, busy rejection, staged input mutation, invalid read-valid, stale response, sticky error and clear, atomic capture |
+| protection | Post-boot AUX15 writes, increment crossing into ROM, pre-arm protection recheck, full aperture and CPU address limits |
+| recovery | Missing completion and stale response, fatal hold, reset in queued/armed/active/completed states, loss of CPU halt ack |
+| strobes | Identical consecutive control commands, persistent READ/WRITE without strobe, non-destructive result/status, completion retention |
+| phase_alignment | Every master-clock offset in both target modes, every valid response position, exact rise/fall and first eligible arm |
+
+From apple_system:
+```sh
+unset VERILATOR_BIN
+systemd-run --user --scope -p MemoryMax=2G -p TasksMax=64 \
+    bash verification/run_phase6a.sh
+```
+Use --phase6a-only for only eight DMA cases. Expected 52/52 at each
+clock; pending execution on devel. The isolated response stimulus does
+not qualify the actual SPI, system muxes, MMU, IOU, SDRAM or hardware CPU
+halt logic. Phase 6B/6C cover those boundaries.

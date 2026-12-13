@@ -122,7 +122,8 @@ add_executable(dma_tests source/dma_tests.cpp)
 target_compile_definitions(dma_tests PRIVATE SYSTEM_CLOCK_HZ=${SYSTEM_CLOCK_HZ})
 verilate(dma_tests TOP_MODULE apple_system_dma PREFIX Vapple_system_dma
     SOURCES ${RTL_ROOT}/apple_system_dma.v VERILATOR_ARGS -Wall --assert)
-foreach(case ownership transfers increment interlocks protection recovery)
+foreach(case ownership transfers increment interlocks protection recovery
+        strobes phase_alignment)
     add_test(NAME dma.${case} COMMAND dma_tests ${case})
     set_tests_properties(dma.${case} PROPERTIES LABELS phase6a TIMEOUT 60)
 endforeach()

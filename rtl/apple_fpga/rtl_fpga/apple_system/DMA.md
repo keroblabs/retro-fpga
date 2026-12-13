@@ -1,10 +1,8 @@
 # Dual-mode SPI DMA — Phase 6
 
 Accepted pre-DMA baseline: dcf1f92 (44/44 at both clocks).
-Phase 6A RTL review revision: only the isolated DMA engine and this
-specification are updated. The earlier Phase 6A test harness intentionally
-still targets the superseded interface. Do not run the Phase 6A regression
-until it is adapted after architecture review. Existing apple_system, SPI,
+Phase 6A RTL approved for verification by owner. The standalone suite
+now targets the staged register interface. Existing apple_system, SPI,
 MMU, IOU and VGA/memory RTL are unchanged.
 
 ## Ownership and bus contract
@@ -149,13 +147,10 @@ must not replay it. Selector 14 remains reserved.
 
 ## Verification plan
 
-6A: after RTL review, adapt the standalone tests to the staged register
-interface. Verify ownership, byte transfers, both address modes, INC
-sequencing and boundary checks, completion flags, repeated identical
-control strobes, persistent control values without strobes, atomic
-capture, rejection, protection and reset/fault recovery. Exercise actual
-96/48 master ticks per CPU period; modeled completion stimulus is not
-real MMU/SDRAM qualification.
+6A: eight standalone test cases exercise the staged register interface
+with a continuously advancing 96/48 master-tick CPU period. The public
+bus response stimulus is independent of the engine, not an MMU/SDRAM
+implementation. See verification/README.md for coverage.
 
 6B: wire the two localized muxes and extend real SPI framing. Verify
 DMA through SPI against independent MMU/IOU/memory oracles and retain
@@ -166,5 +161,4 @@ assigned selectors without dropping framing coverage.
 refresh and timing, qualify hardware CPU halt/resume. Physical Tray
 verification via RP2040 USB CDC follows hardware SPI bring-up.
 
-The existing run_phase6a.sh and old dma_tests.cpp are deliberately not
-updated in this review-only change. Compilation and acceptance pending.
+Run from apple_system:\n\n```sh\nunset VERILATOR_BIN\nsystemd-run --user --scope -p MemoryMax=2G -p TasksMax=64 \\\n    bash verification/run_phase6a.sh\n```\n\nUse --phase6a-only for only the eight DMA cases. Full regression: expected\n52 cases per clock. Compilation and acceptance pending devel.
