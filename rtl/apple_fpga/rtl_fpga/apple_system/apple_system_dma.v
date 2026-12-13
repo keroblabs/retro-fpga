@@ -1,39 +1,32 @@
-// Dual-mode DMA command engine. All state is synchronous to clk.
-// Standalone Phase 6A: SPI and bus-owner mux integration follow separately.
+// Dual-mode DMA engine. All state is synchronous to clk.
+// The transport stages address/data and commits a command with control_wr.
+// No SPI selectors, framing or clocks are known to this module.
 module apple_system_dma (
     input  wire        clk,
     input  wire        reset_n,
 
-    // Semantic register interface from the transport. The SPI slave owns
-    // selector decoding, stages these bytes and emits one-cycle strobes.
-    // No SPI selector numbers, frame timing or serial protocol here.
+    // Staged registers and single command strobe from the transport.
     input  wire [7:0]  dma_addr_l,
     input  wire [7:0]  dma_addr_h,
     input  wire [7:0]  dma_addr_bank,
     input  wire [7:0]  data_in,
     input  wire [7:0]  control,
-    input  wire        addr_l_wr,
-    input  wire        addr_h_wr,
-    input  wire        addr_bank_wr,
     input  wire        control_wr,
-    input  wire        write_req,
-    input  wire        read_req,
-    input  wire        read_ack,
-    output wire [7:0]  status,
     output reg  [7:0]  data_out,
+    output wire [7:0]  status,
 
-    // Actual CPU stop acknowledgement; never inferred from halt_request.
+    // The CPU wrapper acknowledges a safe stop before DMA takes ownership.
     output wire        halt_request,
     input  wire        cpu_halted,
     output reg         bus_granted,
 
-    // Free-running physical bus schedule and memory readiness.
+    // Free-running bus schedule and genuine memory readiness.
     input  wire        cpu_ready,
     input  wire        cpu_rise_ce,
     input  wire        cpu_fall_ce,
     input  wire        boot_active,
 
-    // Common request bundle for either injection point.
+    // Common transaction bundle for either injection point.
     output wire        dma_cpu_sel,
     output wire        dma_memory_sel,
     output wire        dma_cycle,
@@ -44,8 +37,7 @@ module apple_system_dma (
     output wire        dma_m1,
     output reg  [7:0]  dma_wdata,
 
-    // Completion from the SELECTED path only. In CPU mode this includes
-    // local IO/PROM; in memory mode it is the actual bridge response.
+    // Response from the selected bus path only.
     input  wire        dma_done,
     input  wire        dma_rdata_valid,
     input  wire [7:0]  dma_rdata
@@ -57,37 +49,62 @@ module apple_system_dma (
                      FAULT  = 3'd4;
 
     reg [2:0] state;
-    reg halt_requested, target_memory, auto_inc;
-    reg result_valid, command_error;
+    reg halt_requested, target_memory;
+    reg read_complete, write_complete, command_error;
+    reg sequence_valid;
     reg response_seen;
     reg [7:0] response_byte;
 
+    // Control bits are sampled ONLY on control_wr. READ and WRITE are
+    // commands, not levels or edges of persistent transport registers.
+    wire request_halt   = control[0];
+    wire request_memory = control[1];
+    wire request_inc    = control[2];
+    wire clear_error    = control[3];
+    wire request_read   = control[4];
+    wire request_write  = control[5];
+    wire request_access = request_read || request_write;
+
     wire busy = state != IDLE;
     wire complete = dma_done && (!dma_rw || dma_rdata_valid);
-    wire address_valid = target_memory ? (dma_addr < 24'h110000) :
-                                         (dma_addr[23:16] == 8'd0);
-    wire write_allowed = !target_memory || boot_active ||
-                         (dma_addr < 24'h100000);
 
-    // Never release the CPU before the bus grant itself is retired.
+    // dma_addr retains the last accepted transaction address. It becomes
+    // a valid continuation address only when that transaction completes.
+    // Validate the candidate BEFORE latching it; never truncate or wrap
+    // an out-of-range increment into an accessible address.
+    wire [24:0] candidate_addr = request_inc ?
+        ({1'b0, dma_addr} + 25'd1) :
+        {1'b0, dma_addr_bank, dma_addr_h, dma_addr_l};
+
+    wire candidate_valid = request_memory ?
+        (candidate_addr < 25'h110000) :
+        (candidate_addr < 25'h010000);
+
+    wire candidate_write_allowed = !request_memory || boot_active ||
+                                   (candidate_addr < 25'h100000);
+    wire active_write_allowed = !target_memory || boot_active ||
+                                (dma_addr < 24'h100000);
+
+    // Acquire/release only at a physical falling boundary. Retain the
+    // halt request until the grant has actually been released.
     assign halt_request = halt_requested || bus_granted;
     assign dma_cpu_sel = bus_granted && !target_memory;
     assign dma_memory_sel = bus_granted && target_memory;
 
-    // Arm only at a physical fall, before the next bridge capture. Keep
-    // request pins stable through the complete high phase. An idle owned
-    // slot MUST be deselected at the downstream SDRAM mux.
+    // Arm on a physical fall, ahead of the next bridge capture. Keep the
+    // selected transaction stable through the high phase. The system mux
+    // must deselect SDRAM when DMA owns the bus but dma_cycle is low.
     assign dma_cycle = bus_granted && cpu_halted &&
                        ((state == ARMED && cpu_ready) || state == ACTIVE);
     assign dma_rise_ce = dma_cycle && (state == ARMED) && cpu_rise_ce;
     assign dma_fall_ce = dma_cycle && (state == ACTIVE) && cpu_fall_ce;
     assign dma_m1 = 1'b0;
 
-    // [7] fatal (reset required), [6] increment, [5] halt requested,
-    // [4] direct memory target, [3] command error, [2] read result ready,
-    // [1] busy (also in fatal state), [0] bus grant.
-    assign status = {state == FAULT, auto_inc, halt_requested,
-                     target_memory, command_error, result_valid,
+    // [7] fatal, [6] write complete, [5] halt requested, [4] memory mode,
+    // [3] sticky command error, [2] read complete, [1] busy, [0] grant.
+    // Data and status are non-destructive reads at the transport.
+    assign status = {state == FAULT, write_complete, halt_requested,
+                     target_memory, command_error, read_complete,
                      busy, bus_granted};
 
     always @(posedge clk) begin
@@ -96,18 +113,17 @@ module apple_system_dma (
             halt_requested <= 1'b0;
             bus_granted    <= 1'b0;
             target_memory  <= 1'b0;
-            auto_inc       <= 1'b0;
             dma_addr       <= 24'd0;
             dma_rw         <= 1'b1;
             dma_wdata      <= 8'd0;
-            result_valid   <= 1'b0;
-            data_out      <= 8'd0;
+            data_out       <= 8'd0;
+            read_complete  <= 1'b0;
+            write_complete <= 1'b0;
             command_error  <= 1'b0;
+            sequence_valid <= 1'b0;
             response_seen  <= 1'b0;
             response_byte  <= 8'd0;
         end else begin
-            // CPU wrapper holds cpu_halted until halt_request is released.
-            // Change ownership only at the physical falling boundary.
             if (cpu_fall_ce && state == IDLE) begin
                 if (halt_requested && cpu_halted)
                     bus_granted <= 1'b1;
@@ -118,21 +134,25 @@ module apple_system_dma (
             case (state)
                 QUEUED: begin
                     if (cpu_fall_ce && cpu_ready && cpu_halted) begin
-                        if (!dma_rw && !write_allowed) begin
+                        // Recheck ROM protection before driving the bus.
+                        if (!dma_rw && !active_write_allowed) begin
                             command_error <= 1'b1;
                             state <= IDLE;
-                        end else
+                        end else begin
                             state <= ARMED;
+                        end
                     end
                 end
+
                 ARMED: begin
                     if (dma_rise_ce) begin
-                        response_seen <= complete;
-                        if (complete && dma_rw)
-                            response_byte <= dma_rdata;
+                        // Only responses after the selected rise belong
+                        // to this request; ignore preceding idle slots.
+                        response_seen <= 1'b0;
                         state <= ACTIVE;
                     end
                 end
+
                 ACTIVE: begin
                     if (complete && !response_seen) begin
                         response_seen <= 1'b1;
@@ -143,65 +163,67 @@ module apple_system_dma (
                         if (response_seen || complete) begin
                             if (dma_rw) begin
                                 data_out <= response_seen ? response_byte : dma_rdata;
-                                result_valid <= 1'b1;
+                                read_complete <= 1'b1;
+                            end else begin
+                                write_complete <= 1'b1;
                             end
-                            if (auto_inc)
-                                dma_addr <= dma_addr + 24'd1;
+                            sequence_valid <= 1'b1;
                             state <= IDLE;
                         end else begin
-                            // The fixed bridge schedule has been violated.
-                            // Do not repeat a write or release the CPU.
+                            // A write may have committed without an ack.
+                            // Do not retry or resume automatically.
                             command_error <= 1'b1;
                             state <= FAULT;
                         end
                     end
                 end
+
                 default: begin end
             endcase
 
-            // Loss of a granted halt is a fatal ownership violation.
-            // Fault keeps halt_request asserted until external reset.
+            // CPU acknowledgement must remain asserted while granted.
+            // A fatal ownership/timing violation requires system reset.
             if (bus_granted && !cpu_halted) begin
                 halt_requested <= 1'b1;
                 command_error <= 1'b1;
+                sequence_valid <= 1'b0;
                 state <= FAULT;
-            end else if (state != FAULT) begin
-                // The transport supplies mutually exclusive strobes. Store
-                // only accepted register writes, so an ignored SPI frame
-                // cannot change an active request or the live address.
-                if (control_wr) begin
-                    // Bit 3 is W1C command error; bits 7:4 reserved.
-                    if (busy || result_valid || control[7:4] != 4'd0)
+            end else if (control_wr && state != FAULT) begin
+                if (busy || (control[7:6] != 2'b00) ||
+                    (request_read && request_write)) begin
+                    command_error <= 1'b1;
+                end else if (request_access) begin
+                    // Establish ownership and target with a control-only
+                    // command first. A transfer must use the granted mode.
+                    if (!request_halt || !halt_requested ||
+                        !bus_granted || !cpu_halted ||
+                        (request_memory != target_memory) ||
+                        (request_inc && !sequence_valid) ||
+                        !candidate_valid ||
+                        (request_write && !candidate_write_allowed)) begin
                         command_error <= 1'b1;
-                    else begin
-                        halt_requested <= control[0];
-                        target_memory <= control[1];
-                        auto_inc <= control[2];
-                        if (control[3]) command_error <= 1'b0;
-                    end
-                end else if (addr_l_wr || addr_h_wr || addr_bank_wr) begin
-                    if (busy || result_valid)
-                        command_error <= 1'b1;
-                    else begin
-                        if (addr_l_wr)    dma_addr[7:0]   <= dma_addr_l;
-                        if (addr_h_wr)    dma_addr[15:8]  <= dma_addr_h;
-                        if (addr_bank_wr) dma_addr[23:16] <= dma_addr_bank;
-                    end
-                end else if (write_req || read_req) begin
-                    if (busy || result_valid || !halt_requested ||
-                        !bus_granted || !cpu_halted || !address_valid ||
-                        (write_req && !write_allowed))
-                        command_error <= 1'b1;
-                    else begin
-                        dma_rw <= read_req;
-                        dma_wdata <= read_req ? 8'd0 : data_in;
+                    end else begin
+                        // Atomic snapshot of the staged transaction.
+                        dma_addr <= candidate_addr[23:0];
+                        dma_rw <= request_read;
+                        dma_wdata <= request_write ? data_in : 8'd0;
+                        read_complete <= 1'b0;
+                        write_complete <= 1'b0;
+                        sequence_valid <= 1'b0;
                         response_seen <= 1'b0;
+                        if (clear_error)
+                            command_error <= 1'b0;
                         state <= QUEUED;
                     end
-                end else if (read_ack) begin
-                    // Acknowledge only a result advertised and consumed by
-                    // the transport. Aborted frames must not assert read_ack.
-                    if (result_valid) result_valid <= 1'b0;
+                end else begin
+                    // Control-only write: configure ownership and target.
+                    // INC has meaning only for a READ or WRITE command.
+                    halt_requested <= request_halt;
+                    target_memory <= request_memory;
+                    if (!request_halt || (request_memory != target_memory))
+                        sequence_valid <= 1'b0;
+                    if (clear_error)
+                        command_error <= 1'b0;
                 end
             end
         end
