@@ -116,3 +116,13 @@ foreach(case boot_download boot_bad_envelope boot_bad_headers boot_bad_end
     set_tests_properties(system.${case} PROPERTIES LABELS phase5 TIMEOUT 300
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 endforeach()
+
+# Phase 6A: isolated DMA engine; the accepted system_tests target is unchanged.
+add_executable(dma_tests source/dma_tests.cpp)
+target_compile_definitions(dma_tests PRIVATE SYSTEM_CLOCK_HZ=${SYSTEM_CLOCK_HZ})
+verilate(dma_tests TOP_MODULE apple_system_dma PREFIX Vapple_system_dma
+    SOURCES ${RTL_ROOT}/apple_system_dma.v VERILATOR_ARGS -Wall --assert)
+foreach(case ownership transfers increment interlocks protection recovery)
+    add_test(NAME dma.${case} COMMAND dma_tests ${case})
+    set_tests_properties(dma.${case} PROPERTIES LABELS phase6a TIMEOUT 60)
+endforeach()
