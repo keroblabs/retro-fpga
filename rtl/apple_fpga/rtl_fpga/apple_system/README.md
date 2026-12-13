@@ -167,3 +167,12 @@ The tested source baseline is `dcf1f92e5190a6ac9b738eaefffb27c6bbf73b10`.
 Acceptance stops at the downloaded Apple ROM entry; CPU RTL, VGA/SDRAM
 integration and OS startup remain later work. Do not modify the independently
 verified video subsystem to compensate for system-side defects.
+
+## Phase 6A — standalone DMA acceptance
+
+See [DMA.md](DMA.md) for the approved staged-register ABI and integration
+contract. Owner confirmed 52/52 at both master clocks on 2026-12-13.
+All eight isolated DMA cases and the original 44 system cases passed.
+Tested commit: `98f33cb53dcbf1c78d8e133dfcf6cc26f871381f`.
+Phase 6B will add SPI staging/response handling and two localized bus
+muxes; actual hardware CPU halt and VGA/SDRAM integration remain pending.

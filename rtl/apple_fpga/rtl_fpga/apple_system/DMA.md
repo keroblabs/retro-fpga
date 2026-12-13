@@ -161,4 +161,15 @@ assigned selectors without dropping framing coverage.
 refresh and timing, qualify hardware CPU halt/resume. Physical Tray
 verification via RP2040 USB CDC follows hardware SPI bring-up.
 
-Run from apple_system:\n\n```sh\nunset VERILATOR_BIN\nsystemd-run --user --scope -p MemoryMax=2G -p TasksMax=64 \\\n    bash verification/run_phase6a.sh\n```\n\nUse --phase6a-only for only the eight DMA cases. Full regression: expected\n52 cases per clock. Compilation and acceptance pending devel.
+Run from apple_system:
+
+```sh
+unset VERILATOR_BIN
+systemd-run --user --scope -p MemoryMax=2G -p TasksMax=64 \
+    bash verification/run_phase6a.sh
+```
+
+Use --phase6a-only for only the eight DMA cases. Full regression: owner
+confirmed 52/52 at both 100.7 MHz and 50.35 MHz on 2026-12-13.
+Phase 6A accepted. Tested commit: `98f33cb53dcbf1c78d8e133dfcf6cc26f871381f`.
+The approved DMA RTL is unchanged from 1344a73.

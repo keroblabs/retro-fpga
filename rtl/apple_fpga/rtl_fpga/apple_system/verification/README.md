@@ -288,7 +288,8 @@ unset VERILATOR_BIN
 systemd-run --user --scope -p MemoryMax=2G -p TasksMax=64 \
     bash verification/run_phase6a.sh
 ```
-Use --phase6a-only for only eight DMA cases. Expected 52/52 at each
-clock; pending execution on devel. The isolated response stimulus does
+Use --phase6a-only for only eight DMA cases. Owner confirmed 52/52 at
+both clocks on 2026-12-13 (104/104 executions). Phase 6A accepted.
+Tested commit: `98f33cb53dcbf1c78d8e133dfcf6cc26f871381f`. The isolated response stimulus does
 not qualify the actual SPI, system muxes, MMU, IOU, SDRAM or hardware CPU
 halt logic. Phase 6B/6C cover those boundaries.
