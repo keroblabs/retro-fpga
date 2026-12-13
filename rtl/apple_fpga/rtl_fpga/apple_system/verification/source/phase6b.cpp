@@ -130,12 +130,16 @@ struct Dma {
 
     void halt(unsigned target=0) {
         require(!halted,"already halted");
+        // Ownership commands do not consume completion flags or data.
+        const unsigned previous=status();
+        const unsigned retained=previous & DONE_MASK;
+        const uint8_t previous_data=frame(DATA_OUT).data;
         mode=target;
         frame(CONTROL,HALT|mode);
         equal(d.rtl.core_halt_request,1,"halt request missing");
         // The software CPU still executes full transactions until the
         // test CPU wrapper acknowledges the real last falling boundary.
-        equal(status(),HALT_REQ|(mode?MODE:0),"grant before CPU ack");
+        equal(status(),retained|HALT_REQ|(mode?MODE:0),"grant before CPU ack");
         d.read(0x0200);
         d.rtl.core_halted=1;
         halted=true;
@@ -144,7 +148,8 @@ struct Dma {
         d.rtl.core_rw=0;
         d.rtl.core_wdata=0x99;
         d.rtl.core_m1=1;
-        equal(status(),HALT_REQ|GRANT|(mode?MODE:0),"grant after CPU ack");
+        equal(status(),retained|HALT_REQ|GRANT|(mode?MODE:0),"grant after CPU ack");
+        equal(frame(DATA_OUT).data,previous_data,"halt consumed DMA result");
     }
 
     void target(unsigned target) {
@@ -245,8 +250,11 @@ struct Dma {
     }
 
     void resume() {
+        const unsigned retained=status() & DONE_MASK;
+        const uint8_t previous_data=frame(DATA_OUT).data;
         frame(CONTROL,0);
-        equal(status()&(GRANT|BUSY|HALT_REQ|MODE|ERROR|FAULT),0,"release status");
+        equal(status(),retained,"release status and retained completion");
+        equal(frame(DATA_OUT).data,previous_data,"resume consumed DMA result");
         equal(d.rtl.core_halt_request,0,"halt request not released");
         d.rtl.core_halted=0;
         halted=false;
