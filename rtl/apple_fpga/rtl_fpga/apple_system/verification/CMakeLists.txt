@@ -21,7 +21,7 @@ add_executable(system_tests source/main.cpp source/cpu_bus.cpp
     source/memory_model.cpp source/mmu_reference.cpp
     source/iou_reference.cpp source/phase2.cpp
     source/spi_controller.cpp source/phase3.cpp source/phase4.cpp
-    source/phase5.cpp)
+    source/phase5.cpp source/phase6b.cpp)
 target_compile_definitions(system_tests PRIVATE
     SYSTEM_CLOCK_HZ=${SYSTEM_CLOCK_HZ} SYSTEM_BOOT_ROM="${BOOT_ROM}")
 set(RTL_SOURCES
@@ -127,4 +127,12 @@ foreach(case ownership transfers increment interlocks protection recovery
         strobes phase_alignment)
     add_test(NAME dma.${case} COMMAND dma_tests ${case})
     set_tests_properties(dma.${case} PROPERTIES LABELS phase6a TIMEOUT 60)
+endforeach()
+
+# Phase 6B: real SPI frames, both apple_system bus muxes.
+foreach(case dma_spi_ownership dma_spi_mapped dma_spi_direct dma_spi_increment
+        dma_spi_framing dma_spi_peripherals dma_spi_protection dma_spi_recovery)
+    add_test(NAME system.${case} COMMAND system_tests ${case})
+    set_tests_properties(system.${case} PROPERTIES LABELS phase6b TIMEOUT 300
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 endforeach()

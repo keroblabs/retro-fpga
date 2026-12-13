@@ -126,14 +126,16 @@ void framing(Driver& d,SpiController& spi) {
     spi.finish();
     rx_flag(d,false);
     status(spi,0);
-    // All selector encodings: the 23 unsupported values plus
-    // status/paddle/button selectors must not alter IOMEM mailboxes.
+    // All non-mailbox selectors, including newly assigned DMA selectors,
+    // must preserve legacy mailboxes. Use a non-executing CONTROL write
+    // while the CPU runs; DMA read selectors return reset values.
     for(unsigned sel=3;sel<32;++sel) {
         send_cpu(d,0x5a);
         spi.exchange(1,0xa5);spi.exchange(2,0x42);
-        auto r=spi.exchange(sel,0xff,6,14,true);
+        auto r=spi.exchange(sel,sel==9?0:0xff,6,14,true);
         equal(r.status,7,"non-mailbox selector status");
-        equal(r.data,255,"non-mailbox selector response");
+        equal(r.data,(sel==15 || sel==16)?0:255,"non-mailbox selector response");
+        equal(d.rtl.core_halt_request,0,"non-executing selector halted CPU");
         tx_flag(d,true);rx_flag(d,true);kbd_flag(d,true);
         equal(spi.exchange(0).data,0x5a,"non-mailbox TX corruption");
         consume_rx(d,0xa5);

@@ -293,3 +293,39 @@ both clocks on 2026-12-13 (104/104 executions). Phase 6A accepted.
 Tested commit: `98f33cb53dcbf1c78d8e133dfcf6cc26f871381f`. The isolated response stimulus does
 not qualify the actual SPI, system muxes, MMU, IOU, SDRAM or hardware CPU
 halt logic. Phase 6B/6C cover those boundaries.
+
+
+## Phase 6B: SPI-connected dual-mode DMA (8 additional cases, 60 total)
+
+The approved Phase 6B RTL is unchanged. Tests use the existing wire-level
+SPI scheduler and independent MMU, IOU and memory references. A halted
+bus driver runs physical phase enables with CPU acknowledgement asserted,
+never calling Driver::access during DMA. Real SDRAM-facing pins drive
+the backing model; the expected mapping is assertion-only. CPU done and
+read-valid must stay inactive while halted. The full backing memory is
+compared at test end, including rejected/aborted transfers.
+
+| Case | Coverage |
+| --- | --- |
+| dma_spi_ownership | CPU request/ack, grant, mode switching, resume, CPU/DMA shared memory |
+| dma_spi_mapped | Boot PROM, IOU switches/status, AUX banks, language card, slot ROM |
+| dma_spi_direct | Every backing bank, boundary bytes and raw soft-switch addresses, no Apple side effects |
+| dma_spi_increment | Cross-bank stream, repeated control values, aperture rejection, mode invalidation |
+| dma_spi_framing | Every abort length, staging/control atomicity, extended frames without replay, reserved selectors, non-destructive reads |
+| dma_spi_peripherals | Mailboxes, keyboard, joystick and paddle timebase while halted in either mode |
+| dma_spi_protection | Boot handoff, direct ROM protection, mapped post-boot alias and range rejection |
+| dma_spi_recovery | Readiness wait, busy rejection, staged mutation, reset during queued access and frozen SPI frame |
+
+Phase 3's all-selector test retains every selector and mailbox-integrity
+check, but uses a harmless CONTROL write and expects the new read
+selectors' reset values. Other accepted test logic is unchanged.
+
+Run from apple_system:
+```sh
+unset VERILATOR_BIN
+systemd-run --user --scope -p MemoryMax=2G -p TasksMax=64 \
+    bash verification/run_phase6b.sh
+```
+Use --phase6b-only for the eight new cases. Expected 60/60 per clock;
+compilation and execution pending devel. Actual bridge/cache and CPU RTL
+halt are Phase 6C, not covered by this model.

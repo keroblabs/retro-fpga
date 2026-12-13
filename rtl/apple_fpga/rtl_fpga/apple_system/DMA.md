@@ -200,10 +200,9 @@ uses the physical rise and its trigger is masked when there is no
 CPU-side owner. Thus time and controller publication continue while
 DMA owns either path, without phantom I/O accesses.
 
-Build lists and existing testbench halt input initialization have been
-updated, but Phase 6B verification is not yet adapted. In particular
-Phase 3 previously exercised all 9–31 as reserved selectors, which is
-no longer a valid expectation for 9–13 and 15/16. Review RTL first,
-then preserve reserved-selector coverage and add real-wire DMA cases.
-Do not use the full CTest run as acceptance of this review checkpoint.
-Compile/lint and hardware CPU halt integration remain pending.
+Owner approved the Phase 6B RTL. Eight integration cases now drive real
+SPI pins and both DMA paths with independent reference models. The
+Phase 3 all-selector test preserves legacy mailbox assertions while
+recognizing the new selectors. Run verification/run_phase6b.sh for
+60 cases per clock (or --phase6b-only). Compilation and acceptance
+pending devel; hardware CPU halt and actual SDRAM/cache remain Phase 6C.
