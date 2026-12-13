@@ -28,7 +28,17 @@ module apple_system_spi (
 
     output          reg_wr_pending_state,
     output          reg_rd_pending_state,
-    output          reg_kbd_pending_state
+    output          reg_kbd_pending_state,
+
+    // DMA staging registers, committed by a single CONTROL strobe.
+    output reg [7:0] dma_addr_l,
+    output reg [7:0] dma_addr_h,
+    output reg [7:0] dma_addr_bank,
+    output reg [7:0] dma_data_in,
+    output reg [7:0] dma_control,
+    output reg       dma_control_wr,
+    input      [7:0] dma_data_out,
+    input      [7:0] dma_status
 );
 
 assign spi_miso = tx_shifter_r[7];
@@ -136,10 +146,17 @@ always @(*) begin
         // bit. Selector zero may consume only the byte advertised in that
         // status snapshot; a later request waits for the next frame.
         if (bit_count_x == 4'd5) begin
-            if ((rx_shifter_x[4:0] == 5'd0) && tx_shifter_r[7] && spi_wr_pending)
-                tx_shifter_x = reg_wr_data;
-            else
-                tx_shifter_x = 8'hFF;
+            case (rx_shifter_x[4:0])
+                5'd0: begin
+                    if (tx_shifter_r[7] && spi_wr_pending)
+                        tx_shifter_x = reg_wr_data;
+                    else
+                        tx_shifter_x = 8'hFF;
+                end
+                5'd15: tx_shifter_x = dma_data_out;
+                5'd16: tx_shifter_x = dma_status;
+                default: tx_shifter_x = 8'hFF;
+            endcase
         end
     end
 end
@@ -163,6 +180,14 @@ always @(posedge clk) begin
         rx_shifter_r <= 13'd0;
         tx_shifter_r <= 8'd0;
         tx_read_valid <= 1'b0;
+
+        dma_addr_l     <= 8'd0;
+        dma_addr_h     <= 8'd0;
+        dma_addr_bank  <= 8'd0;
+        dma_data_in    <= 8'd0;
+        dma_control    <= 8'd0;
+        dma_control_wr <= 1'b0;
+
         reg_rd_data_int <= 8'd0;
         reg_kbd_data_int <= 7'd0;
         reg_paddle_0_stage <= 8'd128;
@@ -192,6 +217,9 @@ always @(posedge clk) begin
         reg_rd_pending_clr_latched <= 1'b0;
         reg_kbd_pending_clr_latched <= 1'b0;
     end else begin
+        // A complete CONTROL frame produces one master-clock pulse.
+        dma_control_wr <= 1'b0;
+
         spi_cs_sync <= {spi_cs_sync[0], spi_cs};
         spi_clk_sync <= {spi_clk_sync[0], spi_clk};
         spi_mosi_sync <= {spi_mosi_sync[0], spi_mosi};
@@ -203,9 +231,9 @@ always @(posedge clk) begin
         reg_rd_pending_ext_sync <= {reg_rd_pending_ext_sync[0], reg_rd_pending_ext};
         reg_kbd_pending_ext_sync <= {reg_kbd_pending_ext_sync[0], reg_kbd_pending_ext};
 
-        // CPU phase is sampled as a phase enable, not used as a functional clock.
-        // Publish controller values during CPU low so reads remain stable
-        // from the next rising capture through the full high phase.
+        // Capture only a real CPU-side transaction (CPU or mapped DMA).
+        // The falling input is the free-running, ready-qualified bus phase:
+        // publish mailbox/peripheral state even while CPU execution is halted.
         if (cpu_rise_ce) begin
             reg_wr_pending_set_latched <= ~reg_wr_pending_set &&
                                           ~reg_wr_pending_state;
@@ -306,6 +334,15 @@ always @(posedge clk) begin
                             reg_sw1_stage <= rx_shifter_x[1];
                             reg_sw2_stage <= rx_shifter_x[2];
                         end
+                        5'd9: begin
+                            dma_control    <= rx_shifter_x[7:0];
+                            dma_control_wr <= 1'b1;
+                        end
+                        5'd10: dma_addr_l    <= rx_shifter_x[7:0];
+                        5'd11: dma_addr_h    <= rx_shifter_x[7:0];
+                        5'd12: dma_addr_bank <= rx_shifter_x[7:0];
+                        5'd13: dma_data_in   <= rx_shifter_x[7:0];
+                        // 14 reserved; 15/16 are non-destructive reads.
                         default: begin
                         end
                     endcase

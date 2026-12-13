@@ -32,6 +32,7 @@ set(RTL_SOURCES
     ${RTL_ROOT}/apple_system_mem_exp16.v
     ${RTL_ROOT}/apple_system_iomem.v
     ${RTL_ROOT}/apple_system_spi.v
+    ${RTL_ROOT}/apple_system_dma.v
     ${RTL_ROOT}/apple_system_paddle.v
     ${RTL_ROOT}/../p_memory/prom.v)
 verilate(system_tests TOP_MODULE apple_system PREFIX Vapple_system

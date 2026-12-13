@@ -173,3 +173,37 @@ Use --phase6a-only for only the eight DMA cases. Full regression: owner
 confirmed 52/52 at both 100.7 MHz and 50.35 MHz on 2026-12-13.
 Phase 6A accepted. Tested commit: `98f33cb53dcbf1c78d8e133dfcf6cc26f871381f`.
 The approved DMA RTL is unchanged from 1344a73.
+
+
+## Phase 6B RTL review checkpoint
+
+The accepted DMA engine is unchanged. apple_system_spi now owns the five
+staged byte registers and the one-cycle CONTROL strobe. Selector 15/16
+capture non-destructive response bytes on the fifth selector edge.
+Only the existing thirteenth-edge commit writes staged registers;
+selector 14 remains reserved. Legacy five status bits are unchanged.
+
+apple_system adds core_halt_request (output) and core_halted (input).
+The CPU wrapper must acknowledge only after its last real falling-edge
+transaction has retired; hold acknowledgement until request drops.
+While acknowledged but not yet granted, the CPU-side bus is idle.
+Mux 1 selects CPU or CPU-mapped DMA address, direction, instruction
+flag, write data and transaction enables. Mux 2 selects translated or
+direct-memory DMA requests. Both idle DMA paths deselect SDRAM.
+CPU responses are suppressed while halted/granted; DMA sees only the
+selected response path. Real ready and physical phases remain
+unchanged. No changes to MMU, IOU, IOMEM, paddle or memory RTL.
+
+SPI captures mailbox requests only at a selected system rise, but
+publishes on the ready-qualified physical fall. The paddle comparator
+uses the physical rise and its trigger is masked when there is no
+CPU-side owner. Thus time and controller publication continue while
+DMA owns either path, without phantom I/O accesses.
+
+Build lists and existing testbench halt input initialization have been
+updated, but Phase 6B verification is not yet adapted. In particular
+Phase 3 previously exercised all 9–31 as reserved selectors, which is
+no longer a valid expectation for 9–13 and 15/16. Review RTL first,
+then preserve reserved-selector coverage and add real-wire DMA cases.
+Do not use the full CTest run as acceptance of this review checkpoint.
+Compile/lint and hardware CPU halt integration remain pending.

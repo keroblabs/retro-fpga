@@ -9,6 +9,8 @@ module boot_map_tb;
     reg [7:0] core_wdata=0;
     wire [7:0] core_rdata;
     wire core_rdata_valid,core_done;
+    reg core_halted=0;
+    wire core_halt_request;
     wire [23:0] cpu_addr;
     wire cpu_sdram_n,cpu_rw,cpu_m1;
     wire [7:0] cpu_wdata;

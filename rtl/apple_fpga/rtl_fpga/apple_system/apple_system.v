@@ -15,8 +15,11 @@ module apple_system #(
     input wire [15:0] core_addr,
     input wire core_rw, core_m1,
     input wire [7:0] core_wdata,
-    output reg [7:0] core_rdata,
-    output reg core_rdata_valid, core_done,
+    output wire [7:0] core_rdata,
+    output wire core_rdata_valid, core_done,
+    // CPU wrapper: acknowledge only after the last bus cycle retires.
+    output wire core_halt_request,
+    input wire core_halted,
     // Direct connection to apple_vga_memory's CPU port.
     output wire [23:0] cpu_addr,
     output wire cpu_sdram_n, cpu_rw, cpu_m1,
@@ -32,23 +35,104 @@ module apple_system #(
     input wire CAS_IN,
     output wire CAS_OUT, SPK_OUT, AN0, AN1, AN2, AN3
 );
-    wire rise = cpu_ready & cpu_rise_ce;
-    reg cycle_started;
-    wire fall = cpu_ready & cpu_fall_ce & cycle_started;
-    // Ignore the partial CPU phase in which SDRAM first asserts ready.
+    // Physical timebase continues during halt. Ignore the initial
+    // partial phase when the memory subsystem becomes ready.
+    wire physical_rise = cpu_ready && cpu_rise_ce;
+    reg physical_started;
+    wire physical_fall = cpu_ready && cpu_fall_ce && physical_started;
+
     always @(posedge clk) begin
-        if (!reset_n) cycle_started <= 1'b0;
-        else if (rise) cycle_started <= 1'b1;
-        else if (cpu_fall_ce) cycle_started <= 1'b0;
+        if (!reset_n)
+            physical_started <= 1'b0;
+        else if (physical_rise)
+            physical_started <= 1'b1;
+        else if (cpu_fall_ce)
+            physical_started <= 1'b0;
     end
+
+    // Transport staging and DMA execution are independent modules.
+    wire [7:0] dma_addr_l, dma_addr_h, dma_addr_bank;
+    wire [7:0] dma_data_in, dma_control, dma_data_out, dma_status;
+    wire dma_control_wr;
+    wire dma_granted, dma_cpu_sel, dma_memory_sel;
+    wire dma_cycle, dma_rise_ce, dma_fall_ce;
+    wire [23:0] dma_addr;
+    wire dma_rw, dma_m1;
+    wire [7:0] dma_wdata;
+
+    // Mux 1: CPU-side bus master. A stopped CPU must not issue a cycle
+    // even in the interval before DMA grant.
+    wire core_selected = !dma_granted && !core_halted;
+    wire sys_selected = core_selected || (dma_cpu_sel && dma_cycle);
+    wire [15:0] sys_addr = dma_cpu_sel ? dma_addr[15:0] : core_addr;
+    wire sys_rw = dma_cpu_sel ? dma_rw : core_rw;
+    wire sys_m1 = dma_cpu_sel ? dma_m1 : core_m1;
+    wire [7:0] sys_wdata = dma_cpu_sel ? dma_wdata : core_wdata;
+    wire rise = dma_cpu_sel ? dma_rise_ce :
+                (core_selected && physical_rise);
+
+    reg cycle_started;
+    wire fall = cycle_started && (dma_cpu_sel ? dma_fall_ce :
+                                   (core_selected && physical_fall));
+
+    always @(posedge clk) begin
+        if (!reset_n)
+            cycle_started <= 1'b0;
+        else if (rise)
+            cycle_started <= 1'b1;
+        else if (cpu_fall_ce)
+            cycle_started <= 1'b0;
+    end
+
+    // CPU and CPU-mapped DMA share the existing system response path.
+    reg [7:0] sys_rdata;
+    reg sys_rdata_valid, sys_done;
+
+    assign core_rdata       = core_selected ? sys_rdata : 8'd0;
+    assign core_rdata_valid = core_selected && sys_rdata_valid;
+    assign core_done        = core_selected && sys_done;
+
     reg boot_active;
-    wire boot_rom_select=boot_active & core_rw & (&core_addr[15:8]);
-    wire boot_exit_select=boot_active & ~core_rw & (core_addr==16'hc046);
+
+    apple_system_dma u_dma (
+        .clk             (clk),
+        .reset_n         (reset_n),
+        .dma_addr_l      (dma_addr_l),
+        .dma_addr_h      (dma_addr_h),
+        .dma_addr_bank   (dma_addr_bank),
+        .data_in         (dma_data_in),
+        .control         (dma_control),
+        .control_wr      (dma_control_wr),
+        .data_out        (dma_data_out),
+        .status          (dma_status),
+        .halt_request    (core_halt_request),
+        .cpu_halted      (core_halted),
+        .bus_granted     (dma_granted),
+        .cpu_ready       (cpu_ready),
+        .cpu_rise_ce     (cpu_rise_ce),
+        .cpu_fall_ce     (cpu_fall_ce),
+        .boot_active     (boot_active),
+        .dma_cpu_sel     (dma_cpu_sel),
+        .dma_memory_sel  (dma_memory_sel),
+        .dma_cycle       (dma_cycle),
+        .dma_rise_ce     (dma_rise_ce),
+        .dma_fall_ce     (dma_fall_ce),
+        .dma_addr        (dma_addr),
+        .dma_rw          (dma_rw),
+        .dma_m1          (dma_m1),
+        .dma_wdata       (dma_wdata),
+        .dma_done        (dma_memory_sel ? cpu_done : sys_done),
+        .dma_rdata_valid (dma_memory_sel ? cpu_rdata_valid : sys_rdata_valid),
+        .dma_rdata       (dma_memory_sel ? cpu_rdata : sys_rdata)
+    );
+
+    wire boot_rom_select=boot_active & sys_rw & (&sys_addr[15:8]);
+    wire boot_exit_select=boot_active & ~sys_rw & (sys_addr==16'hc046);
     wire [7:0] boot_instruction;
     // Synchronous FPGA ROM: capture address at rise, consume q one
     // master edge later. The CPU has the rest of its high phase to sample.
     prom #(.DATA_WIDTH(8),.DEPTH(256),.INIT_FILE(BOOT_ROM_FILE)) u_boot (
-        .clock(clk),.rdaddress(core_addr[7:0]),
+        .clock(clk),.rdaddress(sys_addr[7:0]),
         .rden(rise & boot_rom_select),.q(boot_instruction)
     );
     always @(posedge clk) begin
@@ -56,22 +140,32 @@ module apple_system #(
         else if (fall && boot_exit_select) boot_active <= 1'b0;
     end
 
+    wire [23:0] mmu_addr;
     wire mmu_sdram_n, C0XX_N;
     wire SW_RAMRD,SW_RAMWR,SW_SLOTXROM,SW_SLOT3ROM,SW_ALTZP,SW_80STORE,page2_raw;
     wire EXP16_BANK,EXP16_RAM,EXP16_WRITE;
     apple_system_mmu u_mmu (
-        .clk(clk),.reset_n(reset_n),.cpu_fall_ce(fall),.address(core_addr),
-        .rw(core_rw),.C073_BANK_DATA(core_wdata[3:0]),.boot_active(boot_active),
+        .clk(clk),.reset_n(reset_n),.cpu_fall_ce(fall),.address(sys_addr),
+        .rw(sys_rw),.C073_BANK_DATA(sys_wdata[3:0]),.boot_active(boot_active),
         .EXP16_BANK(EXP16_BANK),.EXP16_RAM(EXP16_RAM),.EXP16_WRITE(EXP16_WRITE),
         .SW_RAMRD(SW_RAMRD),.SW_RAMWR(SW_RAMWR),.SW_80STORE(SW_80STORE),
         .SW_HIRES(SW_HIRES),.SW_PAGE2(page2_raw),.SW_ALTZP(SW_ALTZP),
         .SW_SLOTXROM(SW_SLOTXROM),.SW_SLOT3ROM(SW_SLOT3ROM),
-        .cpu_addr(cpu_addr),.cpu_sdram_n(mmu_sdram_n),.C0XX_N(C0XX_N)
+        .cpu_addr(mmu_addr),.cpu_sdram_n(mmu_sdram_n),.C0XX_N(C0XX_N)
     );
-    assign cpu_sdram_n = mmu_sdram_n | boot_rom_select | boot_exit_select | ~cpu_ready;
-    assign cpu_rw = core_rw;
-    assign cpu_m1 = core_m1;
-    assign cpu_wdata = core_wdata;
+    // Mux 2: direct-memory DMA bypasses Apple address translation,
+    // but uses the existing logical-address/cache/SDRAM interface.
+    // Idle DMA slots remain deselected for video and refresh.
+    wire sys_sdram_n = mmu_sdram_n | boot_rom_select | boot_exit_select |
+                       ~cpu_ready | ~sys_selected;
+
+    assign cpu_addr    = dma_memory_sel ? dma_addr : mmu_addr;
+    assign cpu_rw      = dma_memory_sel ? dma_rw : sys_rw;
+    assign cpu_m1      = dma_memory_sel ? dma_m1 : sys_m1;
+    assign cpu_wdata   = dma_memory_sel ? dma_wdata : sys_wdata;
+    assign cpu_sdram_n = dma_memory_sel ? (!dma_cycle || !cpu_ready) :
+                                          sys_sdram_n;
+
     // Raw PAGE2 remains visible to MMU/status, but 80STORE forces video page 1.
     assign SW_PAGE2 = page2_raw & ~SW_80STORE;
     // Match the established CPLD C video observer for graphics width.
@@ -89,8 +183,8 @@ module apple_system #(
     wire [7:0] io_rdata;
     wire io_select_n;
     apple_system_io u_io (
-        .clk(clk),.reset_n(reset_n),.cpu_fall_ce(fall),.rw(core_rw),
-        .C0XX_N(C0XX_N),.address(core_addr[7:0]),
+        .clk(clk),.reset_n(reset_n),.cpu_fall_ce(fall),.rw(sys_rw),
+        .C0XX_N(C0XX_N),.address(sys_addr[7:0]),
         .KBD_PENDING_IN(reg_kbd_pending_state),.VIDEO_VLB(~v_blanking),.CAS_IN(CAS_IN),
         .SW0(reg_sw0),.SW1(reg_sw1),.SW2(reg_sw2),
         .PDL0(PDL0),.PDL1(PDL1),.PDL2(PDL2),.PDL3(PDL3),
@@ -104,10 +198,10 @@ module apple_system #(
         .SW_80COL(SW_80COL),.SW_ALTCHAR(SW_ALTCHAR),.AN0(AN0),.AN1(AN1),.AN2(AN2),.AN3(AN3)
     );
     apple_system_iomem u_iomem (
-        .RESET(reset_n),.clk(clk),.cpu_rise_ce(rise),.CPU_RW(core_rw),
-        .ADDR(core_addr[1:0]),.D7_c01x(D7_c01x),.D7_c06x(D7_c06x),.AN3(AN3),
+        .RESET(reset_n),.clk(clk),.cpu_rise_ce(rise),.CPU_RW(sys_rw),
+        .ADDR(sys_addr[1:0]),.D7_c01x(D7_c01x),.D7_c06x(D7_c06x),.AN3(AN3),
         .C01X_N(C01X_N),.C06X_N(C06X_N),.C0FX_N(C0FX_N),.KBDSEL_n(KBDSEL_n),
-        .DHIRES_state_n(DHIRES_state_n),.dbus_in(core_wdata),.dbus_out(io_rdata),
+        .DHIRES_state_n(DHIRES_state_n),.dbus_in(sys_wdata),.dbus_out(io_rdata),
         .dbus_en(io_select_n),.reg_wr_data(reg_wr_data),.reg_kbd_data(reg_kbd_data),
         .reg_rd_data(reg_rd_data),.reg_wr_pending_set(reg_wr_pending_set),
         .reg_rd_pending_clr(reg_rd_pending_clr),.reg_kbd_pending_clr(reg_kbd_pending_clr),
@@ -115,7 +209,7 @@ module apple_system #(
         .reg_kbd_pending_state(reg_kbd_pending_state)
     );
     apple_system_spi u_spi (
-        .reset(reset_n),.clk(clk),.cpu_rise_ce(rise),.cpu_fall_ce(fall),
+        .reset(reset_n),.clk(clk),.cpu_rise_ce(rise),.cpu_fall_ce(physical_fall),
         .spi_cs(spi_cs),.spi_clk(spi_clk),.spi_mosi(spi_mosi),.spi_miso(spi_miso),
         .reg_wr_data(reg_wr_data),.reg_rd_data(reg_rd_data),.reg_kbd_data(reg_kbd_data),
         .reg_paddle_0(reg_paddle_0),.reg_paddle_1(reg_paddle_1),
@@ -123,10 +217,23 @@ module apple_system #(
         .reg_sw0(reg_sw0),.reg_sw1(reg_sw1),.reg_sw2(reg_sw2),
         .reg_wr_pending_set(reg_wr_pending_set),.reg_rd_pending_clr(reg_rd_pending_clr),
         .reg_kbd_pending_clr(reg_kbd_pending_clr),.reg_wr_pending_state(reg_wr_pending_state),
-        .reg_rd_pending_state(reg_rd_pending_state),.reg_kbd_pending_state(reg_kbd_pending_state)
+        .reg_rd_pending_state(reg_rd_pending_state),.reg_kbd_pending_state(reg_kbd_pending_state),
+        .dma_addr_l     (dma_addr_l),
+        .dma_addr_h     (dma_addr_h),
+        .dma_addr_bank  (dma_addr_bank),
+        .dma_data_in    (dma_data_in),
+        .dma_control    (dma_control),
+        .dma_control_wr (dma_control_wr),
+        .dma_data_out   (dma_data_out),
+        .dma_status     (dma_status)
     );
+
+    // The paddle comparator runs on physical time, not executed cycles.
+    // Suppress a held/idle address when no CPU-side master is active.
+    wire paddle_strobe_n = PDL_STROBE_n | ~sys_selected;
+
     apple_system_paddle #(.CLOCK_HZ(CLOCK_HZ)) u_paddle (
-        .clk(clk),.cpu_rise_ce(rise),.RESET(reset_n),.PDL_STROBE_n(PDL_STROBE_n),
+        .clk(clk),.cpu_rise_ce(physical_rise),.RESET(reset_n),.PDL_STROBE_n(paddle_strobe_n),
         .PDL_VALUE_0(reg_paddle_0),.PDL_VALUE_1(reg_paddle_1),
         .PDL_VALUE_2(reg_paddle_2),.PDL_VALUE_3(reg_paddle_3),
         .PDL0(PDL0),.PDL1(PDL1),.PDL2(PDL2),.PDL3(PDL3)
@@ -140,31 +247,31 @@ module apple_system #(
             memory_cycle <= 1'b0;
             boot_read_pending <= 1'b0;
             read_cycle <= 1'b0;
-            core_rdata <= 8'd0;
-            core_rdata_valid <= 1'b0;
-            core_done <= 1'b0;
+            sys_rdata <= 8'd0;
+            sys_rdata_valid <= 1'b0;
+            sys_done <= 1'b0;
         end else begin
-            core_done <= 1'b0;
+            sys_done <= 1'b0;
             if (rise) begin
-                memory_cycle <= !cpu_sdram_n;
+                memory_cycle <= !sys_sdram_n;
                 boot_read_pending <= boot_rom_select;
-                read_cycle <= core_rw;
-                core_rdata_valid <= 1'b0;
-                if (cpu_sdram_n && !boot_rom_select) begin
-                    core_rdata <= !io_select_n ? io_rdata : 8'h00;
-                    core_rdata_valid <= core_rw;
-                    core_done <= 1'b1;
+                read_cycle <= sys_rw;
+                sys_rdata_valid <= 1'b0;
+                if (sys_sdram_n && !boot_rom_select) begin
+                    sys_rdata <= !io_select_n ? io_rdata : 8'h00;
+                    sys_rdata_valid <= sys_rw;
+                    sys_done <= 1'b1;
                 end
             end else if (boot_read_pending) begin
-                core_rdata <= boot_instruction;
-                core_rdata_valid <= 1'b1;
-                core_done <= 1'b1;
+                sys_rdata <= boot_instruction;
+                sys_rdata_valid <= 1'b1;
+                sys_done <= 1'b1;
                 boot_read_pending <= 1'b0;
             end else if (memory_cycle && cpu_done) begin
                 if (!read_cycle || cpu_rdata_valid) begin
-                    if (read_cycle) core_rdata <= cpu_rdata;
-                    core_rdata_valid <= read_cycle;
-                    core_done <= 1'b1;
+                    if (read_cycle) sys_rdata <= cpu_rdata;
+                    sys_rdata_valid <= read_cycle;
+                    sys_done <= 1'b1;
                     memory_cycle <= 1'b0;
                 end
             end
