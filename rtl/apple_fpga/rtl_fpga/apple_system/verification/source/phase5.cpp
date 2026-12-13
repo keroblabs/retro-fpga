@@ -118,6 +118,10 @@ enum class Stop { Complete, FailLoop, Wait, Partial };
 
 BootResult execute(Driver& d,const std::vector<uint8_t>& stream,Stop stop,
                    unsigned delay=0,unsigned partial=0) {
+    // Partial interruption is defined within the first data record:
+    // four envelope bytes, three header bytes, then completed image writes.
+    if(stop==Stop::Partial)
+        require(partial>7 && partial<=7+0x1000,"invalid partial boot byte count");
     BootResult result;
     DownloadService service(d,stream,delay);
     rtl_access_t cpu{};
@@ -211,14 +215,16 @@ BootResult execute(Driver& d,const std::vector<uint8_t>& stream,Stop stop,
             rtl_cpu_complete(&cpu);
             result.steps=step+1;
             if(result.entered || result.failed) break;
-            if(stop==Stop::Partial && result.received.size()>=partial) break;
+            if(stop==Stop::Partial && result.received.size()>=partial &&
+               result.image_writes==partial-7) break;
             if(stop==Stop::Wait && result.received.size()==stream.size() &&
                step-last_progress>=2000) break;
         }
         d.observe_memory={};
     } catch(...) {d.observe_memory={};throw;}
-    require(first_boot_fetch && result.requests==1 && service.requests==1,
-            "reset/BOOT_DOWNLOAD command not observed on both interfaces");
+    require(first_boot_fetch,"CPU never fetched reset entry $FF00");
+    require(result.requests==1,"CPU BOOT_DOWNLOAD request count="+std::to_string(result.requests));
+    require(service.requests==1,"SPI BOOT_DOWNLOAD request count="+std::to_string(service.requests));
     require(result.steps<max_cycles,"boot exceeded CPU-cycle budget");
     if(stop==Stop::Complete) {
         require(result.entered && !result.failed && result.releases==1,"boot did not enter downloaded ROM");
@@ -243,7 +249,10 @@ BootResult execute(Driver& d,const std::vector<uint8_t>& stream,Stop stop,
         if(stop==Stop::FailLoop) require(result.failed,"malformed response did not enter fail loop");
         else require(!result.failed,"valid partial stream entered fail loop");
         if(stop==Stop::Wait) require(result.received==stream,"truncated prefix not fully consumed");
-        if(stop==Stop::Partial) require(result.received.size()==partial,"partial stop count");
+        if(stop==Stop::Partial) {
+            require(result.received.size()==partial,"partial stop count");
+            require(result.image_writes==partial-7,"partial image write count");
+        }
         require(d.read(0xff00,true)==d.boot_rom[0],"overlay lost on failure/partial boot");
     }
     d.verify_memory();
@@ -302,7 +311,15 @@ void run_phase5(Driver& d,const std::string& name) {
         auto r=execute(d,fault,Stop::Wait);
         require(r.image_writes==256,"truncated data prefix not exactly written");
     } else if(name=="boot_reset_retry") {
-        execute(d,good,Stop::Partial,4+3+512);
+        constexpr unsigned partial_data=512;
+        constexpr unsigned partial_response=4+3+partial_data;
+        const auto interrupted=execute(d,good,Stop::Partial,
+                                       /*delay=*/0,/*partial=*/partial_response);
+        require(interrupted.image_writes==partial_data,"interrupted image write count");
+        const auto* image=rom_backing_data();
+        for(unsigned i=0;i<partial_data;++i)
+            require(d.memory.bytes()[rom_base+0x1000+i]==image[0x1000+i],
+                    "interrupted image prefix mismatch");
         // Reset the actual RTL and CPU; preserve physical backing memory.
         // The new full stream must overwrite every approved range.
         d.reset();
