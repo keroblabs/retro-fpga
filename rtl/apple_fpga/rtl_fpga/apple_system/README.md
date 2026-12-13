@@ -127,7 +127,15 @@ systemd-run --user --scope -p MemoryMax=2G -p TasksMax=64 \
     bash verification/run_phase1.sh
 ```
 
-Phase 1 is pending execution. Next phases cover soft switches, SPI/IOMEM,
-keyboard, paddles and full boot execution; then combine macroblocks with
-the real CPU. Do not modify the independently verified video subsystem to
+Phase 1: owner confirmed all 14 tests passed at both master clocks on
+2026-12-13. Phase 2 adds IOU/soft-switch verification (seven new cases).
+Run both phases at both master clocks from this directory:
+
+```sh
+unset VERILATOR_BIN
+systemd-run --user --scope -p MemoryMax=2G -p TasksMax=64 bash verification/run_phase2.sh
+```
+
+Phase 2 is pending execution. Next phases cover SPI/IOMEM, keyboard,
+paddles and full boot execution; then combine macroblocks with the real CPU. Do not modify the independently verified video subsystem to
 compensate for system-side defects.

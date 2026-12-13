@@ -13,9 +13,9 @@ void check(bool ok,const std::string& msg) {
     if (!ok) throw std::runtime_error(msg);
 }
 }
-Driver::Driver(bool full_timing)
+Driver::Driver(bool full_timing, bool verify_iou)
     :expected_memory(backing_size),half(full_timing ?
-          (SYSTEM_CLOCK_HZ==100700000 ? 48 : 24) : 4) {
+          (SYSTEM_CLOCK_HZ==100700000 ? 48 : 24) : 4),check_iou(verify_iou) {
     for (uint32_t i=0;i<backing_size;++i) expected_memory[i]=initial_byte(i);
     std::ifstream f(SYSTEM_BOOT_ROM);
     unsigned b;
@@ -46,6 +46,28 @@ void Driver::reset(bool ready) {
     rtl.cpu_ready=ready;
     rtl.eval();
     reference=MmuReference{};
+    iou=IouReference{};
+    if(check_iou) verify_io_outputs();
+}
+void Driver::verify_io_outputs() const {
+    const std::array<bool,14> pins{
+        bool(rtl.SW_TEXT),bool(rtl.SW_MIXED),bool(rtl.SW_PAGE2),
+        bool(rtl.SW_HIRES),bool(rtl.SW_ALTCHAR),bool(rtl.SW_80COL),
+        bool(rtl.dhires_enable),bool(rtl.color_enable),
+        bool(rtl.AN0),bool(rtl.AN1),bool(rtl.AN2),bool(rtl.AN3),
+        bool(rtl.CAS_OUT),bool(rtl.SPK_OUT)
+    };
+    static const char* names[]={"TEXT","MIXED","video PAGE2","HIRES","ALTCHAR",
+        "80COL","dhires_enable","color_enable","AN0","AN1","AN2","AN3","CAS_OUT","SPK_OUT"};
+    const auto expected=iou.outputs(reference);
+    for(unsigned i=0;i<pins.size();++i)
+        if(pins[i]!=bool(expected & (1u<<i))) {
+            std::ostringstream s;
+            s<<"IOU output "<<names[i]<<" mismatch CPU $"<<std::hex<<unsigned(rtl.core_addr)
+             <<" expected="<<bool(expected & (1u<<i))<<" actual="<<pins[i]
+             <<std::dec<<" transaction "<<transactions<<" master edge "<<cycles;
+            throw std::runtime_error(s.str());
+        }
 }
 uint8_t Driver::access(Request r,unsigned delay,bool premature) {
     const Mapping wanted=reference.predict(r,boot_rom);
@@ -78,6 +100,10 @@ uint8_t Driver::access(Request r,unsigned delay,bool premature) {
     if(!delay) delay=1;
     if(delay>=half) fail("test response beyond high phase");
     std::optional<uint8_t> expected=wanted.local_data;
+    if(check_iou && wanted.owner==Owner::Local) {
+        const auto value=iou.read_value(r,rtl.v_blanking,rtl.CAS_IN);
+        if(value) expected=value;
+    }
     if(wanted.owner==Owner::Memory) {
         if(r.read) {expected=expected_memory.at(wanted.address); ++memory_reads;}
         else {expected_memory.at(wanted.address)=r.data; ++memory_writes;}
@@ -99,6 +125,7 @@ uint8_t Driver::access(Request r,unsigned delay,bool premature) {
             rtl.cpu_done=1; rtl.cpu_rdata_valid=0; rtl.cpu_rdata=0x9d;
         }
         tick();
+        if(check_iou) verify_io_outputs();
         if (rtl.SW_PAGE2!=(reference.page2 && !reference.store80) ||
             rtl.SW_HIRES!=reference.hires) fail("video state changed before fall");
         const unsigned due=wanted.owner==Owner::Local ? 0 :
@@ -107,7 +134,10 @@ uint8_t Driver::access(Request r,unsigned delay,bool premature) {
         if(bool(rtl.core_rdata_valid)!=(r.read && i>=due)) fail("read-valid timing");
         if(rtl.core_done) {
             ++completions; result=rtl.core_rdata;
-            if(r.read && expected && result!=*expected) fail("read data");
+            if(r.read && expected && result!=*expected) {
+                std::cerr<<"Expected data $"<<hex(*expected)<<" actual $"<<hex(result)<<"\n";
+                fail("read data");
+            }
         }
         if(r.read && i>=due && rtl.core_rdata!=result) fail("read data retention");
     }
@@ -117,10 +147,12 @@ uint8_t Driver::access(Request r,unsigned delay,bool premature) {
     if (rtl.core_done || bool(rtl.core_rdata_valid)!=r.read ||
         (r.read && rtl.core_rdata!=result)) fail("completion or data at fall");
     reference.commit(r);
+    if(check_iou) { iou.commit(r); verify_io_outputs(); }
     if(rtl.SW_PAGE2!=(reference.page2 && !reference.store80) ||
        rtl.SW_HIRES!=reference.hires) fail("video page/hires state");
     for(unsigned i=1;i<half;++i) {
         tick();
+        if(check_iou) verify_io_outputs();
         if(rtl.core_done || bool(rtl.core_rdata_valid)!=r.read ||
            (r.read && rtl.core_rdata!=result)) fail("completion or data during low phase");
     }

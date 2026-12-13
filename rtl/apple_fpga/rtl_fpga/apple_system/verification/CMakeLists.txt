@@ -15,7 +15,8 @@ endif()
 get_filename_component(RTL_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." REALPATH)
 set(BOOT_ROM "${RTL_ROOT}/boot_rom.hex")
 add_executable(system_tests source/main.cpp source/cpu_bus.cpp
-    source/memory_model.cpp source/mmu_reference.cpp)
+    source/memory_model.cpp source/mmu_reference.cpp
+    source/iou_reference.cpp source/phase2.cpp)
 target_compile_definitions(system_tests PRIVATE
     SYSTEM_CLOCK_HZ=${SYSTEM_CLOCK_HZ} SYSTEM_BOOT_ROM="${BOOT_ROM}")
 set(RTL_SOURCES
@@ -38,5 +39,13 @@ foreach(case ram_0 ram_1 ram_2 ram_3 ram_4 ram_5 ram_6 ram_7
         address_space aux_banks language_card slot_rom boot_protection bus_timing)
     add_test(NAME system.${case} COMMAND system_tests ${case})
     set_tests_properties(system.${case} PROPERTIES LABELS phase1 TIMEOUT 300
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+endforeach()
+
+# Phase 2 extends the accepted Phase 1 suite; all previous names are retained.
+foreach(case iou_decode c00_matrix c05_matrix video_controls status_vblank
+        io_alias_reset io_random)
+    add_test(NAME system.${case} COMMAND system_tests ${case})
+    set_tests_properties(system.${case} PROPERTIES LABELS phase2 TIMEOUT 300
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 endforeach()

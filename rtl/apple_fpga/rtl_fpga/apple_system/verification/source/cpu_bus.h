@@ -2,6 +2,7 @@
 #include "Vapple_system.h"
 #include "mmu_reference.h"
 #include "memory_model.h"
+#include "iou_reference.h"
 #include <array>
 #include <cstdint>
 #include <vector>
@@ -9,9 +10,11 @@
 
 class Driver {
 public:
-    explicit Driver(bool full_timing=false);
+    explicit Driver(bool full_timing=false, bool verify_iou=false);
     Vapple_system rtl;
     MmuReference reference;
+    IouReference iou;
+    void verify_io_outputs() const;
     MemoryModel memory;
     std::vector<uint8_t> expected_memory;
     std::array<uint8_t,256> boot_rom{};
@@ -27,4 +30,5 @@ public:
     unsigned half_period() const { return half; }
 private:
     unsigned half;
+    bool check_iou;
 };

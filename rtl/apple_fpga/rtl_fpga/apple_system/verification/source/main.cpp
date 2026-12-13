@@ -1,4 +1,5 @@
 #include "cpu_bus.h"
+#include "phase2.h"
 #include "verilated.h"
 #include <algorithm>
 #include <array>
@@ -196,7 +197,7 @@ int main(int argc,char** argv) {
     const std::string name=argv[1];
     try {
         Verilated::threadContextp()->threads(1);
-        Driver d(name=="bus_timing");
+        Driver d(name=="bus_timing" || name=="status_vblank" || name=="io_alias_reset",is_phase2(name));
         if(name.size()==5 && name.substr(0,4)=="ram_" && name[4]>='0' && name[4]<='7')
             ram_matrix(d,unsigned(name[4]-'0'));
         else if(name=="address_space") address_space(d);
@@ -205,6 +206,7 @@ int main(int argc,char** argv) {
         else if(name=="slot_rom") slot_rom(d);
         else if(name=="boot_protection") boot_protection(d);
         else if(name=="bus_timing") bus_timing(d);
+        else if(is_phase2(name)) run_phase2(d,name);
         else throw std::runtime_error("unknown scenario");
         d.verify_memory(); d.report(name);
     } catch(const std::exception& e) {

@@ -67,4 +67,43 @@ paddle timing, floating bus, full CPU firmware execution, physical SDRAM,
 and integrated CPU clock/startup behavior are outside Phase 1. Future
 phases extend this same driver; no workaround logic in the memory model.
 
-Status: implemented; execution pending on devel.
+Status: owner confirmed 14/14 PASS at both 100.7 and 50.35 MHz on 2026-12-13.
+The Phase 1 baseline is accepted.
+
+## Phase 2: IOU and soft switches (7 additional cases, 21 total)
+
+All tests exercise production apple_system through its public CPU bus.
+The separate IOU reference adds independent expected video pins, annunciators,
+speaker/cassette toggles and static readbacks. Phase 1 continues to score the
+MMU and language-card state; no oracle value drives the memory or RTL.
+All 14 output pins are compared before commit, at falling enable and during
+the following low phase, for every Phase 2 transaction.
+
+| Test | Coverage |
+| --- | --- |
+| iou_decode | All 256 C0xx addresses, read/write, four contrasting initial latch patterns, reset before each candidate (2048 cases); status and MMU probes after each |
+| c00_matrix | All 256 states of C000-C00F write-only latches; every read mirror and every write command from every state; restore addressed latch and check all status |
+| c05_matrix | All 256 states of C050-C05F latches; all 16 commands in both directions from each state; all annunciator outputs |
+| video_controls | All 256 combinations of 80STORE, TEXT, MIXED, PAGE2, HIRES, ALTCHAR, 80COL, AN3; four RAMRD/RAMWR combinations with boundary addresses; raw vs effective PAGE2 |
+| status_vblank | C010-C01F, C07F, C060/C068, both VBLBAR/cassette levels; mid-read VBL change cannot corrupt captured byte; real clock ratio |
+| io_alias_reset | Same low-byte switch addresses in every non-C0 CPU page, both directions; held bus without enables, orphan fall, reset during pending access, not-ready cycle; real clock ratio |
+| io_random | 32768 deterministic mixed CPU requests (80% C0xx), changing external blank/cassette levels, periodic status/MMU probes, memory checkpoints and reset |
+
+The idle SPI controller is held at CS high/SCLK low. Idle keyboard/buttons
+and unclaimed local reads use the established zero-data convention, not
+a physical floating-bus model. Mailbox status/payload, non-idle keyboard,
+button data and dynamic paddle readbacks are deferred to phases 3/4.
+Speaker and cassette here are tested for address decoding and toggle
+semantics, not analog behavior. No VGA rendering or SDRAM timing is
+in this isolated test. Compressed phases are used except where noted.
+
+Run both clock profiles with all previous tests:
+
+```sh
+unset VERILATOR_BIN
+systemd-run --user --scope -p MemoryMax=2G -p TasksMax=64 bash run_phase2.sh
+```
+
+For just the seven new tests, append `--phase2-only` to the script.
+Both builds are incremental, single-job, and use the original build
+directories. Expected full regression: 21/21 per clock. Status: pending.
