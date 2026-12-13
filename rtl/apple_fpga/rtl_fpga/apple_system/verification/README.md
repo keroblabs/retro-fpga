@@ -225,11 +225,38 @@ not claim ProDOS startup, CPU RTL equivalence, actual controller firmware
 execution, SDRAM integration, or hardware timing closure. The CPU model
 and the transport service are independent test components, not production
 RTL substitutes. All cases use real 96/48 CPU clock ratios, 8-million CPU
-cycle safety budget per boot and CTest timeouts. Phase 5 pending devel.
+cycle safety budget per boot and CTest timeouts. Owner confirmed 44/44 at
+both master clocks on 2026-12-13. Phase 5 accepted.
 
 ```sh
 unset VERILATOR_BIN
 systemd-run --user --scope -p MemoryMax=2G -p TasksMax=64 bash run_phase5.sh
 ```
-Optional `--phase5-only` selects only six new cases. Expected full
-regression: 44/44 at each clock.
+Optional `--phase5-only` selects only six new cases. Full regression: 44/44 at each clock, confirmed by owner.
+
+## Standalone acceptance baseline — 2026-12-13
+
+Tested commit: `dcf1f92e5190a6ac9b738eaefffb27c6bbf73b10`.
+
+| Phase | Cases | 100.7 MHz | 50.35 MHz |
+| --- | ---: | --- | --- |
+| 1 MMU / bus | 14 | PASS | PASS |
+| 2 IOU | 7 | PASS | PASS |
+| 3 SPI / IOMEM | 7 | PASS | PASS |
+| 4 peripherals | 10 | PASS | PASS |
+| 5 bootstrap | 6 | PASS | PASS |
+| Total | 44 | 44/44 | 44/44 |
+
+88/88 executions reported by the owner on devel. All production apple_system
+RTL remained unchanged throughout phases 1–5 after the initial accepted
+lint/boot-map baseline. Two verification-only corrections were required:
+hexadecimal literal tokenization (Phase 2) and incorrect interruption argument
+in boot_reset_retry (Phase 5). The latter now requires 512 committed image
+bytes before resetting, and verifies a complete retry.
+
+This closes standalone apple_system verification, not full FPGA acceptance.
+Next: integrate apple_system with apple_vga_memory using its real clock enables,
+SDRAM/cache path and video controls, retaining the software CPU and SPI stimulus
+initially to isolate integration defects. Then qualify the hardware CPU core,
+complete firmware/OS startup and board timing. Retain both standalone suites
+as regressions; no host-side compensation for RTL defects.

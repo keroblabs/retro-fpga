@@ -161,6 +161,9 @@ unset VERILATOR_BIN
 systemd-run --user --scope -p MemoryMax=2G -p TasksMax=64 bash verification/run_phase5.sh
 ```
 
-Phase 5 pending execution. Acceptance stops at the downloaded Apple ROM
-entry; CPU RTL, VGA/SDRAM integration and OS startup remain later work. Do not modify the independently verified video subsystem to
-compensate for system-side defects.
+Phase 5: owner confirmed 44/44 at both master clocks on 2026-12-13.
+All five standalone verification phases are accepted (88/88 executions).
+The tested source baseline is `dcf1f92e5190a6ac9b738eaefffb27c6bbf73b10`.
+Acceptance stops at the downloaded Apple ROM entry; CPU RTL, VGA/SDRAM
+integration and OS startup remain later work. Do not modify the independently
+verified video subsystem to compensate for system-side defects.
