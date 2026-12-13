@@ -183,7 +183,8 @@ Four additional directed scenarios cover simultaneous values, snapshots,
 reset and triggers. Speaker/cassette output decode was checked in Phase 2;
 this phase adds cassette input isolation during active controller traffic.
 Physical SPI metastability and Quartus timing closure remain outside the
-simulation. Phase 4 pending execution.
+simulation. Owner confirmed 38/38 at both master clocks on 2026-12-13.
+Phase 4 accepted (phase4 6.97s at 100.7 MHz, 3.55s at 50.35 MHz).
 
 From this directory:
 ```sh
@@ -192,3 +193,43 @@ systemd-run --user --scope -p MemoryMax=2G -p TasksMax=64 bash run_phase4.sh
 ```
 Optional `--phase4-only` selects only the ten new tests. Full regression:
 38/38 at each clock.
+
+## Phase 5: production bootstrap execution (6 additional cases, 44 total)
+
+Reuse the repository's cycle-stepped 65816 CPU model in emulation mode,
+production rom_backing.c and rom_download_stream.c, and slot 7 firmware
+assembled with the same embedded XA. CMake builds the host assembler and
+generates the slot image. No legacy CPLD emulator, GUI or SDRAM model is
+linked. The actual FPGA PROM code runs from reset; no preloaded ROM or
+scripted CPU bootstrap operations. CPU bus requests go through Driver;
+internal software-core cycles use a benign RAM read to keep clock cadence.
+The SPI controller independently polls real MISO status, accepts opcode
+10, and sends the production envelope and records through selector 1,
+respecting mailbox backpressure. It cannot see CPU PC or reference state.
+Only actual translated bus writes populate the poison-initialized memory.
+
+| Test | Coverage |
+| --- | --- |
+| boot_download | Delayed response, actual 57,367-byte stream, all 57,344 image writes exactly once, six-byte MAIN handoff, C046 release, reset vector and first downloaded opcode, register state, ROM protection |
+| boot_bad_envelope | Individually corrupt ACK, success status, both length bytes; fail closed |
+| boot_bad_headers | Corrupt first record's three header fields and a later record after a valid first record |
+| boot_bad_end | Entire valid data image followed by invalid END; overlay retained |
+| boot_truncated | Prefix ending during record data; CPU waits without release or extra writes |
+| boot_reset_retry | Interrupt a real download, reset CPU/RTL without clearing backing memory, then perform complete download and protection checks |
+
+The six approved ROM ranges are independently checked by byte and write
+count. Scratch below 1000 is allowed, slot 3 remains poisoned, MAIN
+startup text and handoff bytes are verified. The final acceptance
+boundary is the first fetched downloaded Apple ROM opcode; this does
+not claim ProDOS startup, CPU RTL equivalence, actual controller firmware
+execution, SDRAM integration, or hardware timing closure. The CPU model
+and the transport service are independent test components, not production
+RTL substitutes. All cases use real 96/48 CPU clock ratios, 8-million CPU
+cycle safety budget per boot and CTest timeouts. Phase 5 pending devel.
+
+```sh
+unset VERILATOR_BIN
+systemd-run --user --scope -p MemoryMax=2G -p TasksMax=64 bash run_phase5.sh
+```
+Optional `--phase5-only` selects only six new cases. Expected full
+regression: 44/44 at each clock.

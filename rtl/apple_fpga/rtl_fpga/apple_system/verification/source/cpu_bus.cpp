@@ -119,6 +119,7 @@ uint8_t Driver::access(Request r,unsigned delay,bool premature) {
         rtl.cpu_done=0; rtl.cpu_rdata_valid=0;
         if(i==delay && selected) {
             rtl.cpu_rdata=memory.respond(actual);
+            if(observe_memory) observe_memory(actual);
             rtl.cpu_done=1; rtl.cpu_rdata_valid=actual.read;
         } else if(i==1 && !selected) {
             rtl.cpu_done=1; rtl.cpu_rdata_valid=1; rtl.cpu_rdata=0xe7;

@@ -24,6 +24,7 @@ public:
     SpiReply finish();
     SpiReply exchange(unsigned selector,uint8_t payload=0,unsigned half=6,
                       unsigned edges=14,bool jitter=false);
+    const SpiReply& completed_reply() const {return reply;}
     bool busy() const {return pos<schedule.size();}
     size_t elapsed() const {return pos;}
     size_t preamble_end() const {return preamble_end_edge;}

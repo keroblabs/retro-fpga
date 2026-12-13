@@ -24,6 +24,8 @@ public:
     // Optional external pin scheduler, executed immediately before each master edge.
     // No access to expected memory, internal RTL state or CPU response mux.
     std::function<void()> before_tick;
+    // Observe completed real memory bus transactions (assertions only).
+    std::function<void(const MemoryRequest&)> observe_memory;
     void tick();
     void reset(bool ready=true);
     uint8_t access(Request r, unsigned delay=0, bool premature=false);

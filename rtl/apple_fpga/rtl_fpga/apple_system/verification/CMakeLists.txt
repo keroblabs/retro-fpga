@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.16)
-project(apple_system_verification LANGUAGES CXX)
+project(apple_system_verification LANGUAGES C CXX)
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS ON)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # VERILATOR_BIN belongs to Verilator itself, not our launcher selection.
@@ -17,7 +20,8 @@ set(BOOT_ROM "${RTL_ROOT}/boot_rom.hex")
 add_executable(system_tests source/main.cpp source/cpu_bus.cpp
     source/memory_model.cpp source/mmu_reference.cpp
     source/iou_reference.cpp source/phase2.cpp
-    source/spi_controller.cpp source/phase3.cpp source/phase4.cpp)
+    source/spi_controller.cpp source/phase3.cpp source/phase4.cpp
+    source/phase5.cpp)
 target_compile_definitions(system_tests PRIVATE
     SYSTEM_CLOCK_HZ=${SYSTEM_CLOCK_HZ} SYSTEM_BOOT_ROM="${BOOT_ROM}")
 set(RTL_SOURCES
@@ -64,5 +68,51 @@ foreach(case keyboard_values joystick_buttons peripheral_publish paddle_0 paddle
         paddle_2 paddle_3 paddle_triggers paddle_snapshot paddle_reset)
     add_test(NAME system.${case} COMMAND system_tests ${case})
     set_tests_properties(system.${case} PROPERTIES LABELS phase4 TIMEOUT 300
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+endforeach()
+
+# Phase 5 reuses the existing software CPU, ROM backing/stream builders,
+# and embedded XA. No legacy CPLD model or SDL is linked.
+get_filename_component(REPO "${RTL_ROOT}/../../../.." REALPATH)
+set(APPLE "${REPO}/emulators/apple_iie")
+set(EMU "${APPLE}/emulator")
+set(HOST "${REPO}/host_common")
+set(XA "${APPLE}/xa_embedded")
+find_package(Threads REQUIRED)
+add_library(boot_support STATIC
+    ${EMU}/rtl_cpu_65816/rtl_cpu_65816.c
+    ${EMU}/disasm_65816/disasm_816.c
+    ${EMU}/onboard/rom_backing.c
+    ${EMU}/onboard/rom_download_stream.c
+    ${HOST}/framework/timer.c
+    ${HOST}/system/system_timer.c
+    ${HOST}/system/t_threads.c
+    ${HOST}/system/heap_mngr.c)
+target_include_directories(boot_support PUBLIC
+    ${EMU}/rtl_cpu_65816 ${EMU}/disasm_65816 ${EMU}/onboard
+    ${APPLE}/cpld ${HOST}/system ${HOST}/framework)
+target_link_libraries(boot_support PUBLIC Threads::Threads)
+target_link_libraries(system_tests PRIVATE boot_support)
+
+add_executable(boot_xa_host ${RTL_ROOT}/xa_host.c
+    ${XA}/xa.c ${XA}/xaa.c ${XA}/xacharset.c ${XA}/xal.c
+    ${XA}/xao.c ${XA}/xap.c ${XA}/xar.c ${XA}/xar2.c
+    ${XA}/xat.c ${XA}/xau.c)
+target_include_directories(boot_xa_host PRIVATE ${XA} ${HOST}/system)
+set(SLOT7_ASM "${APPLE}/firmware/harddrive/slot7_hdd.asm")
+set(SLOT7_BIN "${CMAKE_CURRENT_BINARY_DIR}/slot7_boot.bin")
+add_custom_command(OUTPUT "${SLOT7_BIN}"
+    COMMAND boot_xa_host "${SLOT7_ASM}" "${SLOT7_BIN}"
+    DEPENDS boot_xa_host "${SLOT7_ASM}"
+    WORKING_DIRECTORY "${APPLE}"
+    VERBATIM)
+add_custom_target(boot_slot7_image DEPENDS "${SLOT7_BIN}")
+add_dependencies(system_tests boot_slot7_image)
+target_compile_definitions(system_tests PRIVATE SYSTEM_SLOT7_BIN="${SLOT7_BIN}")
+
+foreach(case boot_download boot_bad_envelope boot_bad_headers boot_bad_end
+        boot_truncated boot_reset_retry)
+    add_test(NAME system.${case} COMMAND system_tests ${case})
+    set_tests_properties(system.${case} PROPERTIES LABELS phase5 TIMEOUT 300
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 endforeach()

@@ -2,6 +2,7 @@
 #include "phase2.h"
 #include "phase3.h"
 #include "phase4.h"
+#include "phase5.h"
 #include "verilated.h"
 #include <algorithm>
 #include <array>
@@ -199,7 +200,7 @@ int main(int argc,char** argv) {
     const std::string name=argv[1];
     try {
         Verilated::threadContextp()->threads(1);
-        Driver d(name=="bus_timing" || name=="status_vblank" || name=="io_alias_reset" || is_phase3(name) || is_phase4(name),is_phase2(name));
+        Driver d(name=="bus_timing" || name=="status_vblank" || name=="io_alias_reset" || is_phase3(name) || is_phase4(name) || is_phase5(name),is_phase2(name));
         if(name.size()==5 && name.substr(0,4)=="ram_" && name[4]>='0' && name[4]<='7')
             ram_matrix(d,unsigned(name[4]-'0'));
         else if(name=="address_space") address_space(d);
@@ -211,6 +212,7 @@ int main(int argc,char** argv) {
         else if(is_phase2(name)) run_phase2(d,name);
         else if(is_phase3(name)) run_phase3(d,name);
         else if(is_phase4(name)) run_phase4(d,name);
+        else if(is_phase5(name)) run_phase5(d,name);
         else throw std::runtime_error("unknown scenario");
         d.verify_memory(); d.report(name);
     } catch(const std::exception& e) {

@@ -152,6 +152,15 @@ unset VERILATOR_BIN
 systemd-run --user --scope -p MemoryMax=2G -p TasksMax=64 bash verification/run_phase4.sh
 ```
 
-Phase 4 is pending execution. Next: full boot execution and stress; then
-combine macroblocks with the real CPU. Do not modify the independently verified video subsystem to
+Phase 4: owner confirmed 38/38 at both master clocks on 2026-12-13.
+Phase 5 executes the actual single-stage bootstrap with the existing CPU
+model and production ROM stream via real SPI pins. Run:
+
+```sh
+unset VERILATOR_BIN
+systemd-run --user --scope -p MemoryMax=2G -p TasksMax=64 bash verification/run_phase5.sh
+```
+
+Phase 5 pending execution. Acceptance stops at the downloaded Apple ROM
+entry; CPU RTL, VGA/SDRAM integration and OS startup remain later work. Do not modify the independently verified video subsystem to
 compensate for system-side defects.
