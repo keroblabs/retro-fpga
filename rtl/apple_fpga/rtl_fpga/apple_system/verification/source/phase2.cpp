@@ -8,11 +8,11 @@ namespace {
 void require(bool ok,const char* message) {if(!ok) throw std::runtime_error(message);}
 void c00_state(Driver& d,unsigned state) {
     for(unsigned bit=0;bit<8;++bit)
-        d.write(uint16_t(0xc000+2*bit+((state>>bit)&1)),uint8_t(~state));
+        d.write(uint16_t(0xc000 + 2*bit+((state>>bit)&1)),uint8_t(~state));
 }
 void c05_state(Driver& d,unsigned state,bool writes=false) {
     for(unsigned bit=0;bit<8;++bit)
-        d.access({uint16_t(0xc050+2*bit+((state>>bit)&1)),!writes,uint8_t(state),false});
+        d.access({uint16_t(0xc050 + 2*bit+((state>>bit)&1)),!writes,uint8_t(state),false});
 }
 void all_status(Driver& d) {
     for(unsigned a=0xc010;a<=0xc01f;++a) d.read(uint16_t(a));
@@ -43,7 +43,7 @@ void decode(Driver& d) {
             d.read(0xc600);
             d.rtl.v_blanking=bool(pattern&2);
             d.rtl.CAS_IN=bool(pattern&1);
-            d.access({uint16_t(0xc000+offset),dir==0,uint8_t(offset^0xa5),bool(offset&1)});
+            d.access({uint16_t(0xc000 + offset),dir==0,uint8_t(offset^0xa5),bool(offset&1)});
             all_status(d);
             mmu_probes(d);
         }
@@ -55,14 +55,14 @@ void c00_matrix(Driver& d) {
         c00_state(d,state);
         all_status(d);
         // All 16 C00x reads are non-mutating keyboard mirrors.
-        for(unsigned off=0;off<16;++off) {d.read(uint16_t(0xc000+off));all_status(d);}
+        for(unsigned off=0;off<16;++off) {d.read(uint16_t(0xc000 + off));all_status(d);}
         // Every set/clear command from every one of the 256 latch states.
         // Restore the addressed bit only, then verify all eight readbacks.
         for(unsigned off=0;off<16;++off) {
-            d.write(uint16_t(0xc000+off),uint8_t(off^state));
+            d.write(uint16_t(0xc000 + off),uint8_t(off^state));
             all_status(d);
             const unsigned bit=off/2;
-            d.write(uint16_t(0xc000+2*bit+((state>>bit)&1)),0xff);
+            d.write(uint16_t(0xc000 + 2*bit+((state>>bit)&1)),0xff);
             all_status(d);
         }
         mmu_probes(d);
@@ -74,10 +74,10 @@ void c05_matrix(Driver& d) {
         c05_state(d,state,bool(state&1));
         all_status(d);
         for(unsigned dir=0;dir<2;++dir) for(unsigned off=0;off<16;++off) {
-            d.access({uint16_t(0xc050+off),dir==0,uint8_t(off^state),false});
+            d.access({uint16_t(0xc050 + off),dir==0,uint8_t(off^state),false});
             all_status(d);
             const unsigned bit=off/2;
-            d.read(uint16_t(0xc050+2*bit+((state>>bit)&1)));
+            d.read(uint16_t(0xc050 + 2*bit+((state>>bit)&1)));
             all_status(d);
         }
     }
@@ -88,20 +88,20 @@ void video_controls(Driver& d) {
     // 80COL, AN3. Gray order changes one of eight inputs per state.
     for(unsigned i=0;i<256;++i) {
         const unsigned s=i^(i>>1);
-        d.write(uint16_t(0xc000+((s>>0)&1)));
-        d.read(uint16_t(0xc050+((s>>1)&1)));
-        d.read(uint16_t(0xc052+((s>>2)&1)));
-        d.read(uint16_t(0xc054+((s>>3)&1)));
-        d.read(uint16_t(0xc056+((s>>4)&1)));
-        d.write(uint16_t(0xc00e+((s>>5)&1)));
-        d.write(uint16_t(0xc00c+((s>>6)&1)));
-        d.read(uint16_t(0xc05e+((s>>7)&1)));
+        d.write(uint16_t(0xc000 + ((s>>0)&1)));
+        d.read(uint16_t(0xc050 + ((s>>1)&1)));
+        d.read(uint16_t(0xc052 + ((s>>2)&1)));
+        d.read(uint16_t(0xc054 + ((s>>3)&1)));
+        d.read(uint16_t(0xc056 + ((s>>4)&1)));
+        d.write(uint16_t(0xc00e + ((s>>5)&1)));
+        d.write(uint16_t(0xc00c + ((s>>6)&1)));
+        d.read(uint16_t(0xc05e + ((s>>7)&1)));
         all_status(d);
         // Raw PAGE2 and the selected CPU bank are independent of the
         // effective video page, including 80STORE forcing video page 1.
         for(unsigned bankmode=0;bankmode<4;++bankmode) {
-            d.write(uint16_t(0xc002+(bankmode&1)));
-            d.write(uint16_t(0xc004+(bankmode>>1)));
+            d.write(uint16_t(0xc002 + (bankmode&1)));
+            d.write(uint16_t(0xc004 + (bankmode>>1)));
             for(auto a:{0x0400,0x07ff,0x0800,0x2000,0x3fff,0x4000}) {
                 d.write(uint16_t(a),uint8_t(s)); d.read(uint16_t(a));
             }
@@ -180,7 +180,7 @@ void random_io(Driver& d) {
     auto next=[&](){seed^=seed<<13;seed^=seed>>17;seed^=seed<<5;return seed;};
     for(unsigned i=0;i<32768;++i) {
         const auto v=next();
-        const auto a=uint16_t((i%5)?0xc000+(v&255):(v>>8));
+        const auto a=uint16_t((i%5)?0xc000 + (v&255):(v>>8));
         d.rtl.v_blanking=(v>>24)&1;d.rtl.CAS_IN=(v>>25)&1;
         d.access({a,bool(v&0x100),uint8_t(v>>16),bool(v&0x200)});
         if(i%32==0) {all_status(d);mmu_probes(d);}
