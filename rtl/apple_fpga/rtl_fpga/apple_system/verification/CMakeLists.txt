@@ -16,7 +16,8 @@ get_filename_component(RTL_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." REALPATH)
 set(BOOT_ROM "${RTL_ROOT}/boot_rom.hex")
 add_executable(system_tests source/main.cpp source/cpu_bus.cpp
     source/memory_model.cpp source/mmu_reference.cpp
-    source/iou_reference.cpp source/phase2.cpp)
+    source/iou_reference.cpp source/phase2.cpp
+    source/spi_controller.cpp source/phase3.cpp)
 target_compile_definitions(system_tests PRIVATE
     SYSTEM_CLOCK_HZ=${SYSTEM_CLOCK_HZ} SYSTEM_BOOT_ROM="${BOOT_ROM}")
 set(RTL_SOURCES
@@ -47,5 +48,13 @@ foreach(case iou_decode c00_matrix c05_matrix video_controls status_vblank
         io_alias_reset io_random)
     add_test(NAME system.${case} COMMAND system_tests ${case})
     set_tests_properties(system.${case} PROPERTIES LABELS phase2 TIMEOUT 300
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+endforeach()
+
+# Phase 3: real SPI wire-level transport and CPU mailbox handshake.
+foreach(case spi_tx_bytes spi_rx_bytes spi_duplex spi_framing spi_publish_edges
+        spi_reset_frames spi_mixed)
+    add_test(NAME system.${case} COMMAND system_tests ${case})
+    set_tests_properties(system.${case} PROPERTIES LABELS phase3 TIMEOUT 300
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 endforeach()

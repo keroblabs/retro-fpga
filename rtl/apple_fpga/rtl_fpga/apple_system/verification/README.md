@@ -106,4 +106,44 @@ systemd-run --user --scope -p MemoryMax=2G -p TasksMax=64 bash run_phase2.sh
 
 For just the seven new tests, append `--phase2-only` to the script.
 Both builds are incremental, single-job, and use the original build
-directories. Expected full regression: 21/21 per clock. Status: pending.
+directories. Expected full regression: 21/21 per clock. Owner confirmed 21/21 at both
+clock profiles on 2026-12-13. Phase 2 accepted.
+
+## Phase 3: SPI/IOMEM transport (7 additional cases, 28 total)
+
+All new tests use the full 96/48 master clocks per CPU cycle, the production
+SPI slave and IOMEM. A reusable controller schedules CS/SCLK/MOSI and samples
+MISO before each SCLK rising edge while normal CPU cycles continue. Five
+CS-high preamble clocks advertise KBD/RX/TX pending bits; five selector bits,
+eight payload bits and the legacy trailing edge follow with CS low.
+No RTL hierarchy, mailbox injection, forced pending flag or CPU-side
+workaround. The scheduler only drives pins. CPU and controller expected
+values are asserted independently. Phase 1 bus/memory assertions remain
+active; Phase 2 idle-only keyboard/button read expectations are disabled
+during active SPI, with explicit Phase 3 transport assertions instead.
+
+| Test | Coverage |
+| --- | --- |
+| spi_tx_bytes | All 256 CPU-to-controller bytes, four CPU mirrors, occupied mailbox overwrite rejection, empty frame reply |
+| spi_rx_bytes | All 256 controller-to-CPU bytes, occupied mailbox backpressure, all F0/F2/F3 mirrors and read-only consume |
+| spi_duplex | All eight status combinations, independent TX/RX/KBD ownership, basic keyboard handshake |
+| spi_framing | Abort at every 0-12 payload edge count, 13th-edge commit, normal trailing edge, overlong frames, all 32 selector encodings |
+| spi_publish_edges | Payload completion positioned -4..+4 edges around CPU fall for RX and TX ACK; exact pending visibility including synchronizer delay; late TX after status snapshot deferred |
+| spi_reset_frames | Reset selected frame with SCLK frozen high/low, disarmed continuation, clean restart of all three mailboxes |
+| spi_mixed | 4096 reproducible mixed CPU/controller operations with independent mailbox state, varying pin timing, memory traffic and resets |
+
+Half-SCLK durations vary from 4 to 20 master clocks in the bulk/mixed
+tests, with asymmetric deterministic jitter; this is digital synchronizer
+and phase coverage, not metastability or physical timing qualification.
+The late-status test uses a slower SCLK to make the race deterministic.
+All selectors are exercised; actual paddle measurement and exhaustive
+keyboard/button value verification remain Phase 4. No real controller
+firmware or CPU core is executed yet. Phase 3 pending devel execution.
+
+From this directory:
+```sh
+unset VERILATOR_BIN
+systemd-run --user --scope -p MemoryMax=2G -p TasksMax=64 bash run_phase3.sh
+```
+Optional `--phase3-only` selects only the seven new tests.
+Expected complete regression: 28/28 at each clock.

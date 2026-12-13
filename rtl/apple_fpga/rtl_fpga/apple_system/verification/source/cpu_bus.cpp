@@ -27,6 +27,7 @@ Driver::Driver(bool full_timing, bool verify_iou)
     reset();
 }
 void Driver::tick() {
+    if(before_tick) before_tick();
     rtl.clk=0; rtl.eval();
     rtl.clk=1; rtl.eval();
     rtl.clk=0; rtl.eval();

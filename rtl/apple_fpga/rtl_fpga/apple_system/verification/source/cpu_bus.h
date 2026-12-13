@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <vector>
 #include <string>
+#include <functional>
 
 class Driver {
 public:
@@ -20,6 +21,9 @@ public:
     std::array<uint8_t,256> boot_rom{};
     uint64_t cycles=0, transactions=0, memory_reads=0, memory_writes=0,
              local_cycles=0, boot_reads=0;
+    // Optional external pin scheduler, executed immediately before each master edge.
+    // No access to expected memory, internal RTL state or CPU response mux.
+    std::function<void()> before_tick;
     void tick();
     void reset(bool ready=true);
     uint8_t access(Request r, unsigned delay=0, bool premature=false);

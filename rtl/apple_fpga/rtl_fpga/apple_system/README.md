@@ -136,6 +136,14 @@ unset VERILATOR_BIN
 systemd-run --user --scope -p MemoryMax=2G -p TasksMax=64 bash verification/run_phase2.sh
 ```
 
-Phase 2 is pending execution. Next phases cover SPI/IOMEM, keyboard,
-paddles and full boot execution; then combine macroblocks with the real CPU. Do not modify the independently verified video subsystem to
+Phase 2: owner confirmed 21/21 at both master clocks on 2026-12-13.
+Phase 3 adds seven wire-level SPI/IOMEM cases. Run the complete regression:
+
+```sh
+unset VERILATOR_BIN
+systemd-run --user --scope -p MemoryMax=2G -p TasksMax=64 bash verification/run_phase3.sh
+```
+
+Phase 3 is pending execution. Next: keyboard, buttons, paddles and full
+boot execution; then combine macroblocks with the real CPU. Do not modify the independently verified video subsystem to
 compensate for system-side defects.
