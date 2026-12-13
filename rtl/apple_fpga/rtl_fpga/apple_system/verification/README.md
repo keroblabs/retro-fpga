@@ -326,6 +326,12 @@ unset VERILATOR_BIN
 systemd-run --user --scope -p MemoryMax=2G -p TasksMax=64 \
     bash verification/run_phase6b.sh
 ```
-Use --phase6b-only for the eight new cases. Expected 60/60 per clock;
-compilation and execution pending devel. Actual bridge/cache and CPU RTL
-halt are Phase 6C, not covered by this model.
+Use --phase6b-only for the eight new cases. Owner confirmed 60/60 at
+both clocks on 2026-12-13 (120/120 executions). Phase 6B accepted.
+Tested commit: `a591698fa2a3d860d165cfdbe70bc703e165b497`.
+The first run required a C++ syntax correction (27f6334, owner) and
+an ownership-test correction (a591698): READ_DONE remains latched
+across halt/resume, as specified. Both fixes were verification-only;
+no changes to the approved Phase 6B RTL were required.
+Actual bridge/cache and hardware CPU halt remain Phase 6C; the
+standalone model does not qualify them.

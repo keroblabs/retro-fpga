@@ -175,7 +175,7 @@ Phase 6A accepted. Tested commit: `98f33cb53dcbf1c78d8e133dfcf6cc26f871381f`.
 The approved DMA RTL is unchanged from 1344a73.
 
 
-## Phase 6B RTL review checkpoint
+## Phase 6B — accepted SPI and bus mux integration
 
 The accepted DMA engine is unchanged. apple_system_spi now owns the five
 staged byte registers and the one-cycle CONTROL strobe. Selector 15/16
@@ -204,5 +204,11 @@ Owner approved the Phase 6B RTL. Eight integration cases now drive real
 SPI pins and both DMA paths with independent reference models. The
 Phase 3 all-selector test preserves legacy mailbox assertions while
 recognizing the new selectors. Run verification/run_phase6b.sh for
-60 cases per clock (or --phase6b-only). Compilation and acceptance
-pending devel; hardware CPU halt and actual SDRAM/cache remain Phase 6C.
+60 cases per clock (or --phase6b-only). Owner confirmed 60/60 at both
+100.7 MHz and 50.35 MHz on 2026-12-13 (120/120 executions).
+Phase 6B accepted. Tested commit: `a591698fa2a3d860d165cfdbe70bc703e165b497`.
+The owner corrected C++ syntax in 27f6334; a591698 corrected ownership
+assertions to require retention of completion flags and read data across
+halt/resume. Both corrections were verification-only; production RTL
+remains unchanged from the approved integration commit 0ea0562.
+Hardware CPU halt and actual SDRAM/cache remain Phase 6C.

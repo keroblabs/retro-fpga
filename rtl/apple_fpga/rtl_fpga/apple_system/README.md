@@ -176,3 +176,17 @@ All eight isolated DMA cases and the original 44 system cases passed.
 Tested commit: `98f33cb53dcbf1c78d8e133dfcf6cc26f871381f`.
 Phase 6B will add SPI staging/response handling and two localized bus
 muxes; actual hardware CPU halt and VGA/SDRAM integration remain pending.
+
+## Phase 6B — SPI and dual bus mux acceptance
+
+Owner confirmed 60/60 at both master clocks on 2026-12-13
+(120/120 executions), including all eight new real-SPI integration cases,
+eight isolated DMA cases and the original 44 system cases. Tested commit:
+`a591698fa2a3d860d165cfdbe70bc703e165b497`.
+The two first-run fixes addressed C++ syntax and retained completion flag
+assertions only. Production RTL remains unchanged from approved Phase 6B
+integration commit 0ea0562. See [DMA.md](DMA.md) and
+[verification/README.md](verification/README.md) for scope and results.
+Next: Phase 6C integrates apple_system with the independently verified
+apple_vga_memory, using real phase enables and cache/SDRAM path, then
+qualifies hardware CPU halt/resume. Full FPGA and OS startup remain pending.
