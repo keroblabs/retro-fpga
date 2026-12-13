@@ -17,7 +17,7 @@ set(BOOT_ROM "${RTL_ROOT}/boot_rom.hex")
 add_executable(system_tests source/main.cpp source/cpu_bus.cpp
     source/memory_model.cpp source/mmu_reference.cpp
     source/iou_reference.cpp source/phase2.cpp
-    source/spi_controller.cpp source/phase3.cpp)
+    source/spi_controller.cpp source/phase3.cpp source/phase4.cpp)
 target_compile_definitions(system_tests PRIVATE
     SYSTEM_CLOCK_HZ=${SYSTEM_CLOCK_HZ} SYSTEM_BOOT_ROM="${BOOT_ROM}")
 set(RTL_SOURCES
@@ -56,5 +56,13 @@ foreach(case spi_tx_bytes spi_rx_bytes spi_duplex spi_framing spi_publish_edges
         spi_reset_frames spi_mixed)
     add_test(NAME system.${case} COMMAND system_tests ${case})
     set_tests_properties(system.${case} PROPERTIES LABELS phase3 TIMEOUT 300
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+endforeach()
+
+# Phase 4: onboard peripheral values and cycle-accurate paddle timing.
+foreach(case keyboard_values joystick_buttons peripheral_publish paddle_0 paddle_1
+        paddle_2 paddle_3 paddle_triggers paddle_snapshot paddle_reset)
+    add_test(NAME system.${case} COMMAND system_tests ${case})
+    set_tests_properties(system.${case} PROPERTIES LABELS phase4 TIMEOUT 300
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 endforeach()

@@ -144,6 +144,14 @@ unset VERILATOR_BIN
 systemd-run --user --scope -p MemoryMax=2G -p TasksMax=64 bash verification/run_phase3.sh
 ```
 
-Phase 3 is pending execution. Next: keyboard, buttons, paddles and full
-boot execution; then combine macroblocks with the real CPU. Do not modify the independently verified video subsystem to
+Phase 3: owner confirmed 28/28 at both master clocks on 2026-12-13.
+Phase 4 adds ten peripheral and paddle-timing scenarios. Run:
+
+```sh
+unset VERILATOR_BIN
+systemd-run --user --scope -p MemoryMax=2G -p TasksMax=64 bash verification/run_phase4.sh
+```
+
+Phase 4 is pending execution. Next: full boot execution and stress; then
+combine macroblocks with the real CPU. Do not modify the independently verified video subsystem to
 compensate for system-side defects.

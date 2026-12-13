@@ -138,7 +138,8 @@ and phase coverage, not metastability or physical timing qualification.
 The late-status test uses a slower SCLK to make the race deterministic.
 All selectors are exercised; actual paddle measurement and exhaustive
 keyboard/button value verification remain Phase 4. No real controller
-firmware or CPU core is executed yet. Phase 3 pending devel execution.
+firmware or CPU core is executed yet. Owner confirmed 28/28 at both master
+clocks on 2026-12-13. Phase 3 accepted.
 
 From this directory:
 ```sh
@@ -147,3 +148,47 @@ systemd-run --user --scope -p MemoryMax=2G -p TasksMax=64 bash run_phase3.sh
 ```
 Optional `--phase3-only` selects only the seven new tests.
 Expected complete regression: 28/28 at each clock.
+
+## Phase 4: onboard peripherals (10 additional cases, 38 total)
+
+All new scenarios run the production apple_system at full CPU timing and
+use the existing SPI pin scheduler. No paddle or keyboard state is
+injected through hierarchy. Phase 1 bus/memory assertions stay active.
+
+| Test | Coverage |
+| --- | --- |
+| keyboard_values | All 256 SPI bytes (low seven bits retained, D7 owned by RTL), all 16 keyboard mirrors and all C01x clear addresses, busy rejection and reset |
+| joystick_buttons | All 256 selector-8 bytes, all 8 button combinations, upper bits ignored, both mirrors, write isolation, cassette input, truncated frame and reset |
+| peripheral_publish | Keyboard and button frame commit at -4..+4 master edges around CPU fall; visibility and captured byte retention |
+| paddle_0 .. paddle_3 | 256 full measurements across four cases; every value 0..255 on each of four channels, both read mirrors, exact last-high/first-low CPU read on each channel |
+| paddle_triggers | Defaults, C070 read/write, C073 write vs read, non-trigger C07x, simultaneous values, repeated triggers while busy, held strobe through release |
+| paddle_snapshot | Update all four values over SPI during charge; old snapshot stays active, next trigger sees new values; truncated updates ignored |
+| paddle_reset | Reset at several charge/release boundaries, ignore not-ready strobe, restore defaults and verify a new measurement |
+
+Paddle timing contract: trigger accepted on a CPU rise while idle; output
+asserts after that edge. A count advances every 13 CPU periods. Comparison
+occurs at the CPU rise using the pre-edge count. At value N the comparator
+clears on CPU rise 13*N+1 measured from the trigger. Since IOMEM captures
+the pre-edge output, the last high read is at 13*N+1 and the first low
+read at 13*N+2. Thus even zero has a measurable high interval. The last
+possible low read begins at cycle 3317. The complete measurement stays
+busy until the maximum-count comparison, even if all four channels have
+already gone low. RELEASE requires an inactive strobe before accepting a
+new trigger. This checks the existing digital CPLD-derived timing contract,
+not calibrated analog Apple IIe RC characteristics.
+
+Matrix values rotate by 64 to avoid simultaneous threshold reads across
+channels and allow exact two-sample checks on every channel at every value.
+Four additional directed scenarios cover simultaneous values, snapshots,
+reset and triggers. Speaker/cassette output decode was checked in Phase 2;
+this phase adds cassette input isolation during active controller traffic.
+Physical SPI metastability and Quartus timing closure remain outside the
+simulation. Phase 4 pending execution.
+
+From this directory:
+```sh
+unset VERILATOR_BIN
+systemd-run --user --scope -p MemoryMax=2G -p TasksMax=64 bash run_phase4.sh
+```
+Optional `--phase4-only` selects only the ten new tests. Full regression:
+38/38 at each clock.
