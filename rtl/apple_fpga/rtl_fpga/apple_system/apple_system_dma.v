@@ -4,12 +4,23 @@ module apple_system_dma (
     input  wire        clk,
     input  wire        reset_n,
 
-    // Completed SPI frames, already synchronized to clk.
-    input  wire        cmd_valid,
-    input  wire [4:0]  cmd_sel,
-    input  wire [7:0]  cmd_data,
+    // Semantic register interface from the transport. The SPI slave owns
+    // selector decoding, stages these bytes and emits one-cycle strobes.
+    // No SPI selector numbers, frame timing or serial protocol here.
+    input  wire [7:0]  dma_addr_l,
+    input  wire [7:0]  dma_addr_h,
+    input  wire [7:0]  dma_addr_bank,
+    input  wire [7:0]  data_in,
+    input  wire [7:0]  control,
+    input  wire        addr_l_wr,
+    input  wire        addr_h_wr,
+    input  wire        addr_bank_wr,
+    input  wire        control_wr,
+    input  wire        write_req,
+    input  wire        read_req,
+    input  wire        read_ack,
     output wire [7:0]  status,
-    output reg  [7:0]  read_data,
+    output reg  [7:0]  data_out,
 
     // Actual CPU stop acknowledgement; never inferred from halt_request.
     output wire        halt_request,
@@ -39,14 +50,6 @@ module apple_system_dma (
     input  wire        dma_rdata_valid,
     input  wire [7:0]  dma_rdata
 );
-    localparam [4:0] CMD_CONTROL = 5'd9,
-                     CMD_ADDR_LO = 5'd10,
-                     CMD_ADDR_HI = 5'd11,
-                     CMD_ADDR_BANK = 5'd12,
-                     CMD_WRITE = 5'd13,
-                     CMD_READ = 5'd14,
-                     CMD_READ_DATA = 5'd15;
-
     localparam [2:0] IDLE   = 3'd0,
                      QUEUED = 3'd1,
                      ARMED  = 3'd2,
@@ -98,7 +101,7 @@ module apple_system_dma (
             dma_rw         <= 1'b1;
             dma_wdata      <= 8'd0;
             result_valid   <= 1'b0;
-            read_data      <= 8'd0;
+            data_out      <= 8'd0;
             command_error  <= 1'b0;
             response_seen  <= 1'b0;
             response_byte  <= 8'd0;
@@ -139,7 +142,7 @@ module apple_system_dma (
                     if (cpu_fall_ce) begin
                         if (response_seen || complete) begin
                             if (dma_rw) begin
-                                read_data <= response_seen ? response_byte : dma_rdata;
+                                data_out <= response_seen ? response_byte : dma_rdata;
                                 result_valid <= 1'b1;
                             end
                             if (auto_inc)
@@ -162,51 +165,44 @@ module apple_system_dma (
                 halt_requested <= 1'b1;
                 command_error <= 1'b1;
                 state <= FAULT;
-            end else if (cmd_valid && state != FAULT) begin
-                case (cmd_sel)
-                    CMD_CONTROL: begin
-                        // Bit 3 is W1C command error; bits 7:4 reserved.
-                        // No target/control mutation with pending result.
-                        if (busy || result_valid || cmd_data[7:4] != 4'd0)
-                            command_error <= 1'b1;
-                        else begin
-                            halt_requested <= cmd_data[0];
-                            target_memory <= cmd_data[1];
-                            auto_inc <= cmd_data[2];
-                            if (cmd_data[3]) command_error <= 1'b0;
-                        end
+            end else if (state != FAULT) begin
+                // The transport supplies mutually exclusive strobes. Store
+                // only accepted register writes, so an ignored SPI frame
+                // cannot change an active request or the live address.
+                if (control_wr) begin
+                    // Bit 3 is W1C command error; bits 7:4 reserved.
+                    if (busy || result_valid || control[7:4] != 4'd0)
+                        command_error <= 1'b1;
+                    else begin
+                        halt_requested <= control[0];
+                        target_memory <= control[1];
+                        auto_inc <= control[2];
+                        if (control[3]) command_error <= 1'b0;
                     end
-                    CMD_ADDR_LO, CMD_ADDR_HI, CMD_ADDR_BANK: begin
-                        if (busy || result_valid)
-                            command_error <= 1'b1;
-                        else begin
-                            case (cmd_sel)
-                                CMD_ADDR_LO:   dma_addr[7:0]   <= cmd_data;
-                                CMD_ADDR_HI:   dma_addr[15:8]  <= cmd_data;
-                                CMD_ADDR_BANK: dma_addr[23:16] <= cmd_data;
-                                default: begin end
-                            endcase
-                        end
+                end else if (addr_l_wr || addr_h_wr || addr_bank_wr) begin
+                    if (busy || result_valid)
+                        command_error <= 1'b1;
+                    else begin
+                        if (addr_l_wr)    dma_addr[7:0]   <= dma_addr_l;
+                        if (addr_h_wr)    dma_addr[15:8]  <= dma_addr_h;
+                        if (addr_bank_wr) dma_addr[23:16] <= dma_addr_bank;
                     end
-                    CMD_WRITE, CMD_READ: begin
-                        if (busy || result_valid || !halt_requested ||
-                            !bus_granted || !cpu_halted || !address_valid ||
-                            (cmd_sel == CMD_WRITE && !write_allowed))
-                            command_error <= 1'b1;
-                        else begin
-                            dma_rw <= cmd_sel == CMD_READ;
-                            dma_wdata <= cmd_data;
-                            response_seen <= 1'b0;
-                            state <= QUEUED;
-                        end
+                end else if (write_req || read_req) begin
+                    if (busy || result_valid || !halt_requested ||
+                        !bus_granted || !cpu_halted || !address_valid ||
+                        (write_req && !write_allowed))
+                        command_error <= 1'b1;
+                    else begin
+                        dma_rw <= read_req;
+                        dma_wdata <= read_req ? 8'd0 : data_in;
+                        response_seen <= 1'b0;
+                        state <= QUEUED;
                     end
-                    // SPI must forward this command only if a ready result
-                    // was advertised at selector decode and the frame commits.
-                    CMD_READ_DATA: begin
-                        if (result_valid) result_valid <= 1'b0;
-                    end
-                    default: begin end // status poll, unassigned selectors
-                endcase
+                end else if (read_ack) begin
+                    // Acknowledge only a result advertised and consumed by
+                    // the transport. Aborted frames must not assert read_ack.
+                    if (result_valid) result_valid <= 1'b0;
+                end
             end
         end
     end

@@ -61,11 +61,43 @@ aperture is rejected rather than silently wrapping into another bank.
 Direct AUX15 writes are forbidden after boot; CPU mode retains existing
 MMU rules. Direct protection is checked again before arming.
 
-Future SPI integration: export one registered command pulse, selector
-and payload after existing 13th-edge commit. Selector 15/16 response
-must be loaded on fifth selector edge; remember readiness of selector 15
-until commit. An aborted or overlong frame cannot consume/replay a
-result. Preserve first five status bits and all selectors 0–8.
+## Semantic SPI-to-DMA interface
+
+The SPI slave owns selector numbers and transport staging registers.
+The DMA engine knows only these semantic signals, never SPI selector
+numbers, SCLK, CS, framing or bit counts.
+
+| SPI -> DMA value | Commit strobe |
+| --- | --- |
+| dma_addr_l | addr_l_wr |
+| dma_addr_h | addr_h_wr |
+| dma_addr_bank | addr_bank_wr |
+| control | control_wr |
+| data_in | write_req |
+| — | read_req |
+| — | read_ack (only a previously advertised result) |
+
+DMA -> SPI: data_out (latched read result), status (live status byte).
+The SPI slave stages values at the existing thirteenth-edge commit,
+asserts the corresponding single-cycle strobe and defaults all strobes
+low on subsequent master edges. Values and strobes are in the same
+master-clock domain. The DMA engine accepts only idle/legal register
+writes and owns the live address counter, latched request and result;
+this avoids stale SPI staging bytes resetting auto-increment or rejected
+commands changing active transactions. No feedback address register is
+required: each address byte is changed only by its own accepted strobe.
+The transport must provide mutually exclusive strobes.
+
+At integration, extend the fifth-edge transmit selection for 15/16
+and the existing thirteenth-edge commit cases for 9–15; add port,
+reset/default assignments and a read-result advertisement latch.
+Selector 15 is acknowledged only if ready was advertised at decode
+and the complete frame commits. Selector 16 is a non-destructive
+snapshot. An aborted or overlong frame cannot consume/replay a result.
+Preserve first five status bits and all selectors 0–8.
+
+Phase 6A tests drive the semantic interface directly; no SPI selector
+numbers are used by the standalone DMA engine or its test harness.
 
 ## Verification stages
 
