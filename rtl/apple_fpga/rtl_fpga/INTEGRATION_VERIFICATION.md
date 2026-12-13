@@ -1,0 +1,176 @@
+# Phase 6C — Apple system and VGA/memory integration verification
+
+Status: proposed plan for owner review, 2026-12-13. Documentation only.
+Do not modify either accepted subsystem until an integration failure
+has been isolated and a targeted correction reviewed.
+
+## Starting point
+
+- apple_system: 60/60 at 100.7 MHz and 50.35 MHz, tested a591698;
+  Phase 6B acceptance f62fbb7. The DMA engine and SPI ABI are accepted.
+- apple_vga_memory: 32 current standalone cases in verification/.
+  Pre-single-instance Phase 4 clock/CAS/fast-refresh acceptance f7b66e1.
+  The current README still marks the single-instance regression results
+  pending. Re-run and record the current profile baseline before integration
+  acceptance; do not infer a current PASS from historical results.
+- Keep both existing standalone test projects and their regression commands.
+
+## Proposed production boundary
+
+Create a small synthesizable wrapper (working name apple_fpga_core.v)
+with apple_system and apple_vga_memory instantiated exactly once.
+No hardware CPU or RP2040 firmware in this stage. Expose CPU core bus
+and halt request/ack, IOMEM SPI pins, cassette/annunciator/speaker,
+SDRAM physical pins and VGA output. Export physical CPU clock, ready,
+rise/fall enables and existing error/ready diagnostics for observability.
+
+Connect memory's cpu_ready, cpu_rise_ce and cpu_fall_ce directly to
+system; system's translated address, select, rw, m1 and wdata directly
+to memory; actual rdata, valid and done back to system. Connect all
+eight video controls system -> memory and v_blanking back to system.
+One master clock and reset; one consistent CLOCK_HZ parameter; pass
+CHAR_ROM_FILE, BOOT_ROM_FILE, CAS_LATENCY, T_REFI_NS and relevant SDRAM
+configuration parameters unchanged. No clock mux, extra transaction
+state, fake completion, address rewrite, display mode logic or host-side
+patch in the wrapper. The real CPU wrapper is a separate later gate.
+
+## Verification architecture
+
+Proposed independent rtl_fpga/integration_verification/ CMake project
+building the production wrapper as one Verilated model, no SDL.
+Retain existing standalone projects. Reuse/adapt the following:
+- apple_system/verification/source: independent MMU and IOU references,
+  wire SPI scheduler, production bootstrap software CPU/ROM stream.
+- verification/harness/rtl_interface: functional pin-level SDRAM model,
+  VGA capture; verification/source/video_reference.cpp for pixels.
+- Existing SDRAM model and SPI scheduler depend on their current model
+  types/driver. Extract small pin adapters or make reusable components;
+  do not duplicate Apple logic or link two generated models that pass
+  signals through C++. No direct write/preload of SDRAM or framebuffer.
+- One deterministic master-edge scheduler observes real ready/rise/fall;
+  drives CPU request before the actual rise, consumes actual core response
+  and finishes at real fall. Halt stimulus acknowledges only after
+  retirement and releases after halt request drops. SPI advances on
+  every master tick, independently of CPU execution.
+- Real SDRAM commands/address/DQM/data determine model writes and reads.
+  Reference MMU/IOU and logical byte scoreboard derive expectations from
+  intended external accesses; independent physical mapping/checks detect
+  double shuffle, bad lane or unexpected writes. Scoreboards never feed DUT.
+  Compare pixels from external VGA pins against logical memory patterns
+  and intended Apple soft-switch state. Allow only documented prefetch
+  latency; discard partial frame when appropriate.
+- Retain existing functional SDRAM model limitations: no analog/board
+  electrical timing, leakage or physical retention qualification.
+
+## Staged gates (review each before advancing)
+
+### 6C-0 — baseline, elaboration and wiring review
+
+Re-run 60 system cases per master clock and current 32 video cases at
+default profile, confirm accepted source identity; extend profile
+matrix at sign-off. Review wrapper ports and parameters, lint both
+clock settings, build one generated model, no changes to subsystem RTL.
+Review harness edge ordering and pin adapters independently.
+
+### 6C-1 — reset, actual clock and bus smoke
+
+Boot power-up and SDRAM init, ready stays false until real controller
+ready; first partial phase has no Apple side effects. Verify real
+96/48 master clocks per CPU period, high/low windows, no fabricated
+CPU enables. Run idle, local C0xx, PROM FF00/FFFC/FFFD and one cold
+read/write/hot read via normal CPU pins. Assert exactly one completion
+per issued CPU cycle, read validity through fall, no bridge dummy
+completion overriding local/PROM response, no write in deselected slot.
+Specifically inspect pre-edge rise enable versus registered cpu_clk
+transition versus bridge capture; check startup ready handoff and the
+completion pipeline from bridge to system before physical fall.
+Check VGA raster counts and refresh command continuity. If needed,
+capture bounded VCD/FST around first error, not full-run waveforms.
+
+### 6C-2 — CPU and IOMEM/DMA memory/coherence
+
+Start with directed short transactions:
+- CPU writes and reads MAIN; all 16 AUX banks with actual C073 and
+  RAMRD/RAMWR/ALTZP, 80STORE/PAGE2; language card and slot ROM.
+- SPI CPU-mapped DMA repeats real IOU/MMU/IOMEM transactions; direct
+  DMA uses logical address without side effects. Test bank boundaries,
+  all four physical byte lanes, neighbour preservation, increments,
+  out-of-range and post-boot ROM protection.
+- CPU writes -> DMA reads, DMA writes -> CPU data reads and M1
+  instruction fetches. Warm both caches before DMA writes; demonstrate
+  invalidation, repeated hits and conflicting tags, no stale byte.
+- Halt/ack/grant and resume using actual phase cadence, including idle
+  DMA slots, both target modes, mapped local accesses and direct DMA.
+  No phantom memory/I/O, duplicate completion, CPU response leakage,
+  or missed refresh. Test all legacy SPI pending flags while halted.
+- Track actual SDRAM commands, selected bus slots and completions,
+  and check exact expected physical writes and logical readbacks.
+
+### 6C-3 — video driven exclusively through Apple interfaces
+
+Do not drive SW_* or preload display memory in the host. Set text,
+80COL, ALTCHAR, PAGE2, 80STORE, HIRES, MIXED and AN3 by real CPU or
+mapped DMA soft-switch transactions. Fill screens by CPU/mapped/direct
+DMA, compare complete externally captured frames using existing oracle.
+Cover 40/80-column text, LORES/DLORES, HGR/DHGR, mixed and page changes,
+MAIN/AUX0 order, AUX1–15 isolation, C019 against actual blanking,
+screen scroll and active scan writes. First prove static frames,
+then vblank switches and midframe cases using documented prefetch
+allowances. Halt CPU for multiple frames with active SPI/refresh;
+verify raster counts, pixels and no underrun/fetch/phase-overrun.
+
+### 6C-4 — sustained mixed traffic and recovery
+
+Fixed seed scoreboard, short reproducible directed run then long
+stress (target 50,000 bus transactions across all 17 logical banks).
+Mix CPU accesses, mapped DMA and direct DMA with controlled ownership,
+data/instruction cache hit/miss/conflict, video updates, SPI mailboxes
+and physical refresh. Check max pin-observed refresh gap against
+floor(CLOCK_HZ*T_REFI_NS/1e9), mode register CAS, no unsolicited writes,
+stable screens for non-video traffic and exact settled frames.
+Exercise reset while idle, queued/armed DMA, in-flight CPU/cache
+transaction and SPI frame; retained physical RAM with reset controller
+and invalidated cache. Account for actual committed writes rather
+than assuming reset undoes them. Require recoverable real boot overlay
+and fresh DMA session, no replay. Check both clocks, CAS 2/3,
+normal 7812 ns tREFI, targeted stress at 1953 ns (3906 optional).
+Keep profile builds separate and record exact results.
+
+### 6C-5 — actual bootstrap through real SDRAM
+
+Use the existing software CPU, execute actual 256-byte bootstrap
+and real ROM-download stream over SPI, no ROM/RAM preload or CPU-PC
+shortcuts in service. Verify real backing writes, expected 57,344
+image bytes, C046 handoff, FFFC/FFFD and first downloaded ROM opcode.
+Check screen prompt / output via VGA as applicable and post-boot
+protection. Repeat truncated transfer and reset/retry; no premature
+handoff. Use the existing Phase 5 stream producer and independent
+image checks; do not invent a different protocol. This is the
+integration acceptance endpoint, not ProDOS or hardware CPU proof.
+
+## Acceptance and resource discipline
+
+Each stage has individually selectable CTest cases and bounded
+timeouts, deterministic seeds, failure diagnostics (master edge,
+CPU address/operation, SPI selector/status, physical memory command,
+frame/coordinate where applicable). Use one build job, existing
+2 GiB / 64 task scope on devel initially, no full-run waveform dumps.
+Separate short smoke tests from full frame/boot/stress cases; build once
+per clock/profile, run selected labels for debugging and full suites
+for sign-off. Test counts will be fixed after the test design review;
+do not claim PASS for unexecuted cases. Preserve both existing suites.
+Require no unexplained error, no orphan transactions, no unexpected
+memory writes, no stale read, no missed refresh/overrun, all required
+pixels and frame timing correct. Log actual profile and commit IDs.
+If an integration failure occurs, reproduce minimally, determine
+whether wrapper, harness or subsystem is wrong, and only then make a
+reviewed change; rerun the affected standalone suite plus integration.
+
+## Following gate — hardware CPU and physical target
+
+Only after 6C is green, replace software CPU stimulus with production
+CPU RTL and qualify genuine halt handshake at safe cycle boundaries,
+instruction execution, interrupts/reset, firmware and OS boot.
+Then Cyclone V build, STA/SDRAM timing, physical bring-up and RP2040
+structured USB diagnostic scripts on Tray. No simulation result
+substitutes for board timing or physical SDRAM qualification.
