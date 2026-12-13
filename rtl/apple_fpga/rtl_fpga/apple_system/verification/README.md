@@ -1,0 +1,70 @@
+# Apple system independent verification
+
+Phase 1: MMU, language card, ROM mapping and CPU transaction interface.
+
+Initial accepted baseline: owner confirmed zero-warning lint and
+boot_map_tb PASS at 100.7 and 50.35 MHz, plus byte-exact embedded XA
+generation. This suite adds coverage; no production RTL changes.
+
+## Build and run
+
+Use one build job and one test process at a time. Never export
+VERILATOR_BIN to the Perl wrapper. The CMake configuration also unsets it.
+From this directory:
+
+```sh
+unset VERILATOR_BIN
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel 1
+ctest --test-dir build --output-on-failure -j1
+cmake -S . -B build-50 -DCMAKE_BUILD_TYPE=Release -DSYSTEM_CLOCK_HZ=50350000
+cmake --build build-50 --parallel 1
+ctest --test-dir build-50 --output-on-failure -j1
+```
+
+For the Fedora VM, the provided run_phase1.sh uses a resource-bounded
+systemd scope in the documented invocation in the parent README.
+Each case has a 300-second CTest timeout; each process starts from reset.
+To inspect a passing test's transaction counts use ctest -V -R NAME.
+
+## Architecture and independence
+
+Production apple_system plus its normal dependencies and PROM are
+Verilated; no alternate RTL, hierarchy pokes or forced internal registers.
+CPU transactions are issued on public ports. The backing memory contains
+1,114,112 logical bytes and only sees the captured translated address,
+direction, write data and select from the DUT. This model does not perform
+Apple translation, SDRAM shuffling, caching or video processing.
+A separate stateful range-based MMU reference predicts expected mapping
+from CPU transactions alone. The reference's expected byte array is never
+used to drive DUT memory. Compare actual ownership/address and returned
+data on every cycle; compare the entire memory arrays at checkpoints.
+The boot image is read independently from boot_rom.hex for expected bytes.
+Unscored local I/O data still has its bus ownership and completion checked.
+
+## Phase 1 coverage (14 cases)
+
+| Test | Coverage |
+| --- | --- |
+| ram_0 .. ram_7 | All 64 combinations of RAMRD/RAMWR/ALTZP/80STORE/PAGE2/HIRES; every address 0000-BFFF, read/write/read, alternating M1; 9,437,184 RAM transactions total before setup/status |
+| address_space | Four full 64K ascending read and descending write sweeps, stateful C0xx/Cx side effects, boot and normal operation |
+| aux_banks | All 256 C073 data values in both boot states; high nibble ignored, reads do not select bank; boundary and independent sentinels |
+| language_card | 32x32 ordered pairs of all mirrored switch addresses/directions, prewrite/read/write state, status, both D banks and full D000-FFFF address sweeps in MAIN/AUX |
+| slot_rom | All INTCXROM/SLOTC3ROM combinations, full Cn00-CnFF and C800-CFFF windows for all 7 slots, write qualification and read/write release at CFFF |
+| boot_protection | All 256 PROM bytes, boot write paths, C046 read/write distinction, selector left at 15, all post-boot normal/LC/slot writes, byte-exact ROM snapshot, reset reopens loading |
+| bus_timing | Real 96/48 master cycles per CPU period, every legal memory response edge in high phase, premature invalid response, local/boot ownership, retention, reset of pending transaction and initial partial phase |
+
+Large sweeps use four master edges per CPU half-phase to accelerate
+functional checks; this is not a timing qualification of peripherals.
+bus_timing uses the actual clock ratio, checks pulse/data timing on each
+master edge, and assumes the documented CPU bus stability contract.
+Phase 1 intentionally preserves the inherited CPLD LC and slot semantics
+(including read/write switch accesses and C073=15 alias after boot). It is
+not a claim of independent exhaustive real-hardware Apple IIe compatibility.
+
+The actual SPI wire protocol, IOMEM payloads, full IOU data/side effects,
+paddle timing, floating bus, full CPU firmware execution, physical SDRAM,
+and integrated CPU clock/startup behavior are outside Phase 1. Future
+phases extend this same driver; no workaround logic in the memory model.
+
+Status: implemented; execution pending on devel.

@@ -113,10 +113,21 @@ Do not export VERILATOR_BIN to the Perl wrapper: it is Verilator's own
 binary override and can cause recursive launcher processes and OOM. Both
 scripts explicitly unset it, use APPLE_VERILATOR as an optional CLI path,
 print progress, enforce timeouts, and use one compilation job for the test.
-This performs lint on both master clock configurations. This initial source
-drop is **not yet accepted**: the existing CPLD regression results do not
-automatically certify the new clock enables or address mapping. Next:
-isolated CPU-bus tests for MMU/LC, C073, slot ROM, boot handoff, soft switches,
-SPI/IOMEM, keyboard and paddles; then combine the two macroblocks with the
-real CPU. Do not modify the independently verified video subsystem to
+Owner confirmed zero-warning lint and boot_map_tb PASS at both frequencies,
+and byte-exact embedded XA assembly. The initial port is accepted.
+
+## Comprehensive verification: Phase 1
+
+See [verification/README.md](verification/README.md) for the standalone MMU
+suite, coverage and limitations. From this directory on devel:
+
+```sh
+unset VERILATOR_BIN
+systemd-run --user --scope -p MemoryMax=2G -p TasksMax=64 \
+    bash verification/run_phase1.sh
+```
+
+Phase 1 is pending execution. Next phases cover soft switches, SPI/IOMEM,
+keyboard, paddles and full boot execution; then combine macroblocks with
+the real CPU. Do not modify the independently verified video subsystem to
 compensate for system-side defects.
