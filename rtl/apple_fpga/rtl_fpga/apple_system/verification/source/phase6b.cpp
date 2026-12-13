@@ -352,11 +352,11 @@ void increment(Dma& a) {
     a.direct(0xfffe,false,0x31);
     for (unsigned i=1;i<=5;++i) {
         a.frame(DATA_IN,uint8_t(0x31+i));
-        a.direct(0xfffe+i,false,uint8_t(0x31+i),true,INC);
+        a.direct(0xfffe + i,false,uint8_t(0x31 + i),true,INC);
     }
     a.direct(0xfffe,true);
     for (unsigned i=1;i<=5;++i)
-        a.direct(0xfffe+i,true,0,true,INC);
+        a.direct(0xfffe + i,true,0,true,INC);
     a.direct(0x10ffff,true);
     a.reject(HALT|MEMORY|READ|INC);
     a.clear();
