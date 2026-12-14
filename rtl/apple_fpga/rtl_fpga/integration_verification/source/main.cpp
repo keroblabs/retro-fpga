@@ -137,6 +137,9 @@ struct Harness {
     std::vector<uint8_t> expected = std::vector<uint8_t>(0x110000, 0xa0);
     unsigned transactions = 0, latest_completion = 0;
     unsigned last_cpu_reads = 0;
+    unsigned last_retired_edge = 0;
+    uint16_t last_retired_address = 0;
+    bool last_retired_read = true;
 
     Harness() {
         p.clk = 0;
@@ -214,8 +217,21 @@ struct Harness {
         if (p.reset_n) {
             check(bool(p.cpu_clk) == (rise ? true : fall ? false : old_clk),
                   "registered CPU phase disagrees with enable");
-            check(!p.phase_overrun && !p.fetch_error && !p.video_underrun,
-                  "sticky RTL timing/video error");
+            if (p.phase_overrun || p.fetch_error || p.video_underrun) {
+                std::cerr << "RTL error flags: phase_overrun=" << unsigned(p.phase_overrun)
+                          << " fetch_error=" << unsigned(p.fetch_error)
+                          << " video_underrun=" << unsigned(p.video_underrun)
+                          << " v_blanking=" << unsigned(p.v_blanking)
+                          << " physical_fall=" << fall << "\n"
+                          << "Last retired CPU operation: edge=" << last_retired_edge
+                          << " address=$" << std::hex << last_retired_address
+                          << std::dec << " read=" << last_retired_read << "\n"
+                          << "Oracle video controls before current edge: TEXT=" << iou.text
+                          << " MIXED=" << iou.mixed << " HIRES=" << mmu.hires
+                          << " PAGE2=" << mmu.page2 << " 80COL=" << iou.col80
+                          << " ALTCHAR=" << iou.altchar << "\n";
+                check(false, "sticky RTL timing/video error");
+            }
             if (p.cpu_ready && !ready_seen) {
                 check(rise && p.SD_ready, "ready handoff not on physical rise");
                 ready_seen = true;
@@ -390,6 +406,9 @@ struct Harness {
         if (req.read) check(p.core_rdata == value, "read data lost at fall");
         mmu.commit(req);
         iou.commit(req);
+        last_retired_edge = pins.clock_counter - 1;
+        last_retired_address = req.address;
+        last_retired_read = req.read;
         check_io(iou);
 
         if (mapping.owner == Owner::Memory && !req.read) {

@@ -215,3 +215,26 @@ and CPU-slot cache fills, and qualify completion before the actual fall.
 Existing wiring_reset remains. Four integrated cases per clock; run the
 existing integration runner with --integration-only. Production RTL
 unchanged; compilation and acceptance pending devel.
+
+## 6C-1 first execution — open video-mode integration finding
+
+Owner reported at 100.7 MHz/CAS 2/7812 ns: wiring_reset, startup_prom
+and memory_bus passed; local_io failed at master edge 66928 with
+CPU address 49235 ($C053). The runner stops on the first failing
+profile; 50.35 MHz remains unexecuted in this report. Do not accept
+6C-1 yet. Existing standalone VGA live_modes setup intentionally aligns
+mode changes to blanking to avoid splitting fetch metadata mid-line.
+The real CPU soft switches are asynchronous to line-fetch boundaries.
+apple_vga_fetch marks fetch_error and invalidates a partially filled
+line when width/color metadata differs from the first word. The recent
+TEXT change at $C051 is a plausible cause; $C053 is the current bus
+address, not necessarily the triggering access. The original diagnostic
+combined three sticky flags; precise cause needs the expanded diagnostics.
+
+Preserve failing local_io stimulus and strict sticky-error checks. First
+identify exact flag, then isolate the mode transition. If metadata is
+confirmed, review a coherent per-source-line snapshot of video controls
+for address generation, glyph conversion, metadata and display, including
+MIXED semantics and prefetch boundaries. Do not suppress fetch_error or
+make the CPU wait for blanking as a hardware workaround. Re-run VGA
+standalone and integration tests after any reviewed RTL correction.
