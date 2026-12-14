@@ -1,6 +1,7 @@
 # Phase 6C — Apple system and VGA/memory integration verification
 
-Status: proposed plan for owner review, 2026-12-13. Documentation only.
+Status: owner approved the plan. Phase 6C-0 wrapper and smoke harness
+implemented; baseline rerun and elaboration/simulation pending devel.
 Do not modify either accepted subsystem until an integration failure
 has been isolated and a targeted correction reviewed.
 
@@ -174,3 +175,14 @@ instruction execution, interrupts/reset, firmware and OS boot.
 Then Cyclone V build, STA/SDRAM timing, physical bring-up and RP2040
 structured USB diagnostic scripts on Tray. No simulation result
 substitutes for board timing or physical SDRAM qualification.
+
+## Phase 6C-0 implementation checkpoint
+
+Production wrapper: apple_fpga_core.v. Standalone pin-model sources are
+compiled unchanged through a generated model-type adapter. The initial
+wiring_reset test holds a neutral local read, checks real startup/clock,
+SDRAM pin activity and refresh, and counts a complete raster. See
+[integration_verification/README.md](integration_verification/README.md)
+for the default baseline + integration command. SPI and full CPU bus
+stimulus/reference adaptation remain subsequent gates. Neither accepted
+production subsystem nor standalone verification project was modified.
