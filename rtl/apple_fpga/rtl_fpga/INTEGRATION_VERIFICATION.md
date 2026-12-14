@@ -206,3 +206,12 @@ cadence, refresh and complete raster timing are accepted at the smoke
 scope. Full CPU memory transactions, DMA/cache coherence, pixel accuracy
 through Apple soft switches, stress and bootstrap remain 6C-1 through
 6C-5. Hardware CPU and physical board qualification remain separate.
+
+## Phase 6C-1 implementation checkpoint
+
+Three new real CPU bus cases (startup_prom, local_io, memory_bus) reuse
+MMU/IOU references for assertions, independently observe physical writes
+and CPU-slot cache fills, and qualify completion before the actual fall.
+Existing wiring_reset remains. Four integrated cases per clock; run the
+existing integration runner with --integration-only. Production RTL
+unchanged; compilation and acceptance pending devel.

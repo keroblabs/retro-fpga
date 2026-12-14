@@ -16,8 +16,8 @@ systemd-run --user --scope -p MemoryMax=2G -p TasksMax=64 \
 ```
 
 Default run: 60 apple_system cases per frequency, 32 current VGA cases
-at 100.7 MHz/CAS 2, then one new wiring/reset smoke per frequency.
-Use --integration-only for the two new smoke executions once the
+at 100.7 MHz/CAS 2, then all integrated cases per frequency (currently four).
+Use --integration-only for the integrated cases once the
 standalone baselines are recorded. Each profile has its own build tree.
 One build job; no SDL or external CPU RTL.
 
@@ -54,3 +54,26 @@ Owner confirmed all 154 executions passed on devel on 2026-12-14:
 both clocks with CAS 2/tREFI 7812 ns. Tested commit: `78430525c476f0a955c06935ab1a63a286febd76`.
 No corrections were reported. This accepts the wiring/reset scope,
 not full memory/DMA/video functional integration. Next: 6C-1.
+
+## Phase 6C-1 — real CPU transaction timing
+
+Three additional cases use the existing accepted MMU/IOU reference sources
+and the actual generated CPU phase/ready/response pins. The driver stages
+requests in low phase, waits for the real rise, holds through the real
+fall and demands exactly one completion strictly before falling capture.
+It checks read validity and retention, local and PROM completion offsets,
+and IO side effects only at fall. The physical SDRAM observer independently
+reconstructs addresses from ACTIVE/READ/WRITE commands and DQM lanes;
+logical expectations never drive the DUT or the canonical pin model.
+
+| Case | Scope |
+| --- | --- |
+| startup_prom | All 256 PROM bytes, FF00 reset vector, C046 read/write handoff to cold/hot real backing ROM |
+| local_io | Speaker/cassette/annunciators, MMU/IOU status, C019 at real rise, complete raster during local accesses |
+| memory_bus | Cold/hot cache fills, MAIN/AUX0 lanes and neighbours, physical writes, CPU data/instruction coherence and index conflict |
+
+The original wiring_reset case is retained. Run the existing script with
+--integration-only for four cases per clock (eight executions), or run
+without arguments for 160 executions including standalone baselines.
+Phase 6C-1 compilation and execution pending devel. No production RTL
+changes. Full DMA/SPI and all-bank coverage follow in 6C-2.

@@ -24,6 +24,7 @@ endif()
 
 get_filename_component(RTL_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." REALPATH)
 set(VIDEO_HARNESS "${RTL_ROOT}/verification/harness")
+set(SYSTEM_REFERENCE "${RTL_ROOT}/apple_system/verification/source")
 set(BOOT_ROM "${RTL_ROOT}/apple_system/boot_rom.hex")
 set(CHAR_ROM "${RTL_ROOT}/apple_vga/charmap.hex")
 
@@ -41,11 +42,14 @@ configure_file(harness/rtl_model.h "${ADAPTER}/rtl_model.h" COPYONLY)
 
 add_executable(integration_tests
     source/main.cpp
+    "${SYSTEM_REFERENCE}/mmu_reference.cpp"
+    "${SYSTEM_REFERENCE}/iou_reference.cpp"
     "${ADAPTER}/rtl_model_sdram.cpp"
     "${ADAPTER}/rtl_model_vga.cpp"
     "${VIDEO_HARNESS}/system/system_timer.c")
 target_include_directories(integration_tests PRIVATE
-    "${ADAPTER}" "${VIDEO_HARNESS}/source" "${VIDEO_HARNESS}/system")
+    "${ADAPTER}" "${VIDEO_HARNESS}/source" "${VIDEO_HARNESS}/system"
+    "${SYSTEM_REFERENCE}")
 target_compile_definitions(integration_tests PRIVATE
     UNIX _USE_SCREEN_WIDTH=1280 _USE_SCREEN_HEIGHT=960
     INTEGRATION_CLOCK_HZ=${INTEGRATION_CLOCK_HZ}
@@ -99,3 +103,10 @@ enable_testing()
 add_test(NAME integration.wiring_reset COMMAND integration_tests wiring_reset)
 set_tests_properties(integration.wiring_reset PROPERTIES LABELS phase6c0
     TIMEOUT 180 WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+
+# Phase 6C-1: real CPU cycles, actual physical SDRAM responses.
+foreach(case startup_prom local_io memory_bus)
+    add_test(NAME integration.${case} COMMAND integration_tests ${case})
+    set_tests_properties(integration.${case} PROPERTIES LABELS phase6c1
+        TIMEOUT 180 WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+endforeach()
