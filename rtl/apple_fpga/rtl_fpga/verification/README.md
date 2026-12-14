@@ -250,4 +250,9 @@ All other CTest names are unchanged, total 32. Random stress now includes
 all 17 Apple RAM banks and raw backing addresses across four SDRAM banks.
 The standalone SV address reference and bridge tests follow the new map;
 legacy archived RTL is not changed. Rebuild the interactive Verilated model
-as well, because the generated port list has changed. New results pending.
+as well, because the generated port list has changed.
+
+Current single-instance baseline: owner confirmed 32/32 on devel on
+2026-12-14 at 100.7 MHz, CAS 2, tREFI 7812 ns during Phase 6C-0.
+Tested commit: `78430525c476f0a955c06935ab1a63a286febd76`. Other current-map clock/CAS/refresh
+profiles remain to be reconfirmed at integration sign-off.

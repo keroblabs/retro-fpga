@@ -46,6 +46,11 @@ memory scoreboards and pixel comparisons follow the staged plan;
 no temporary C++ translation or memory response model is introduced.
 Actual CPU RTL and physical board timing remain outside this gate.
 
-Acceptance pending devel. Expected 154 test executions for the default
-run (120 + 32 + 2); the new wrapper has not been elaborated or simulated
-in the authoring environment.
+## Phase 6C-0 acceptance
+
+Owner confirmed all 154 executions passed on devel on 2026-12-14:
+60/60 system tests at both clocks, 32/32 video tests at the default
+100.7 MHz/CAS 2/tREFI 7812 ns profile and 1/1 integration smoke at
+both clocks with CAS 2/tREFI 7812 ns. Tested commit: `78430525c476f0a955c06935ab1a63a286febd76`.
+No corrections were reported. This accepts the wiring/reset scope,
+not full memory/DMA/video functional integration. Next: 6C-1.

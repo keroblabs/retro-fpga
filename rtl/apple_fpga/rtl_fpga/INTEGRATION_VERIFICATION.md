@@ -1,7 +1,7 @@
 # Phase 6C — Apple system and VGA/memory integration verification
 
-Status: owner approved the plan. Phase 6C-0 wrapper and smoke harness
-implemented; baseline rerun and elaboration/simulation pending devel.
+Status: Phase 6C-0 accepted by owner on 2026-12-14 (154/154 test
+executions). Next gate: 6C-1 actual CPU transaction timing.
 Do not modify either accepted subsystem until an integration failure
 has been isolated and a targeted correction reviewed.
 
@@ -11,9 +11,9 @@ has been isolated and a targeted correction reviewed.
   Phase 6B acceptance f62fbb7. The DMA engine and SPI ABI are accepted.
 - apple_vga_memory: 32 current standalone cases in verification/.
   Pre-single-instance Phase 4 clock/CAS/fast-refresh acceptance f7b66e1.
-  The current README still marks the single-instance regression results
-  pending. Re-run and record the current profile baseline before integration
-  acceptance; do not infer a current PASS from historical results.
+  Current single-instance baseline reconfirmed 32/32 at 100.7 MHz,
+  CAS 2, tREFI 7812 ns as part of 6C-0 on 2026-12-14. Other current-map
+  clock/CAS/refresh profiles remain for subsequent sign-off.
 - Keep both existing standalone test projects and their regression commands.
 
 ## Proposed production boundary
@@ -186,3 +186,23 @@ SDRAM pin activity and refresh, and counts a complete raster. See
 for the default baseline + integration command. SPI and full CPU bus
 stimulus/reference adaptation remain subsequent gates. Neither accepted
 production subsystem nor standalone verification project was modified.
+
+## Phase 6C-0 acceptance — 2026-12-14
+
+Owner reported the complete default runner passed on devel:
+
+| Suite | Profile | Result |
+| --- | --- | --- |
+| apple_system | 100.7 MHz | 60/60 |
+| apple_system | 50.35 MHz | 60/60 |
+| apple_vga_memory | 100.7 MHz, CAS 2, tREFI 7812 ns | 32/32 |
+| integration.wiring_reset | 100.7 MHz, CAS 2, tREFI 7812 ns | 1/1 |
+| integration.wiring_reset | 50.35 MHz, CAS 2, tREFI 7812 ns | 1/1 |
+| Total | | 154/154 |
+
+Tested commit: `78430525c476f0a955c06935ab1a63a286febd76`. No RTL or harness corrections were
+reported for this gate. Startup, neutral local transactions, real phase
+cadence, refresh and complete raster timing are accepted at the smoke
+scope. Full CPU memory transactions, DMA/cache coherence, pixel accuracy
+through Apple soft switches, stress and bootstrap remain 6C-1 through
+6C-5. Hardware CPU and physical board qualification remain separate.
