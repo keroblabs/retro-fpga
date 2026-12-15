@@ -150,7 +150,50 @@ struct MemoryMonitor {
     }
 };
 
+// Bounded external-pin history. No VCD, private RTL state or new
+// simulation inputs. Keep only interesting edges so a long stress run
+// uses constant storage and a failing phase retains its preceding slot.
+struct BusTrace {
+    struct Event {
+        unsigned edge, addr, ba, cmd, cpu, ready, phase_ready, refresh, active;
+        unsigned core_addr, rw, m1, done, valid, post, rise, fall;
+    };
+    std::array<Event,64> ring{};
+    unsigned next=0, count=0;
+    void add(const model_test_t& p,unsigned edge,bool post,bool rise,bool fall) {
+        const unsigned cmd=(p.SD_cs<<3)|(p.SD_ras<<2)|(p.SD_cas<<1)|p.SD_we;
+        ring[next]={edge,unsigned(p.SD_addr),unsigned(p.SD_ba),cmd,
+                    unsigned(p.cpu_clk),unsigned(p.cpu_ready),unsigned(p.phase_ready),
+                    unsigned(p.DEBUG_refresh),unsigned(p.DEBUG_active),
+                    unsigned(p.core_addr),unsigned(p.core_rw),unsigned(p.core_m1),
+                    unsigned(p.core_done),unsigned(p.core_rdata_valid),
+                    unsigned(post),unsigned(rise),unsigned(fall)};
+        next=(next+1)%ring.size();
+        if(count<ring.size()) ++count;
+    }
+    void dump(unsigned rise_edge) const {
+        std::cerr<<"Profile: clock="<<CLOCK_HZ<<" CAS="<<INTEGRATION_CAS_LATENCY
+                 <<" tREFI="<<INTEGRATION_REFI_NS<<" half="<<HALF
+                 <<" master clocks, CPU rise edge="<<rise_edge<<"\n";
+        std::cerr<<"edge offset sample CPU CE(r/f) ready/phase_ready "
+                    "core(addr,rw,m1,done,valid) SDRAM(cmd,ba,addr) refresh/active\n";
+        static const char* names[]={"MRS","REF","PRE","ACT","WR","RD","BST","NOP",
+                                    "INH","INH","INH","INH","INH","INH","INH","INH"};
+        for(unsigned i=0;i<count;++i) {
+            const auto& e=ring[(next+ring.size()-count+i)%ring.size()];
+            std::cerr<<e.edge<<" "<<(int64_t(e.edge)-int64_t(rise_edge))
+                     <<" "<<(e.post?"post":"pre")<<" "<<e.cpu
+                     <<" "<<e.rise<<"/"<<e.fall<<" "<<e.ready<<"/"<<e.phase_ready
+                     <<" $"<<std::hex<<e.core_addr<<std::dec
+                     <<","<<e.rw<<","<<e.m1<<","<<e.done<<","<<e.valid
+                     <<" "<<names[e.cmd]<<","<<e.ba<<",$"<<std::hex<<e.addr<<std::dec
+                     <<" "<<e.refresh<<"/"<<e.active<<"\n";
+        }
+    }
+};
+
 struct Harness {
+    BusTrace trace;
     model_test_t p;
     Driver spi_driver{p};
     bool allow_halt = false;
@@ -240,6 +283,8 @@ struct Harness {
         const bool ready = p.cpu_ready;
         const bool old_clk = p.cpu_clk;
         const unsigned edge = pins.clock_counter;
+        const bool old_refresh=p.DEBUG_refresh, old_active=p.DEBUG_active;
+        const bool old_phase_ready=p.phase_ready;
 
         if (p.reset_n) {
             check(!(rise && fall), "simultaneous phase enables");
@@ -257,6 +302,9 @@ struct Harness {
                 last_fall = edge;
                 ++falls;
             }
+            const unsigned cmd=(p.SD_ras<<2)|(p.SD_cas<<1)|p.SD_we;
+            if(rise || fall || (p.SD_cke && !p.SD_cs && cmd!=7))
+                trace.add(p,edge,false,rise,fall);
             memory.sample(p, edge);
             const auto previous_frame=raster.frames;
             raster.sample(p);
@@ -273,6 +321,9 @@ struct Harness {
         ++pins.clock_counter;
 
         if (p.reset_n) {
+            if(p.core_done || rise || fall || old_refresh!=bool(p.DEBUG_refresh) ||
+               old_active!=bool(p.DEBUG_active) || old_phase_ready!=bool(p.phase_ready))
+                trace.add(p,edge,true,rise,fall);
             check(bool(p.cpu_clk) == (rise ? true : fall ? false : old_clk),
                   "registered CPU phase disagrees with enable");
             if (p.phase_overrun || p.fetch_error || p.video_underrun) {
@@ -288,6 +339,7 @@ struct Harness {
                           << " MIXED=" << iou.mixed << " HIRES=" << mmu.hires
                           << " PAGE2=" << mmu.page2 << " 80COL=" << iou.col80
                           << " ALTCHAR=" << iou.altchar << "\n";
+                trace.dump(last_rise);
                 check(false, "sticky RTL timing/video error");
             }
             if (p.cpu_ready && !ready_seen) {
@@ -511,6 +563,16 @@ struct Harness {
             check_io(iou);
         } while (!p.cpu_fall_ce);
 
+        if(count!=1) {
+            std::cerr<<"CPU deadline: owner="<<(mapping.owner==Owner::Memory?"memory":
+                       mapping.owner==Owner::Boot?"PROM":"local")
+                     <<" logical=$"<<std::hex<<mapping.address
+                     <<" physical=$"<<physical(mapping.address)<<std::dec
+                     <<" instruction="<<req.instruction
+                     <<" physical fills="<<memory.cpu_reads.size()
+                     <<" writes="<<memory.write_commands<<"\n";
+            trace.dump(rise_edge);
+        }
         check(count == 1, "CPU response missed physical fall");
         if (mapping.owner == Owner::Local)
             check(latency == 0, "local completion not on rise");

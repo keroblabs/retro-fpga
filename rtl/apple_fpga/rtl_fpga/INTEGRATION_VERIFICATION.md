@@ -416,3 +416,30 @@ the separate counters. This uses public pins only; no DUT timing,
 internal state, stimulus, byte scoreboard or RTL changed. Cause is
 consistent with both observed failures but requires rerun to confirm.
 Re-run both reset cases, then the default suite and timing matrix.
+
+## Phase 6C-4 CPU deadline investigation
+
+Owner confirmed both reset cases passed after 89ca3d5. A subsequent
+17-case profile failed cpu_banks and stress_mixed; stress reported
+"CPU response missed physical fall" at master edge 2468127, CPU
+address $73E2, read, ready=1. The exact clock/CAS/refresh profile and
+cpu_banks failure message were not included. Initial stress VGA frame
+had zero mismatches. Do not classify this as a harness false positive.
+
+A plausible boundary is the 50.35 MHz 24-clock half-phase with a
+timeout refresh preceding a cold CPU read. The controller retains
+the captured word until explicit PRECHARGE/recovery completes, then
+cache, bridge and system each register the response. At 50.35 MHz,
+CAS 2, a refresh launched instead of the queued ACT can shift the
+nominal response from approximately rise+17 to rise+24; CAS 3 adds
+another clock. This is a derived hypothesis, not a captured trace.
+The standalone bridge does not include the integrated system's final
+response register. Do not shorten physical SDRAM waits, change phase
+cadence, or weaken the falling-edge deadline to obtain a pass.
+
+Add a fixed 64-event history of public phase/ready/core/SDRAM pins
+and command sampling edges. Print profile, logical/physical request,
+instruction flag, cache-fill count and history relative to CPU rise
+on missed completion; retain all existing assertions. No production
+RTL changes. Reproduce both failures in the exact failing build and
+use command timing to select the smallest reviewed RTL correction.
