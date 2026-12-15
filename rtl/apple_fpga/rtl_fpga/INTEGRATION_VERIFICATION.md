@@ -1,7 +1,7 @@
 # Phase 6C — Apple system and VGA/memory integration verification
 
-Status: Phase 6C-2 accepted by owner on 2026-12-15 at 05133b1 (171/171).
-Next gate: 6C-3 VGA pixels through real Apple CPU and SPI DMA interfaces.
+Status: Phase 6C-3 integration accepted by owner on 2026-12-15 at 0565bb1 (5/5 directed plus 14/14 at both clocks).
+Next gate: 6C-4 sustained mixed traffic and reset recovery, including full regression.
 Do not modify either accepted subsystem until an integration failure
 has been isolated and a targeted correction reviewed.
 
@@ -352,3 +352,46 @@ No production RTL changes. Default full run target: 181 executions
 execution pending on devel. Scope is deterministic directed video
 verification, not random stress, flash transition via system, full
 boot or physical hardware qualification.
+
+## Phase 6C-3 acceptance — 2026-12-15
+
+Owner confirmed the five selected cases followed by 14/14 integration
+at 100.7 MHz and 14/14 at 50.35 MHz (CAS 2 / 7812 ns) passed.
+Tested implementation commit `0565bb10a15eb93f2e23f2f7d583daec30ff9294`.
+No RTL correction required. By agreement, standalone full regression
+is deferred to 6C-4; the last full acceptance remains 171/171 at 6C-2.
+
+## Phase 6C-4 implementation checkpoint
+
+Three additional integration cases: stress_mixed, reset_cpu, reset_dma.
+The fixed seed 65c02a11 workload counts 50,000 actual selected data
+requests (40,000 CPU, 5,000 mapped DMA, 5,000 direct DMA), excluding
+configuration, neutral cycles, probes and frame waits. It traverses
+all 17 logical banks before boot handoff, exercises hot reads, cache
+conflicts, broad non-display RAM, CPU-to-DMA and DMA-to-CPU coherence,
+legacy SPI concurrently with running CPU and while halted, and actual
+screen updates at bounded blanking checkpoints. Every complete stable
+frame is scored against the accepted pixel oracle during traffic.
+All prior physical timing, data, write/address, refresh and error
+assertions remain enabled.
+
+Reset CPU and DMA scenarios retain the canonical SDRAM allocation
+and the assertion-only logical byte scoreboard. Reset clears the
+pin model's controller state, VGA capture bookkeeping and reference
+MMU/IOU, not memory. For interrupted writes only observed physical
+WRITE/DQM/data commits update the expected byte. Check cold cache
+fills, boot vector, real ready, no startup replay and retained pixels.
+DMA interruption is timed from the accepted SPI payload-edge schedule
+and real CPU fall/rise pins (no internal QUEUED/ARMED signals are
+inspected or forced); reset before/after the physical write and with
+CS held low through reset. Fresh SPI ownership and transfers follow.
+
+Default regression target is 187 executions. At this gate also run
+the separate eight-profile matrix (both clocks x CAS 2/3 x tREFI
+7812/1953 ns) of the current 33 VGA and 17 integrated cases: 400
+executions, including the default profile overlaps. The optional
+stress-only matrix is for fast diagnosis, not full profile acceptance.
+Use separate builds, one job, 2 GiB / 64 tasks initially. No production
+RTL changes. Compile/run results pending on devel. SDRAM analog
+retention and board timing remain outside the functional pin model;
+the full bootstrap and hardware CPU remain subsequent gates.

@@ -14,6 +14,7 @@
 #include <vector>
 #include <cstdint>
 #include <iomanip>
+#include <functional>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -139,7 +140,9 @@ struct Harness {
     Driver spi_driver{p};
     bool allow_halt = false;
     unsigned dma_transactions = 0, spi_selector = 0, dma_status = 0;
-    unsigned checked_pixels = 0, checked_frames = 0;
+    uint64_t checked_pixels = 0;
+    unsigned checked_frames = 0;
+    std::function<void()> complete_frame;
     rtl_data_t pins{&p, 0, FALSE};
     Raster raster;
     MemoryMonitor memory;
@@ -240,8 +243,11 @@ struct Harness {
                 ++falls;
             }
             memory.sample(p, edge);
+            const auto previous_frame=raster.frames;
             raster.sample(p);
             rtl_vga_bus_process(&pins);
+            if (raster.frames!=previous_frame && complete_frame)
+                complete_frame();
         }
 
         rtl_sdram_bus_process(&pins);
@@ -310,7 +316,7 @@ struct Harness {
 
     void start() {
         reset();
-        const unsigned init_limit = CLOCK_HZ / 100; // 10 ms simulated
+        const unsigned init_limit = pins.clock_counter + CLOCK_HZ / 100; // 10 ms relative
         while (!p.cpu_ready && pins.clock_counter < init_limit)
             tick();
         check(p.cpu_ready && p.SD_ready && ready_seen, "SDRAM initialization timeout");
@@ -374,6 +380,52 @@ struct Harness {
         check(!p.core_done && !p.core_rdata_valid,
               "partial startup fall produced a response");
         neutral_smoke = false;
+    }
+
+    // Reset the real RTL and the passive pin observers, never the SDRAM
+    // allocation or independent byte scoreboard. The canonical pin model
+    // resets bank/CAS/read pipeline state while retaining actual memory.
+    void reboot() {
+        check(!complete_frame,"disable frame scoring before reset");
+        p.reset_n=0;
+        p.core_halted=0; p.core_addr=0xc0f0; p.core_rw=1;
+        p.core_m1=0; p.core_wdata=0; p.CAS_IN=0;
+        p.eval();
+        raster=Raster{};
+        rtl_vga_bus_init(&pins,0);
+        // Keep cumulative counts; reset only phase/refresh tracking and
+        // the current transaction's physical observations.
+        memory.tracking=false; memory.last=0; memory.row={};
+        memory.cas=0; memory.clear_transaction();
+        rises=falls=ready_rises=completions=last_rise=last_fall=0;
+        ready_seen=false; neutral_smoke=true;
+        mmu=MmuReference{}; iou=IouReference{};
+        last_retired_edge=0; last_retired_address=0; last_retired_read=true;
+        dma_status=0;
+        const auto writes=memory.writes, reads=memory.cpu_read_commands;
+        begin_transactions();
+        check(memory.writes==writes && memory.cpu_read_commands==reads,
+              "memory command replay during reset startup");
+        check_io(iou);
+        check(!p.core_halt_request,"halt request retained across reset");
+        rd(0xfffc,true,0); rd(0xfffd,true,0);
+    }
+
+    // The caller has staged one real CPU write or SPI DMA write and may
+    // interrupt it before completion. Score only physical commands that
+    // were actually sampled by the SDRAM model, including the case where
+    // a write reached memory but the CPU/DMA had not retired.
+    void interrupted_write(uint32_t logical,uint8_t value,bool committed) {
+        check(memory.write_commands==(committed?1u:0u),
+              "unexpected interrupted write command count");
+        check(memory.byte_writes.size()==(committed?1u:0u),
+              "unexpected interrupted write byte count");
+        if(committed) {
+            const auto& w=memory.byte_writes.front();
+            check(w.address==physical(logical) && w.data==value,
+                  "interrupted physical write address/data");
+            expected.at(logical)=value;
+        }
     }
 
     // Full CPU transaction, paced solely by the exposed physical phase
@@ -646,6 +698,7 @@ struct Harness {
                   << "/" << HALF-1 << ", SDRAM reads=" << memory.reads
                   << ", writes=" << memory.writes
                   << ", refreshes=" << memory.refreshes
+                  << ", max refresh gap=" << memory.max_gap << "/" << REFRESH_LIMIT
                   << ", raster frames=" << raster.frames
                   << ", pixel-checked frames=" << checked_frames
                   << ", VGA pixels checked=" << checked_pixels << "\n";
@@ -1376,6 +1429,287 @@ void video_aux_isolation(Harness& h) {
     settled(h,font,text,"text80-ignores-direct-aux-writes");
 }
 
+// Phase 6C-4: bounded deterministic mixed traffic, using only accepted
+// external interfaces. The workload counter excludes SPI wait/neutral
+// cycles, MMU configuration and frame waits; 50,000 actual data requests.
+struct Random {
+    uint32_t state=0x65c02a11u;
+    uint32_t next() {
+        state^=state<<13; state^=state>>17; state^=state<<5; return state;
+    }
+};
+
+template<typename Bus>
+void select_bank(Bus& b,unsigned bank) {
+    b.wr(0xc000); b.wr(0xc008);
+    b.wr(0xc073,uint8_t(bank?bank-1:0));
+    b.wr(bank?0xc003:0xc002); b.wr(bank?0xc005:0xc004);
+}
+
+void stress_mixed(Harness& h) {
+    h.begin_transactions();
+    const Font font=load_font(h);
+    auto screen=scenario("text80"),other=scenario("text40_page2");
+    other.wide=other.text80=true;
+    cpu_pattern(h,screen); cpu_pattern(h,other);
+    apple_mode(h,screen); settled(h,font,screen,"stress-initial");
+    Dma a(h);
+    Random rng;
+    unsigned cpu=0,mapped=0,direct=0,hits=0,misses=0,mask=0;
+    unsigned reads=0,writes=0;
+    const auto initial_frames=h.checked_frames;
+    h.complete_frame=[&]{compare_video(h,font,screen,"stress-live");};
+    auto offset=[&]() -> uint16_t {
+        const auto r=rng.next();
+        // Hot set, cache-index conflicts, and broad non-display RAM.
+        // No location aliases text/graphics memory in any bank.
+        switch(r&3) {
+        case 0: return uint16_t(0x1800+((r>>8)&7));
+        case 1: return uint16_t(0x1800+((r>>8)&7)+0x400);
+        default:return uint16_t(0x6000+((r>>8)&0x1fff));
+        }
+    };
+    for(unsigned batch=0;batch<100;++batch) {
+        const unsigned bank=batch%17;
+        mask|=1u<<bank;
+        select_bank(h,bank);
+        // SPI publication overlaps actual CPU memory cycles; finish()
+        // advances only neutral transactions if more wire edges remain.
+        a.spi.start(1,uint8_t(batch),6,14,0,true,true);
+        for(unsigned i=0;i<400;++i) {
+            const uint16_t addr=offset();
+            if((i%20)==0) {
+                // First read followed by guaranteed same-cache hit.
+                const bool instruction=bool(rng.next()&1);
+                h.rd(addr,instruction); h.last_cpu_reads?++misses:++hits;
+                h.rd(addr,instruction,0); ++hits;
+                cpu+=2; reads+=2; ++i;
+            } else if(rng.next()&1) {
+                h.wr(addr,uint8_t(rng.next())); ++writes; ++cpu;
+            } else {
+                h.rd(addr,bool(rng.next()&1)); h.last_cpu_reads?++misses:++hits;
+                ++reads; ++cpu;
+            }
+        }
+        a.spi.finish();
+        a.equal(a.frame(5).status,2,"concurrent CPU/SPI RX pending");
+        a.equal(h.rd(0xc0f2),uint8_t(batch),"concurrent CPU/SPI mailbox data");
+        a.equal(a.frame(5).status,0,"concurrent CPU/SPI RX consumed");
+
+        // Mapped DMA shares CPU state and data cache. Direct DMA bypasses
+        // the MMU but must invalidate the exact same physical cache tags.
+        constexpr uint16_t probe=0x1800;
+        h.rd(probe,false); h.rd(probe,true);
+        a.halt();
+        for(unsigned i=0;i<50;++i) {
+            const auto addr=offset();
+            if(rng.next()&1) {a.wr(addr,uint8_t(rng.next())); ++writes;}
+            else {a.rd(addr); ++reads;}
+            ++mapped;
+        }
+        a.wr(probe,uint8_t(batch^0xa5));
+        a.target(MEMORY);
+        const uint32_t base=bank<<16;
+        a.direct(base|probe,true);
+        for(unsigned i=0;i<50;++i) {
+            const uint32_t addr=base|offset();
+            if(rng.next()&1) {a.direct(addr,false,uint8_t(rng.next())); ++writes;}
+            else {a.direct(addr,true); ++reads;}
+            ++direct;
+        }
+        a.direct(base|probe,false,uint8_t(batch^0x5a));
+        // Legacy TX/RX/KBD alongside the same DMA traffic, no phantom
+        // CPU mailbox writes from the deliberately stale halted pins.
+        a.frame(1,0x42); a.frame(2,0xc1);
+        a.equal(a.frame(5).status,6,"stress halted pending flags");
+        a.target(0);
+        a.rd(0xc0f2,0x42); a.rd(0xc000,0xc1); a.wr(0xc010);
+        a.wr(0xc0f1,0x69);
+        a.equal(a.frame(0).data,0x69,"stress halted TX");
+        a.equal(a.frame(5).status,0,"stress halted mailbox cleanup");
+        a.resume();
+        h.rd(probe,false,1); h.rd(probe,false,0);
+        h.rd(probe,true,1); h.rd(probe,true,0);
+
+        // Controlled video changes between traffic batches. Compare the
+        // first full new frame after a vblank switch; no stable-frame
+        // comparisons are silently omitted during the mixed workload.
+        if(batch%25==24) {
+            advance_video(h,1);
+            h.complete_frame={};
+            std::swap(screen,other);
+            apple_mode(h,screen);
+            advance_video(h,1);
+            compare_video(h,font,screen,"stress-page-switch");
+            auto edited=screen; edited.edits^=1;
+            // Restore/set the entire changed character row via real CPU
+            // writes in blanking, before that row's next prefetch.
+            cpu_text_row(h,edited,3);
+            h.check(h.p.v_blanking,"stress row update missed blanking");
+            screen=edited;
+            advance_video(h,1);
+            compare_video(h,font,screen,"stress-screen-update");
+            h.complete_frame=[&]{compare_video(h,font,screen,"stress-live");};
+        }
+    }
+    advance_video(h,2);
+    h.complete_frame={};
+    h.check(cpu==40000 && mapped==5000 && direct==5000,
+            "mixed workload did not reach 50000 requests");
+    h.check(mask==0x1ffff && reads && writes && hits>=2000 && misses,
+            "mixed traffic coverage missing");
+    h.check(h.checked_frames-initial_frames>=8,"insufficient stress pixel frames");
+    std::cout<<"Stress seed=65c02a11 CPU="<<cpu<<" mapped="<<mapped
+             <<" direct="<<direct<<" reads="<<reads<<" writes="<<writes
+             <<" CPU cache hits="<<hits<<" misses="<<misses
+             <<" logical banks=0x"<<std::hex<<mask<<std::dec<<"\n";
+}
+
+// Staged CPU requests are interrupted on physical boundaries, rather
+// than setting internal controller state or inventing a completion.
+void stage_cpu(Harness& h,uint16_t address,bool read,uint8_t data,bool m1=false) {
+    h.check(!h.p.cpu_clk && h.p.cpu_ready && !h.p.core_halted,"CPU stage not low/ready");
+    h.p.core_addr=address; h.p.core_rw=read; h.p.core_wdata=data; h.p.core_m1=m1;
+    h.p.eval();
+    for(unsigned n=0;!h.p.cpu_rise_ce && n<PERIOD;++n) h.tick();
+    h.check(h.p.cpu_rise_ce,"CPU rise missing for reset stimulus");
+    h.memory.clear_transaction();
+}
+
+void reset_cpu(Harness& h) {
+    h.begin_transactions();
+    const Font font=load_font(h);
+    auto screen=scenario("text80");
+    cpu_pattern(h,screen); apple_mode(h,screen);
+    settled(h,font,screen,"reset-initial");
+    constexpr uint16_t addr=0x1800;
+    h.wr(addr,0x61); h.wr(addr+1,0x62);
+    h.rd(addr,false,1); h.rd(addr,true,1);
+    h.wr(0xc003); h.wr(0xc005);
+    // Idle reset: old MMU/IOU state must clear, memory must persist.
+    h.reboot();
+    h.rd(0xc013); h.rd(0xc014); h.rd(0xc01a);
+    h.rd(addr,false,1); h.rd(addr,false,0);
+    h.rd(addr,true,1); h.rd(addr,true,0); h.rd(addr+1);
+
+    // Reset after staging but before the physical CPU rise.
+    stage_cpu(h,addr,false,0x91);
+    h.interrupted_write(addr,0x91,false);
+    h.reboot(); h.rd(addr,false,1); h.rd(addr+1);
+
+    // Reset during an actual cache miss after its SDRAM read command,
+    // before CPU response. Both cache tags must be cold after reboot.
+    stage_cpu(h,0x2400,true,0,true);
+    h.tick();
+    for(unsigned n=0;h.memory.cpu_reads.empty() && n<HALF;++n) h.tick();
+    h.check(h.memory.cpu_reads.size()==1 && !h.p.core_done && h.p.cpu_clk,
+            "failed to interrupt real in-flight cache read");
+    h.reboot();
+    h.rd(0x2400,true,1); h.rd(0x2400,true,0);
+
+    // Reset after CPU rise but before the physical write is sampled.
+    stage_cpu(h,addr,false,0x92); h.tick();
+    h.interrupted_write(addr,0x92,false);
+    h.reboot(); h.rd(addr,false,1);
+
+    // Reset after the physical write, before CPU fall. A committed byte
+    // must survive even if the transaction has not retired.
+    stage_cpu(h,addr,false,0x93); h.tick();
+    for(unsigned n=0;!h.memory.write_commands && n<HALF;++n) h.tick();
+    h.check(h.p.cpu_clk && !h.p.cpu_fall_ce,"missed in-flight CPU write window");
+    h.interrupted_write(addr,0x93,true);
+    h.reboot();
+    h.rd(addr,false,1); h.rd(addr,false,0);
+    h.rd(addr,true,1); h.rd(addr,true,0); h.rd(addr+1);
+    apple_mode(h,screen);
+    settled(h,font,screen,"screen-retained-after-cpu-resets");
+}
+
+// Align the final SPI payload edge relative to the actual physical fall.
+// The transport synchronizes pins before pulsing CONTROL; eight master
+// clocks cover the accepted transport pipeline and remain well before
+// the following physical fall at either supported clock. No internal
+// QUEUED/ARMED state is read or forced.
+void queue_dma_write(Harness& h,Dma& a,uint32_t addr,uint8_t value) {
+    a.stage(addr,value);
+    h.check(!h.p.cpu_clk && h.p.core_halted,"DMA queue setup not low/halted");
+    a.spi.start(CONTROL,HALT|MEMORY|WRITE,6,14,0,true,false);
+    const unsigned payload=unsigned(a.spi.last_payload_rise());
+    a.spi.hold(true,false);
+    const unsigned phase=(h.pins.clock_counter-h.last_fall)%PERIOD;
+    const unsigned offset=(PERIOD+4-((phase+payload)%PERIOD))%PERIOD;
+    a.spi.start(CONTROL,HALT|MEMORY|WRITE,6,14,offset,true,false);
+    h.memory.clear_transaction();
+    while(a.spi.elapsed()<a.spi.last_payload_rise()+8) h.tick();
+    h.check(!h.p.cpu_clk && h.pins.clock_counter-h.last_fall<HALF,
+            "DMA queued stimulus missed low phase");
+    h.interrupted_write(addr,value,false);
+}
+
+void reset_dma(Harness& h) {
+    h.begin_transactions();
+    const Font font=load_font(h);
+    auto screen=scenario("text40");
+    cpu_pattern(h,screen); apple_mode(h,screen);
+    settled(h,font,screen,"dma-reset-initial");
+    constexpr uint16_t addr=0x1800;
+    h.wr(addr,0x31); h.wr(addr+1,0x32);
+    Dma a(h);
+    // Interrupted command windows: accepted wire payload before next fall,
+    // after the arming fall, after rise, and after physical WRITE.
+    for(unsigned point=0;point<4;++point) {
+        a.halt(MEMORY);
+        const uint8_t value=uint8_t(0x80+point);
+        queue_dma_write(h,a,addr,value);
+        if(point>=1) {
+            for(unsigned n=0;!h.p.cpu_fall_ce && n<PERIOD;++n) h.tick();
+            h.check(h.p.cpu_fall_ce,"DMA arm fall missing"); h.tick();
+        }
+        if(point>=2) {
+            for(unsigned n=0;!h.p.cpu_rise_ce && n<PERIOD;++n) h.tick();
+            h.check(h.p.cpu_rise_ce,"DMA active rise missing"); h.tick();
+        }
+        if(point==3) {
+            for(unsigned n=0;!h.memory.write_commands && n<HALF;++n) h.tick();
+            h.check(h.p.cpu_clk && !h.p.cpu_fall_ce,"missed in-flight DMA write window");
+        }
+        h.interrupted_write(addr,value,point==3);
+        // Cancel only host wire scheduling; DUT reset must clear actual
+        // ownership, completion flags, staged command and cache state.
+        a.spi.hold(true,false); a.mode=0;
+        h.reboot();
+        a.equal(a.status(),0,"DMA status retained across reset");
+        a.equal(a.frame(DATA_OUT).data,0,"DMA data retained across reset");
+        h.rd(addr,false,1); h.rd(addr,true,1); h.rd(addr+1);
+        a.halt(MEMORY);
+        a.direct(addr,true);
+        a.direct(addr+2,false,uint8_t(point));
+        a.resume();
+    }
+
+    // Reset with CS held low in the middle of a CONTROL frame. The
+    // post-reset tail without an idle preamble must not replay it.
+    a.halt(MEMORY); a.stage(addr,0xee);
+    a.spi.start(CONTROL,HALT|MEMORY|WRITE,6,14,0,true,false);
+    while(a.spi.elapsed()<a.spi.last_payload_rise()-12) h.tick();
+    h.check(!h.p.spi_cs,"partial SPI reset not selected");
+    a.spi.hold(false,true); a.mode=0;
+    h.reboot();
+    a.spi.start(CONTROL,HALT|MEMORY|WRITE,6,14,0,false,false);
+    a.spi.finish();
+    a.equal(a.status(),0,"reset-era partial SPI control replay");
+    h.rd(addr);
+    a.halt(MEMORY);
+    // Fresh ownership after reset, followed by mapped PROM verification.
+    a.direct(addr,true);
+    a.direct(addr,false,0x95);
+    a.target(0); a.rd(0xfffc); a.rd(0xfffd);
+    a.resume();
+    h.rd(addr,false,1); h.rd(addr,true,1); h.rd(addr+1);
+    apple_mode(h,screen);
+    settled(h,font,screen,"screen-retained-after-dma-resets");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1404,6 +1738,9 @@ int main(int argc, char** argv) {
             else if (name == "video_live") video_live(harness);
             else if (name == "video_dma") video_dma(harness);
             else if (name == "video_aux_isolation") video_aux_isolation(harness);
+            else if (name == "stress_mixed") stress_mixed(harness);
+            else if (name == "reset_cpu") reset_cpu(harness);
+            else if (name == "reset_dma") reset_dma(harness);
             else throw std::runtime_error("unknown integration case");
             harness.report(name);
         }

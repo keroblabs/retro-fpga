@@ -16,7 +16,7 @@ systemd-run --user --scope -p MemoryMax=2G -p TasksMax=64 \
 ```
 
 Default run: 60 apple_system cases per frequency, 33 current VGA cases
-at 100.7 MHz/CAS 2, then all integrated cases per frequency (currently fourteen).
+at 100.7 MHz/CAS 2, then all integrated cases per frequency (currently seventeen).
 Use --integration-only for the integrated cases once the
 standalone baselines are recorded. Each profile has its own build tree.
 One build job; no SDL or external CPU RTL.
@@ -122,3 +122,34 @@ Use -L phase6c3 to select the five new cases; --integration-only now runs
 Compilation and execution pending on devel. No production RTL change.
 Long stress, reset recovery, full bootstrap and hardware CPU remain
 subsequent gates.
+
+## Phase 6C-3 acceptance
+
+Owner confirmed the five directed cases and both 14/14 integration
+profiles passed at 0565bb1 on 2026-12-15. Standalone regression was not
+rerun at this gate by agreement; include it in the 6C-4 acceptance.
+
+## Phase 6C-4 — sustained traffic and recovery
+
+| Case | Scope |
+| --- | --- |
+| stress_mixed | Fixed seed 65c02a11, 40,000 CPU + 5,000 mapped + 5,000 direct data requests, all 17 banks, cache hits/conflicts, concurrent SPI and complete pixel checks, controlled screen updates |
+| reset_cpu | Idle, staged CPU write, in-flight cache miss, before/after actual SDRAM WRITE, retained memory/video and cold caches |
+| reset_dma | Wire-timed queued/armed/active command interruption, before/after sampled SDRAM WRITE, partial SPI frame replay protection, fresh ownership/PROM |
+
+Run the new cases with -L phase6c4. The normal default runner now has
+187 executions (120 system + 33 VGA + 17+17 integrated).
+The separate matrix runner qualifies both clocks and CAS 2/3 at normal
+7812 ns and aggressive 1953 ns, with one build job and distinct profile
+directories:
+
+```sh
+systemd-run --user --scope -p MemoryMax=2G -p TasksMax=64 \
+    bash integration_verification/run_phase6c_matrix.sh
+```
+
+The matrix runs all 33 standalone VGA and 17 integrated cases for each
+of eight profiles (400 executions); the 120 system cases run once per
+clock via the default runner, not repeated for CAS/refresh variants.
+Use --stress-only for just the three 6C-4 cases per integrated profile.
+3906 ns remains optional. Compile and run on devel before acceptance.

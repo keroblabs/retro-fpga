@@ -134,3 +134,10 @@ foreach(case video_text video_graphics video_live video_dma video_aux_isolation)
     set_tests_properties(integration.${case} PROPERTIES LABELS phase6c3
         TIMEOUT 300 WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 endforeach()
+
+# Phase 6C-4: sustained mixed traffic and reset recovery.
+foreach(case stress_mixed reset_cpu reset_dma)
+    add_test(NAME integration.${case} COMMAND integration_tests ${case})
+    set_tests_properties(integration.${case} PROPERTIES LABELS phase6c4
+        TIMEOUT 600 WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+endforeach()
