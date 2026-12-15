@@ -82,6 +82,8 @@ module sdram_block #(
     input wire [23:0]   BRIDGE_address,
     output reg [31:0]   BRIDGE_rdata,
     output reg          BRIDGE_rdata_valid,
+    // Registered DQ capture, independent of later physical closure.
+    output reg          BRIDGE_read_captured,
     input wire [7:0]    BRIDGE_wdata,
     input wire          BRIDGE_rw, // 1=read, 0=write; stable until accepted
     input wire          BRIDGE_req,
@@ -272,6 +274,7 @@ module sdram_block #(
             SD_ready <= 0;
             BRIDGE_rdata <= 0;
             BRIDGE_rdata_valid <= 0;
+            BRIDGE_read_captured <= 0;
             BRIDGE_done <= 0;
             BRIDGE_refresh_done <= 0;
             power_count <= N_POWERUP[POWER_WIDTH-1:0];
@@ -295,6 +298,7 @@ module sdram_block #(
             SD_dqm <= 4'b1111;
             oe_write <= 1'b0;
             BRIDGE_rdata_valid <= 1'b0;
+            BRIDGE_read_captured <= 1'b0;
             BRIDGE_done <= 1'b0;
             BRIDGE_refresh_done <= 1'b0;
             if (!BRIDGE_refresh_req) refresh_request_armed <= 1'b1;
@@ -393,6 +397,7 @@ module sdram_block #(
                     if (wait_count != 0) wait_count <= wait_count - 1'b1;
                     else begin
                         BRIDGE_rdata <= SD_data;
+                        BRIDGE_read_captured <= 1'b1;
                         state <= ST_READ_CLOSE;
                     end
                 end

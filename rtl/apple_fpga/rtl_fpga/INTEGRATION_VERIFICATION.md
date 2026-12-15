@@ -443,3 +443,25 @@ instruction flag, cache-fill count and history relative to CPU rise
 on missed completion; retain all existing assertions. No production
 RTL changes. Reproduce both failures in the exact failing build and
 use command timing to select the smallest reviewed RTL correction.
+
+## Phase 6C-4 refresh collision correction
+
+Owner reproduced both failures at 50.35 MHz/CAS2/1953 ns after
+273d757. Default 100.7 MHz/CAS2/7812 ns directed cases passed.
+Stress trace: CPU rise 2468103, $73E2, M1=1; REFRESH launch +4,
+recovery ends +10, ACT +11, READ sampled +14, PRECHARGE sampled +19,
+controller idle +21, bridge phase_ready +23; no CPU completion before
++24. This confirms a fixed-phase deadline miss. The cpu_banks
+specific trace was not supplied.
+
+Targeted correction: registered DQ capture pulse separate from
+controller physical closure completion. The CPU cache refills on
+capture and bridge returns the normal single CPU response then
+drains the physical access before accepting another phase. Video
+and writes remain closure-based. All SDRAM timing, refresh priority,
+CPU cadence and deadline assertions unchanged. Expected response
+for the observed collision moves from +24 to +20, CAS3 estimated +21;
+not yet measured. Core and MMU benches now score early read data
+and physical close independently. Re-run failing integration cases,
+both CAS profiles, core/MMU pin-timing suite, default 187 executions
+and remaining matrix before acceptance. No local Verilator run.

@@ -574,3 +574,29 @@ verilator --lint-only --language 1364-2005 --Wall \
 Repeat at `-GCLOCK_HZ=50350000` for 50.35 MHz. Passed simulations do not establish
 maximum memory-stall latency, all phase-violation cases, metastability safety,
 physical 6502/65C02 write-data timing, external-writer cache coherence, or FPGA timing closure.
+
+## Phase 6C-4 correction: early CPU response with physical closure retained
+
+The 50.35 MHz/CAS2/1953 ns integrated trace at CPU $73E2 (rise
+2468103) shows REFRESH +4, ACT +11, READ sampled +14, PRECHARGE
+sampled +19, controller idle +21, bridge phase_ready +23, no CPU
+response before the falling edge +24. The additional Apple system
+response register is outside the original standalone bridge budget.
+
+The controller exports BRIDGE_read_captured: one pulse with the
+existing registered DQ capture. BRIDGE_done/rdata_valid still indicate
+physical closure; all command, capture, DQM, recovery and refresh
+waits remain unchanged. The selected CPU cache refills on capture;
+writes and video remain closure-based. The bridge responds at
+capture+2 then enters ST_CPU_DRAIN until original controller done.
+No duplicate completion or next phase capture during drain. Existing
+overrun checks remain. Cache hits are unchanged.
+
+The old miss latency figures and ST_CPU-to-IDLE description above
+refer to the closure-based response. CPU read response is earlier by
+N_RP+2 clocks (4 at 50.35 MHz, 5 at 100.7 MHz for grade 6/default
+guards). The failing trace predicts Apple system completion +20
+instead of +24, CAS3 +21. Analytical, not measured. Physical
+phase-ready still waits for closure. Core and MMU benches independently
+score capture, response and physical close. Re-run those benches and
+all integration/standalone regressions before acceptance.

@@ -266,3 +266,11 @@ SDRAM pin model also checks physical command timing and refresh spacing.
 The suite uses temporary build directories and the local C++20 simulator flags.
 Optional C++ host-model tests are skipped explicitly when their external sources
 are absent. FPGA timing closure and physical CPU/LCD integration are not verified.
+
+### Phase 6C-4 CPU latency correction
+
+BRIDGE_read_captured signals the registered read word before closure.
+BRIDGE_done/BRIDGE_rdata_valid retain their physical closure meaning.
+CPU cache misses use capture; ST_CPU_DRAIN holds phase ownership
+until closure. Video/writes retain the original path. No physical
+SDRAM waits shortened. See the bridge design document for timing.

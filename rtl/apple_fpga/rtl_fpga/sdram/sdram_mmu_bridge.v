@@ -41,11 +41,9 @@ module sdram_mmu_bridge #(
     output wire         DEBUG_refresh,
     output wire         DEBUG_active
 );
-    localparam [1:0]    ST_IDLE     = 2'd0, 
-                        ST_ISSUE    = 2'd1, 
-                        ST_WAIT     = 2'd2,
-                        ST_CPU      = 2'd3;
-    reg [1:0]           state;
+    localparam [2:0] ST_IDLE = 3'd0, ST_ISSUE = 3'd1,
+                     ST_WAIT = 3'd2, ST_CPU = 3'd3, ST_CPU_DRAIN = 3'd4;
+    reg [2:0] state;
     reg                 phase_seen, 
                         sampled_phase, 
                         active_cpu, 
@@ -55,8 +53,12 @@ module sdram_mmu_bridge #(
     wire [23:0]         cpu_physical_addr;
     wire                controller_ready, 
                         controller_done, 
-                        controller_read_valid;
+                        controller_read_valid,
+                        controller_read_captured;
     wire [31:0]         controller_rdata;
+    // Read data is safe at registered DQ capture, before physical closure.
+    // Writes retain the original completion contract.
+    wire cache_memory_done = active_write ? controller_done : controller_read_captured;
     localparam integer  DATA_CACHE = 0, INSTRUCTION_CACHE = 1;
     wire [1:0]          cache_req_ready, cache_responses, cache_overflows, cache_hits;
     wire [31:0]         cache_response_data [0:1];
@@ -136,8 +138,8 @@ module sdram_mmu_bridge #(
             .mem_wdata      (cache_write_data[cache_id]),
             .mem_rdata      (controller_rdata),
             .mem_req_ready  (cpu_memory && (active_instruction == (cache_id == INSTRUCTION_CACHE)) && controller_ready),
-            .mem_done       (cpu_memory && (active_instruction == (cache_id == INSTRUCTION_CACHE)) && controller_done),
-            .mem_rdata_valid(cpu_memory && (active_instruction == (cache_id == INSTRUCTION_CACHE)) && controller_read_valid),
+            .mem_done       (cpu_memory && (active_instruction == (cache_id == INSTRUCTION_CACHE)) && cache_memory_done),
+            .mem_rdata_valid(cpu_memory && (active_instruction == (cache_id == INSTRUCTION_CACHE)) && controller_read_captured),
             .mem_abort      (_unused_cache_abort[cache_id]),
             .mem_abort_ack  (1'b0),
             .mem_abort_late (1'b0)
@@ -208,7 +210,11 @@ module sdram_mmu_bridge #(
                 end
                 ST_CPU: begin
                     if (cache_done) begin
-                        state       <= ST_IDLE;
+                        // Keep ownership until physical bank closure after a read miss.
+                        // Capture-to-close is >=3 edges even at minimum tRP;
+                        // cache + bridge response needs two edges.
+                        state <= (!active_write && !cache_hit) ?
+                                 ST_CPU_DRAIN : ST_IDLE;
                         cpu_done    <= 1'b1;
                         if (!active_write) begin
                             cpu_rdata_valid     <= 1'b1;
@@ -220,6 +226,9 @@ module sdram_mmu_bridge #(
                             endcase
                         end
                     end
+                end
+                ST_CPU_DRAIN: begin
+                    if (controller_done) state <= ST_IDLE;
                 end
                 default: begin
                     state           <= ST_IDLE;
@@ -247,6 +256,7 @@ module sdram_mmu_bridge #(
         .BRIDGE_wdata            (bridge_wdata),
         .BRIDGE_rdata            (controller_rdata),
         .BRIDGE_rdata_valid      (controller_read_valid),
+        .BRIDGE_read_captured    (controller_read_captured),
         .BRIDGE_done             (controller_done),
         .BRIDGE_refresh_req      (hit_refresh_req),
         .BRIDGE_refresh_req_ready(hit_refresh_ready),

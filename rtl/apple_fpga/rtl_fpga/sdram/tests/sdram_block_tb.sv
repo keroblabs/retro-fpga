@@ -18,7 +18,7 @@ module sdram_block_tb #(
     wire [1:0] ba;
     wire [3:0] dqm;
     wire cs, ras, cas, we, ready, request_ready, done, valid, sd_clk, cke;
-    wire refresh_request_ready, refresh_done;
+    wire refresh_request_ready, refresh_done, read_captured;
     wire debug_refresh, debug_active;
     wire [31:0] rdata;
     sdram_block #(.CLOCK_HZ(CLOCK_HZ), .CAS_LATENCY(CL), .SPEED_GRADE(SPEED_GRADE),
@@ -28,6 +28,7 @@ module sdram_block_tb #(
         .BRIDGE_req(req), .BRIDGE_req_ready(request_ready), .BRIDGE_rw(rw),
         .BRIDGE_wdata(wdata), .BRIDGE_rdata(rdata),
         .BRIDGE_done(done), .BRIDGE_rdata_valid(valid), .SD_data(dq),
+        .BRIDGE_read_captured(read_captured),
         .BRIDGE_refresh_req(refresh_req), .BRIDGE_refresh_req_ready(refresh_request_ready),
         .BRIDGE_refresh_done(refresh_done),
         .SD_addr(addr), .SD_ba(ba), .SD_dqm(dqm), .SD_cs(cs), .SD_ras(ras),
@@ -66,6 +67,7 @@ module sdram_block_tb #(
     integer accepted_refresh = 0, completed_refresh = 0;
     integer max_observed_gap = 0, observed_refreshes = 0;
     bit prev_done = 0, prev_valid = 0, prev_refresh_done = 0;
+    bit captured_pending = 0;
     bit [10:0] states_seen = 0;
     bit [31:0] random_state = 32'h12345678;
     bit measure_next = 0;
@@ -97,6 +99,7 @@ module sdram_block_tb #(
         prev_done = 0;
         prev_valid = 0;
         prev_refresh_done = 0;
+        captured_pending = 0;
     end
     always @(posedge clk) begin : scoreboard
         response_t item;
@@ -144,9 +147,19 @@ module sdram_block_tb #(
             if ((done && prev_done) || (valid && prev_valid))
                 $fatal(1, "completion stretched beyond one clock");
             if (valid && !done) $fatal(1, "read-valid without completion");
+            if (read_captured) begin
+                if (!ready || !debug_active || done || valid || captured_pending ||
+                    responses.size() == 0 || !responses[0].rd ||
+                    rdata != responses[0].data)
+                    $fatal(1, "invalid early read capture / data");
+                captured_pending = 1;
+            end
             if (done) begin
                 if (!ready || responses.size() == 0) $fatal(1, "unsolicited completion");
                 item = responses.pop_front();
+                if (captured_pending != item.rd)
+                    $fatal(1, "missing or unexpected early read capture");
+                captured_pending = 0;
                 if (valid != item.rd || (item.rd && rdata != item.data))
                     $fatal(1, "bad completion/data: rd=%0b valid=%0b got=%08h expected=%08h",
                            item.rd, valid, rdata, item.data);
@@ -209,7 +222,7 @@ module sdram_block_tb #(
         @(negedge clk); reset_n = 0; req = 0; refresh_req = 0;
         #0.002;
         if ({cs,ras,cas,we} != 4'b1111 || dut.oe_write || cke || ready || done || valid ||
-            refresh_done || refresh_request_ready || debug_refresh || debug_active)
+            refresh_done || read_captured || refresh_request_ready || debug_refresh || debug_active)
             $fatal(1, "unsafe asynchronous reset outputs");
         repeat(4) @(negedge clk);
         reset_n = 1;

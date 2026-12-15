@@ -96,6 +96,8 @@ module sdram_mmu_bridge_tb #(
     integer hit_refresh_events = 0, total_hit_refreshes = 0;
     integer blocked_refresh_cycles = 0, backup_refreshes = 0;
     bit phase_had_active = 0, expected_active = 0, refresh_seen = 0;
+    bit cpu_read_draining = 0;
+    integer read_capture_tick = -1, early_cpu_reads = 0;
     bit previous_debug_refresh = 0, previous_debug_active = 0;
     integer access_close_tick = 0, refresh_end_tick = 0, last_refresh_tick = 0;
     integer debug_refresh_starts = 0, debug_active_starts = 0;
@@ -122,6 +124,8 @@ module sdram_mmu_bridge_tb #(
         score_seen = 0;
         phase_dispatched = 0;
         phase_had_active = 0;
+        cpu_read_draining = 0;
+        read_capture_tick = -1;
         expected_active = 0;
         refresh_seen = 0;
         previous_debug_refresh = 0;
@@ -146,7 +150,7 @@ module sdram_mmu_bridge_tb #(
         integer index;
         ticks++;
         if (reset_n) begin
-            if (ready && (!score_seen || cpu_phase != score_phase) && responses.size() == 0) begin
+            if (ready && !cpu_read_draining && (!score_seen || cpu_phase != score_phase) && responses.size() == 0) begin
                 score_seen = 1;
                 score_phase = cpu_phase;
                 item.owner_cpu = cpu_phase;
@@ -168,6 +172,7 @@ module sdram_mmu_bridge_tb #(
                 responses.push_back(item);
                 phase_dispatched = 0;
                 phase_had_active = 0;
+                read_capture_tick = -1;
                 if (item.needs_memory) expected_dispatches++;
                 accepted++;
             end
@@ -240,10 +245,24 @@ module sdram_mmu_bridge_tb #(
             if (debug_active && debug_refresh) $fatal(1, "debug active/refresh overlap");
             if (ready && (!refresh_seen || ticks - last_refresh_tick > REFRESH_LIMIT_CYCLES))
                 $fatal(1, "DEBUG_refresh exceeded SDRAM refresh deadline");
-            if (debug_active) begin
+            // Early CPU response and physical closure are separate.
+            // The existing pin-derived timing monitor remains active.
+            if (cpu_read_draining) begin
+                if (phase_ready || dut.dispatch || cpu_done || video_valid)
+                    $fatal(1, "CPU read tail accepted or repeated a response");
+                if (!debug_active) cpu_read_draining = 0;
+            end else if (debug_active) begin
                 if (responses.size() != 1 || !responses[0].needs_memory)
                     $fatal(1, "DEBUG_active asserted without a cache miss/write/video read");
                 phase_had_active = 1;
+            end
+            if (dut.controller_read_captured) begin
+                if (responses.size() != 1 || responses[0].write_access ||
+                    !responses[0].needs_memory || !debug_active ||
+                    dut.controller_rdata != responses[0].value ||
+                    read_capture_tick != -1)
+                    $fatal(1, "unexpected captured SDRAM data");
+                read_capture_tick = ticks;
             end
             if (debug_active && !previous_debug_active) debug_active_starts++;
             if (ready && debug_refresh && !previous_debug_refresh) begin
@@ -278,6 +297,11 @@ module sdram_mmu_bridge_tb #(
                         shadow_valid[item.instruction][index] = 1;
                         shadow_word[item.instruction][index] = item.address & 24'hfffffc;
                         if (item.needs_memory) begin
+                            if (read_capture_tick < 0 || ticks-read_capture_tick != 2 ||
+                                !debug_active || phase_ready)
+                                $fatal(1, "CPU miss did not respond at capture+2 before closure");
+                            cpu_read_draining = 1;
+                            early_cpu_reads++;
                             if (item.instruction) instruction_misses++;
                             else data_misses++;
                         end
@@ -603,6 +627,9 @@ module sdram_mmu_bridge_tb #(
         if (debug_hit_refreshes != total_cpu_hits || debug_active_starts == 0 ||
             debug_max_refresh_gap_ns > REFI_NS)
             $fatal(1, "debug pin coverage or refresh deadline failed");
+        if (early_cpu_reads == 0)
+            $fatal(1, "no early CPU read completion exercised");
+        $display("PASS early CPU reads=%0d (capture+2, independent physical close)", early_cpu_reads);
         if (instruction_hits == 0 || data_hits == 0 || instruction_misses == 0 || data_misses == 0)
             $fatal(1, "MMU did not exercise both instruction/data cache hit/miss paths");
         $display("PASS split caches instruction_hits=%0d data_hits=%0d instruction_misses=%0d data_misses=%0d",
