@@ -1,7 +1,7 @@
 # Phase 6C — Apple system and VGA/memory integration verification
 
-Status: Phase 6C-0 accepted by owner on 2026-12-14 (154/154 test
-executions). Next gate: 6C-1 actual CPU transaction timing.
+Status: Phase 6C-1 accepted by owner on 2026-12-15 after c53d27b.
+Next gate: 6C-2 CPU and real SPI/IOMEM DMA memory coherence.
 Do not modify either accepted subsystem until an integration failure
 has been isolated and a targeted correction reviewed.
 
@@ -274,3 +274,37 @@ and assertions unchanged: the real CPU switch accesses must pass.
 Re-run the 33 standalone cases and all four integrated cases, both
 master clocks, with the existing profile matrix at sign-off.
 Implementation is pending compilation and execution on devel.
+
+## Phase 6C-1 acceptance — 2026-12-15
+
+Owner confirmed all tests passed after corrective commit
+`c53d27b31383eee98b8df653de759a672d294de3`, including the original
+local_io finding and the directed line-snapshot regressions. No exact
+execution transcript was supplied in chat; do not invent per-profile
+counts. Phase 6C-1 is accepted by owner. Expected default full-run total
+after the new video case is 161 (120 system, 33 VGA, 8 integration).
+
+## Phase 6C-2 implementation checkpoint
+
+Five additional integration cases cover CPU all-bank mapping, real
+SPI-mapped and direct DMA, CPU/DMA data/instruction-cache coherence, and
+halted legacy IOMEM peripherals. The accepted Phase 6B SpiController
+source is built unchanged via a minimal Driver adapter. Its read()
+advances neutral CPU transactions while running or real master edges
+while halted. HALT acknowledgement follows actual CPU retirement;
+release requires deasserted request and real physical fall. Stale CPU
+pins are intentionally destructive while halted to catch ownership leaks.
+
+All expected memory effects are checked against real SDRAM command pins,
+including exact byte address/DQM/data, no duplicate or unsolicited
+writes, cache-fill physical word address and expected hit/miss counts.
+Direct transactions cannot commit MMU/IOU oracle state. Mapped
+transactions predict from existing references and commit only on
+wire-reported completion; time-dependent C019 is not asserted in
+mapped DMA (its rise sampling is already checked in local_io).
+No internal state or ready/completion is forced. The peripheral test
+requires a complete raster while stopped with no CPU-slot traffic.
+No production RTL was changed. The default suite now contains nine
+integrated cases per clock, expected 171 total executions including
+standalone baselines. Compilation/execution pending on devel.
+6C-3 pixel verification, 6C-4 stress/reset and 6C-5 boot are not accepted.

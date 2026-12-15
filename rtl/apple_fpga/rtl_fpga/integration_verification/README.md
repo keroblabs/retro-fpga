@@ -3,7 +3,7 @@
 See [the approved integration plan](../INTEGRATION_VERIFICATION.md).
 This first gate (6C-0) elaborates one production apple_fpga_core model
 containing both accepted subsystems, with the real SDRAM and VGA pins.
-Neither standalone project nor its RTL has been modified.
+The 6C-0 gate did not modify either standalone project or production RTL.
 
 ## Run
 
@@ -15,8 +15,8 @@ systemd-run --user --scope -p MemoryMax=2G -p TasksMax=64 \
     bash integration_verification/run_phase6c.sh
 ```
 
-Default run: 60 apple_system cases per frequency, 32 current VGA cases
-at 100.7 MHz/CAS 2, then all integrated cases per frequency (currently four).
+Default run: 60 apple_system cases per frequency, 33 current VGA cases
+at 100.7 MHz/CAS 2, then all integrated cases per frequency (currently nine).
 Use --integration-only for the integrated cases once the
 standalone baselines are recorded. Each profile has its own build tree.
 One build job; no SDL or external CPU RTL.
@@ -72,8 +72,31 @@ logical expectations never drive the DUT or the canonical pin model.
 | local_io | Speaker/cassette/annunciators, MMU/IOU status, C019 at real rise, complete raster during local accesses |
 | memory_bus | Cold/hot cache fills, MAIN/AUX0 lanes and neighbours, physical writes, CPU data/instruction coherence and index conflict |
 
-The original wiring_reset case is retained. Run the existing script with
---integration-only for four cases per clock (eight executions), or run
-without arguments for 160 executions including standalone baselines.
-Phase 6C-1 compilation and execution pending devel. No production RTL
-changes. Full DMA/SPI and all-bank coverage follow in 6C-2.
+The original wiring_reset case is retained. Phase 6C-1 accepted by
+the owner on 2026-12-15 following the source-line snapshot correction
+in c53d27b; all tests passed. The exact execution transcript was not
+provided in chat. See the integration plan for the correction.
+
+## Phase 6C-2 — CPU and real SPI DMA
+
+Five new cases, labelled phase6c2, use the existing master-edge scheduler,
+independent MMU/IOU/byte scoreboard and physical SDRAM observer. The
+canonical SPI controller source is compiled unchanged against an adapter
+that executes real CPU cycles or advances the same clock while halted.
+There is no second memory model or host-supplied completion.
+
+| Case | Scope |
+| --- | --- |
+| cpu_banks | MAIN/all AUX, independent RAMRD/RAMWR, ALTZP, 80STORE, LC/slot mapping, post-boot AUX15 alias |
+| dma_mapped | Real SPI halt/grant, mapped local/PROM/memory, all AUX, LC/slot, resume |
+| dma_direct | All 17 banks, physical lanes, bank-crossing INC, invalid addresses and boot protection |
+| dma_coherence | CPU-to-DMA reads, mapped/direct DMA writes, warmed data and instruction cache invalidation and conflicts |
+| dma_peripherals | Halted mailbox/keyboard/joystick/paddle, direct-mode publication, complete VGA raster while stopped |
+
+Run --integration-only for nine cases per clock (18 executions), or
+without arguments for 171 executions including standalone baselines.
+To isolate this gate after building a profile:
+`ctest --test-dir integration_verification/build-100700000-cl2-refi7812 -L phase6c2 --output-on-failure`.
+Compilation and execution on devel are pending. No production RTL change
+in this gate; correct only isolated failures. Pixel scoring, long stress,
+reset recovery and full bootstrap remain subsequent stages.

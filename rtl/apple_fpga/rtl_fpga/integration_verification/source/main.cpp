@@ -3,6 +3,8 @@
 #include "verilated.h"
 #include "mmu_reference.h"
 #include "iou_reference.h"
+#include "cpu_bus.h" // SPI scheduler adapter, not a second CPU driver
+#include "spi_controller.h"
 
 #include <algorithm>
 #include <array>
@@ -56,7 +58,7 @@ struct Raster {
 // functional pin model. No DEBUG_refresh or internal cache state used.
 struct MemoryMonitor {
     bool tracking = false;
-    unsigned refreshes = 0, reads = 0, writes = 0;
+    unsigned refreshes = 0, reads = 0, writes = 0, cpu_read_commands = 0;
     unsigned last = 0, max_gap = 0, cas = 0;
 
     // Independent pin observer, not a second SDRAM model. Reconstruct
@@ -111,8 +113,10 @@ struct MemoryMonitor {
                 }
             } else {
                 ++reads;
-                if (p.cpu_clk)
+                if (p.cpu_clk) {
+                    ++cpu_read_commands;
                     cpu_reads.push_back(word);
+                }
             }
         }
         if (edge - last > REFRESH_LIMIT)
@@ -122,6 +126,9 @@ struct MemoryMonitor {
 
 struct Harness {
     model_test_t p;
+    Driver spi_driver{p};
+    bool allow_halt = false;
+    unsigned dma_transactions = 0, spi_selector = 0, dma_status = 0;
     rtl_data_t pins{&p, 0, FALSE};
     Raster raster;
     MemoryMonitor memory;
@@ -142,6 +149,16 @@ struct Harness {
     bool last_retired_read = true;
 
     Harness() {
+        // SpiController::finish uses read() to advance real time. While
+        // running, execute neutral CPU cycles; while stopped, advance the
+        // very same master-edge scheduler without fabricating transactions.
+        spi_driver.advance = [this](uint16_t) {
+            if (p.core_halted) {
+                for (unsigned i=0; i<PERIOD; ++i) tick();
+            } else {
+                rd(0xc0f0);
+            }
+        };
         p.clk = 0;
         p.reset_n = 0;
         p.core_addr = 0xc0f0; // neutral, unclaimed local read
@@ -173,13 +190,20 @@ struct Harness {
                 ", cpu_ready=" + std::to_string(p.cpu_ready) +
                 ", SD_ready=" + std::to_string(p.SD_ready) +
                 ", CPU address=" + std::to_string(p.core_addr) +
-                ", read=" + std::to_string(p.core_rw) + "]");
+                ", read=" + std::to_string(p.core_rw) +
+                ", SPI selector=" + std::to_string(spi_selector) +
+                ", DMA status=" + std::to_string(dma_status) + "]");
     }
 
     // One master edge. Consume pre-edge enables and external SDRAM
     // commands, then evaluate the actual RTL posedge and settled pins.
     // The harness never assigns cpu_clk, phase enables, ready or done.
     void tick() {
+        if (spi_driver.before_tick) {
+            spi_driver.before_tick();
+            p.eval();
+        }
+        const bool old_halt_request = p.core_halt_request;
         const bool rise = p.cpu_rise_ce;
         const bool fall = p.cpu_fall_ce;
         const bool ready = p.cpu_ready;
@@ -252,7 +276,14 @@ struct Harness {
                 }
                 check(!p.SPK_OUT && !p.CAS_OUT, "unexpected I/O side effect");
             }
-            check(!p.core_halt_request, "unexpected halt request");
+            if (!allow_halt)
+                check(!p.core_halt_request, "unexpected halt request");
+            if (p.core_halted) {
+                check(!p.core_done && !p.core_rdata_valid,
+                      "DMA/idle response leaked to halted CPU");
+                if (old_halt_request && !p.core_halt_request)
+                    check(fall, "halt released outside physical fall");
+            }
         }
     }
 
@@ -336,7 +367,8 @@ struct Harness {
     // enables. Start in low phase, set pins before rise, hold through fall.
     // The reference predicts expected values but never drives responses.
     uint8_t access(Request req, std::optional<unsigned> expected_reads = {}) {
-        check(p.cpu_ready && !p.cpu_clk, "CPU request must start in ready low phase");
+        check(p.cpu_ready && !p.cpu_clk && !p.core_halted,
+              "CPU request must start running in ready low phase");
         const Mapping mapping = mmu.predict(req, boot_rom);
         auto wanted = mapping.local_data;
         if (req.read && mapping.owner == Owner::Memory)
@@ -531,11 +563,72 @@ struct Harness {
         rd(0x2200,false,1);
     }
 
+    void cpu_banks() {
+        begin_transactions();
+        // Distinct values at the same addresses in every bank; read back
+        // after all writes so an aliased bank cannot pass by reading itself.
+        wr(0xc002); wr(0xc004);
+        for (unsigned i=0;i<4;++i) wr(uint16_t(0x1800+i),uint8_t(0x10+i));
+        wr(0x0010,0x11);
+        wr(0xc003); wr(0xc005); wr(0xc009);
+        for (unsigned bank=0;bank<16;++bank) {
+            wr(0xc073,uint8_t(bank));
+            for (unsigned i=0;i<4;++i)
+                wr(uint16_t(0x1800+i),uint8_t(0x40+bank*4+i));
+            wr(0x0010,uint8_t(0x80+bank));
+            wr(0xbfff,uint8_t(0xe0+bank));
+        }
+        for (unsigned bank=0;bank<16;++bank) {
+            wr(0xc073,uint8_t(bank));
+            for (unsigned i=0;i<4;++i) rd(uint16_t(0x1800+i));
+            rd(0x0010); rd(0xbfff);
+        }
+        wr(0xc008); wr(0xc002); wr(0xc004);
+        rd(0x0010);
+        for (unsigned i=0;i<4;++i) rd(uint16_t(0x1800+i));
+
+        // Read and write mapping are independent. ALTZP and 80STORE
+        // override the normal RAMRD/RAMWR choice on their own regions.
+        wr(0xc073,3); wr(0xc005); wr(0x1810,0x5a);
+        rd(0x1810); wr(0xc003); rd(0x1810);
+        wr(0xc004); wr(0x1810,0x39); rd(0x1810);
+        wr(0xc002); rd(0x1810);
+        wr(0xc001); rd(0xc054); wr(0x0400,0x41); wr(0x2000,0x42);
+        rd(0xc055); rd(0xc057); wr(0x0400,0x51); wr(0x2000,0x52);
+        rd(0x0400); rd(0x2000); rd(0xc054); rd(0x0400); rd(0x2000);
+        rd(0xc055); rd(0xc056); rd(0x2000); wr(0xc000); rd(0x0400);
+
+        // Actual LC double strobe, both D000 halves, common E000 and
+        // ALTZP-selected auxiliary LC. ROM/slot accesses remain real.
+        for (unsigned aux : {0u,1u}) {
+            wr(aux?0xc009:0xc008);
+            rd(0xc082); rd(0xc083); rd(0xc083);
+            wr(0xd123,uint8_t(0x61+aux)); wr(0xe123,uint8_t(0x71+aux));
+            rd(0xc082); rd(0xc08b); rd(0xc08b);
+            wr(0xd123,uint8_t(0x81+aux)); rd(0xd123); rd(0xe123);
+            rd(0xc083); rd(0xd123); rd(0xe123);
+            rd(0xc082); rd(0xd123);
+        }
+        wr(0xc008);
+        for (unsigned slot=1;slot<=7;++slot) {
+            rd(uint16_t(0xc000+slot*256)); rd(0xc800); rd(0xcfff);
+        }
+        wr(0xc007); rd(0xc100); rd(0xc800); wr(0xc006);
+        wr(0xc00b); rd(0xc300); rd(0xc800); rd(0xcfff);
+
+        // AUX15 is reserved after PROM handoff; the CPU aliases AUX0.
+        wr(0xc046); wr(0xc003); wr(0xc005); wr(0xc073,15);
+        wr(0x1800,0x92); rd(0x1800);
+        wr(0xc073,0); rd(0x1800);
+        wr(0xc073,14); rd(0x1800);
+    }
+
     void report(const std::string& name) {
         check(memory.cas == INTEGRATION_CAS_LATENCY, "SDRAM CAS mode mismatch");
         check(memory.refreshes > 0 && memory.reads > 0, "missing SDRAM activity");
         std::cout << "PASS integration " << name << " " << CLOCK_HZ
                   << " Hz, transactions=" << transactions
+                  << ", DMA transactions=" << dma_transactions
                   << ", latest completion offset=" << latest_completion
                   << "/" << HALF-1 << ", SDRAM reads=" << memory.reads
                   << ", writes=" << memory.writes
@@ -543,6 +636,361 @@ struct Harness {
                   << ", raster frames=" << raster.frames << "\n";
     }
 };
+
+// Reuse the accepted Phase 6B selectors and status ABI. This driver
+// differs from Phase 6B in one essential respect: it never supplies a
+// memory response or phase enable. All traffic goes through the real
+// wrapper and physical SDRAM pin model.
+constexpr unsigned CONTROL=9, LO=10, HI=11, BANK=12, DATA_IN=13,
+                   DATA_OUT=15, STATUS=16;
+constexpr unsigned HALT=1, MEMORY=2, INC=4, CLR=8, READ=16, WRITE=32;
+constexpr unsigned GRANT=1, BUSY=2, RD_DONE=4, ERROR=8, MODE=16,
+                   HALT_REQ=32, WR_DONE=64, FAULT=128;
+constexpr unsigned DONE_MASK=RD_DONE|WR_DONE;
+
+struct Dma {
+    Harness& h;
+    SpiController spi;
+    unsigned mode=0;
+    bool transfer_window=false;
+
+    explicit Dma(Harness& harness):h(harness),spi(h.spi_driver) {
+        h.allow_halt=true;
+    }
+    ~Dma() { h.allow_halt=false; }
+
+    void equal(unsigned actual,unsigned wanted,const char* what) {
+        h.check(actual==wanted,(std::string(what)+" expected="+
+              std::to_string(wanted)+" actual="+std::to_string(actual)).c_str());
+    }
+
+    SpiReply frame(unsigned selector,uint8_t value=0) {
+        const auto reads=h.memory.cpu_read_commands, writes=h.memory.writes;
+        h.spi_selector=selector;
+        // The canonical scheduler samples MISO before each rising SCLK,
+        // including the legacy five-bit status preamble. Jitter is deliberate.
+        auto reply=spi.exchange(selector,value,6,14,true);
+        equal(reply.samples,14,"SPI wire sample count");
+        if (!transfer_window) {
+            equal(h.memory.cpu_read_commands,reads,"unsolicited high-slot SDRAM read");
+            equal(h.memory.writes,writes,"unsolicited SDRAM write");
+        }
+        return reply;
+    }
+
+    unsigned status() {
+        h.dma_status=frame(STATUS).data;
+        return h.dma_status;
+    }
+
+    unsigned ownership() const { return GRANT|HALT_REQ|(mode?MODE:0); }
+
+    void halt(unsigned target=0) {
+        h.check(!h.p.core_halted && !h.p.core_halt_request,"already halted");
+        const unsigned retained=status()&DONE_MASK;
+        const auto data=frame(DATA_OUT).data;
+        mode=target;
+        frame(CONTROL,HALT|mode);
+        h.check(h.p.core_halt_request,"missing halt request");
+        equal(status(),retained|HALT_REQ|(mode?MODE:0),"grant before CPU ack");
+        // Retire a real CPU operation while the request is asserted.
+        h.rd(0xc0f0);
+        h.check(!h.p.cpu_clk,"ack must follow actual CPU fall");
+        h.p.core_halted=1;
+        // A stopped CPU's stale address must not create mailbox writes.
+        h.p.core_addr=0xc0f1;
+        h.p.core_rw=0;
+        h.p.core_wdata=0x99;
+        h.p.core_m1=1;
+        h.p.eval();
+        equal(status(),retained|ownership(),"grant after CPU ack");
+        equal(frame(DATA_OUT).data,data,"halt changed DMA result");
+    }
+
+    void target(unsigned target) {
+        const auto old=status()&DONE_MASK;
+        frame(CONTROL,HALT|target);
+        mode=target;
+        equal(status(),old|ownership(),"target selection");
+        h.check_io(h.iou);
+    }
+
+    void resume() {
+        const unsigned retained=status()&DONE_MASK;
+        const auto data=frame(DATA_OUT).data;
+        frame(CONTROL,0);
+        equal(status(),retained,"release status");
+        equal(frame(DATA_OUT).data,data,"resume changed result");
+        h.check(!h.p.core_halt_request && !h.p.cpu_clk,"resume before safe release");
+        // Stage neutral CPU pins before releasing the ack.
+        h.p.core_addr=0xc0f0; h.p.core_rw=1;
+        h.p.core_m1=0; h.p.core_wdata=0;
+        h.p.core_halted=0; h.p.eval();
+        h.rd(0xc0f0);
+    }
+
+    void idle(unsigned periods=4) {
+        const auto reads=h.memory.cpu_read_commands,writes=h.memory.writes;
+        while(periods--) for(unsigned n=0;n<PERIOD;++n) h.tick();
+        equal(h.memory.cpu_read_commands,reads,"idle DMA high-slot read");
+        equal(h.memory.writes,writes,"idle DMA physical write");
+        h.check_io(h.iou);
+    }
+
+    void stage(uint32_t address,uint8_t data=0) {
+        frame(LO,uint8_t(address)); frame(HI,uint8_t(address>>8));
+        frame(BANK,uint8_t(address>>16)); frame(DATA_IN,data);
+    }
+
+    void await(unsigned done) {
+        for(unsigned i=0;i<32;++i) {
+            const auto s=status();
+            h.check(!(s&(FAULT|ERROR)),"DMA command error/fault");
+            equal(s&(GRANT|HALT_REQ|MODE),ownership(),"DMA lost ownership");
+            if (!(s&BUSY) && (s&DONE_MASK)==done) return;
+        }
+        h.check(false,"DMA completion timeout");
+    }
+
+    uint8_t transfer(const Mapping& m,bool read,uint8_t data,
+                     std::optional<uint8_t> wanted,unsigned extra=0,
+                     std::optional<unsigned> reads={}) {
+        h.check(h.p.core_halted && !transfer_window,"invalid DMA transfer window");
+        h.memory.clear_transaction();
+        transfer_window=true;
+        frame(CONTROL,HALT|mode|(read?READ:WRITE)|extra);
+        await(read?RD_DONE:WR_DONE);
+        transfer_window=false;
+        if (m.owner==Owner::Memory && !read) {
+            equal(h.memory.write_commands,1,"DMA physical write command count");
+            equal(unsigned(h.memory.byte_writes.size()),1,"DMA physical byte count");
+            const auto& w=h.memory.byte_writes.front();
+            equal(w.address,Harness::physical(m.address),"DMA physical write address");
+            equal(w.data,data,"DMA physical write data");
+            h.expected.at(m.address)=data;
+        } else {
+            equal(h.memory.write_commands,0,"DMA unexpected write");
+            h.check(h.memory.byte_writes.empty(),"DMA unexpected byte write");
+        }
+        if (m.owner==Owner::Memory && read) {
+            h.check(h.memory.cpu_reads.size()<=1,"DMA duplicate cache fill");
+            for(auto addr:h.memory.cpu_reads)
+                equal(addr,Harness::physical(m.address)&~uint32_t(3),"DMA physical read address");
+        } else {
+            h.check(h.memory.cpu_reads.empty(),"DMA unexpected cache fill");
+        }
+        if(reads) equal(unsigned(h.memory.cpu_reads.size()),*reads,"DMA cache hit/miss count");
+        ++h.dma_transactions;
+        if (!read) return 0;
+        auto result=frame(DATA_OUT).data;
+        if(wanted) equal(result,*wanted,"DMA read result");
+        equal(frame(DATA_OUT,0xff).data,result,"DMA result read must be non-destructive");
+        return result;
+    }
+
+    uint8_t mapped(Request req,std::optional<uint8_t> override_read={},
+                   std::optional<unsigned> reads={}) {
+        h.check(mode==0,"mapped DMA in direct mode");
+        auto m=h.mmu.predict(req,h.boot_rom);
+        auto wanted=m.local_data;
+        if (m.owner==Owner::Memory && req.read)
+            wanted=h.expected.at(m.address);
+        else if (m.owner==Owner::Local && req.read) {
+            auto io=h.iou.read_value(req,h.p.v_blanking,h.p.CAS_IN);
+            if(io) wanted=io;
+            // C019 is time dependent; exact rise sampling is tested in 6C-1.
+            if(req.address==0xc019) wanted.reset();
+        }
+        if(override_read) wanted=override_read;
+        stage(req.address,req.data);
+        auto result=transfer(m,req.read,req.data,wanted,0,reads);
+        h.mmu.commit(req); h.iou.commit(req);
+        h.check_io(h.iou);
+        return result;
+    }
+
+    uint8_t rd(uint16_t address,std::optional<uint8_t> value={},
+               std::optional<unsigned> reads={}) {
+        return mapped({address,true,0,false},value,reads);
+    }
+    void wr(uint16_t address,uint8_t value=0) { mapped({address,false,value,false}); }
+
+    uint8_t direct(uint32_t address,bool read,uint8_t data=0,
+                   unsigned extra=0,std::optional<unsigned> reads={}) {
+        h.check(mode==MEMORY,"direct DMA in mapped mode");
+        if(extra&INC) frame(DATA_IN,data);
+        else stage(address,data);
+        auto wanted=read?std::optional<uint8_t>(h.expected.at(address)):std::nullopt;
+        auto result=transfer({Owner::Memory,address,{}},read,data,wanted,extra,reads);
+        h.check_io(h.iou); // direct memory cannot have Apple I/O side effects
+        return result;
+    }
+
+    void reject(unsigned command) {
+        const auto before=status();
+        frame(CONTROL,uint8_t(command));
+        equal(status(),before|ERROR,"invalid DMA command");
+        h.check_io(h.iou);
+    }
+    void clear() {
+        const auto before=status();
+        frame(CONTROL,HALT|mode|CLR);
+        equal(status(),before&~ERROR,"DMA error clear");
+    }
+};
+
+void dma_mapped(Harness& h) {
+    h.begin_transactions();
+    Dma a(h);
+    a.stage(0x400,0x41);
+    a.reject(HALT|WRITE); a.frame(CONTROL,CLR);
+    a.halt();
+    a.reject(READ); a.reject(HALT|MEMORY|READ); a.clear();
+    a.idle(8);
+    a.equal(a.frame(5).status,0,"stale halted CPU mailbox");
+    for(unsigned address:{0xff00u,0xff27u,0xfffcu,0xfffdu}) a.rd(uint16_t(address));
+    a.rd(0xc030); a.wr(0xc021);
+    for(unsigned sw=0xc050;sw<=0xc05f;++sw) a.rd(uint16_t(sw));
+    for(unsigned sw=0xc000;sw<=0xc00f;++sw) a.wr(uint16_t(sw));
+    for(unsigned sw=0xc011;sw<=0xc01f;++sw) a.rd(uint16_t(sw));
+    a.wr(0xc000); a.wr(0xc003); a.wr(0xc005); a.wr(0xc009);
+    for(unsigned bank=0;bank<16;++bank) {
+        a.wr(0xc073,uint8_t(bank));
+        a.wr(0x1800,uint8_t(0x40+bank)); a.wr(0x0010,uint8_t(0x80+bank));
+    }
+    for(unsigned bank=0;bank<16;++bank) {
+        a.wr(0xc073,uint8_t(bank)); a.rd(0x1800); a.rd(0x0010);
+    }
+    a.wr(0xc073,14);
+    a.rd(0xc082); a.rd(0xc083); a.rd(0xc083);
+    a.wr(0xd123,0xa3); a.rd(0xd123);
+    a.rd(0xc082); a.rd(0xc08b); a.rd(0xc08b);
+    a.wr(0xd123,0xb3); a.rd(0xd123);
+    a.rd(0xc083); a.rd(0xd123);
+    a.rd(0xc082);
+    for(unsigned slot=1;slot<=7;++slot) {
+        a.rd(uint16_t(0xc000+slot*256)); a.rd(0xc800); a.rd(0xcfff);
+    }
+    a.resume();
+    h.rd(0x1800); h.rd(0x0010);
+    h.rd(0xc013); h.rd(0xc014); h.rd(0xc016);
+}
+
+void dma_direct(Harness& h) {
+    h.begin_transactions();
+    Dma a(h);
+    a.halt(MEMORY);
+    // All four physical byte lanes in each bank, including interleaved
+    // MAIN/AUX0 and linear AUX1-15. Read after every bank is populated.
+    for(unsigned bank=0;bank<17;++bank) {
+        for(unsigned i=0;i<4;++i)
+            a.direct((bank<<16)|0x1800|i,false,uint8_t(bank*4+i+1));
+        for(unsigned offset:{0u,0xc030u,0xc046u,0xc051u,0xc073u,0xffffu})
+            a.direct((bank<<16)|offset,false,uint8_t(bank^offset^0x5a));
+    }
+    for(unsigned bank=0;bank<17;++bank) {
+        for(unsigned i=0;i<4;++i) a.direct((bank<<16)|0x1800|i,true);
+        for(unsigned offset:{0u,0xc030u,0xc046u,0xc051u,0xc073u,0xffffu})
+            a.direct((bank<<16)|offset,true);
+    }
+    // Continuation across the interleaved-to-linear bank boundary too.
+    for(uint32_t start:{0xfffeu,0x1fffeu}) {
+        a.direct(start,false,0x31);
+        for(unsigned i=1;i<=5;++i) a.direct(start+i,false,uint8_t(0x31+i),INC);
+        a.direct(start,true);
+        for(unsigned i=1;i<=5;++i) a.direct(start+i,true,0,INC);
+    }
+    a.direct(0x10ffff,true);
+    a.reject(HALT|MEMORY|READ|INC); a.clear();
+    a.stage(0x110000); a.reject(HALT|MEMORY|READ); a.clear();
+    a.stage(0xffffff); a.reject(HALT|MEMORY|WRITE); a.clear();
+
+    // Direct memory writes at C0xx did not touch the IOU or disable PROM.
+    a.direct(0x10fffc,false,0x12);
+    a.target(0);
+    a.rd(0xc01a,0); a.rd(0xc013,0); a.rd(0xfffc);
+    a.stage(0x10000); a.reject(HALT|READ); a.clear();
+    a.wr(0xc046); a.rd(0xfffc,0x12);
+    a.target(MEMORY);
+    a.stage(0x100000,0x99); a.reject(HALT|MEMORY|WRITE); a.clear();
+    a.direct(0x100000,true);
+    a.direct(0xfffff,false,0x75);
+    a.reject(HALT|MEMORY|WRITE|INC); a.clear();
+    a.target(0);
+    a.wr(0xc003); a.wr(0xc005); a.wr(0xc073,15);
+    a.wr(0x1800,0x5b); a.rd(0x1800);
+    a.target(MEMORY);
+    a.equal(a.direct(0x011800,true),0x5b,"post-boot mapped AUX15 alias");
+    a.direct(0x101800,true);
+    a.resume();
+    h.rd(0x1800);
+}
+
+void dma_coherence(Harness& h) {
+    h.begin_transactions();
+    Dma a(h);
+    for(unsigned bank:{0u,1u,5u}) {
+        h.wr(0xc073,uint8_t(bank?bank-1:0));
+        h.wr(bank?0xc003:0xc002); h.wr(bank?0xc005:0xc004);
+        const uint32_t base=(bank<<16)|0x2400;
+        h.wr(0x2400,0x21); h.wr(0x2401,0x32);
+        h.rd(0x2400,false,1); h.rd(0x2400,false,0);
+        h.rd(0x2400,true,1); h.rd(0x2400,true,0);
+        a.halt();
+        // CPU wrote the byte and warmed both caches. Mapped DMA shares
+        // data cache; the write must invalidate both data/instruction tags.
+        a.rd(0x2400,0x21,0); a.wr(0x2400,0x43);
+        a.rd(0x2400,0x43,1); a.rd(0x2400,0x43,0);
+        a.resume();
+        h.rd(0x2400,true,1); h.rd(0x2400,true,0);
+        h.rd(0x2400,false,0); h.rd(0x2401);
+        // Warm both again, then exercise direct memory DMA independently.
+        a.halt(MEMORY);
+        a.direct(base,true,0,0,0);
+        a.direct(base,false,0xea);
+        a.resume();
+        h.rd(0x2400,false,1); h.rd(0x2400,false,0);
+        h.rd(0x2400,true,1); h.rd(0x2400,true,0);
+        h.rd(0x2401);
+        // Conflict is 1 KiB physical, i.e. 512 MAIN/AUX0 logical
+        // bytes or 1024 linear-bank bytes.
+        const uint16_t conflict=bank<=1?0x2600:0x2800;
+        h.rd(conflict,false,1); h.rd(0x2400,false,1);
+        h.rd(conflict,true,1); h.rd(0x2400,true,1);
+    }
+}
+
+void dma_peripherals(Harness& h) {
+    h.begin_transactions();
+    Dma a(h);
+    a.halt();
+    a.frame(1,0xa5); a.frame(2,0xd3);
+    a.equal(a.frame(5).status,6,"halted RX/KBD pending flags");
+    a.rd(0xc0f3,0x80); a.rd(0xc0f2,0xa5); a.rd(0xc0f3,0);
+    a.rd(0xc000,0xd3); a.wr(0xc010); a.rd(0xc000,0x53);
+    a.wr(0xc0f1,0x69);
+    a.equal(a.frame(5).status,1,"halted TX pending flag");
+    a.equal(a.frame(0).data,0x69,"halted mailbox TX");
+    a.equal(a.frame(5).status,0,"mailbox flags after consumption");
+    a.frame(8,7); a.rd(0xc061,0x80); a.rd(0xc062,0x80); a.rd(0xc063,0x80);
+
+    a.frame(3,255); a.rd(0xc070); a.rd(0xc064,0x80);
+    a.target(MEMORY);
+    a.frame(1,0x42); a.frame(2,0xc1);
+    a.idle(13*256+8);
+    a.equal(a.frame(5).status,6,"direct-mode legacy pending flags");
+    // A complete physical frame while halted, with real refresh/video
+    // reads but no high-slot reads, writes, or CPU completions.
+    const unsigned deadline=h.pins.clock_counter+3*FRAME_CLOCKS;
+    const auto before=h.raster.frames;
+    while(h.raster.frames==before && h.pins.clock_counter<deadline) a.idle(1);
+    h.check(h.raster.frames>before,"no complete raster during halt");
+    a.target(0);
+    a.rd(0xc064,0); a.rd(0xc0f2,0x42); a.rd(0xc000,0xc1); a.wr(0xc010);
+    a.equal(a.frame(5).status,0,"halted legacy pending flags not cleared");
+    a.resume();
+    h.rd(0xc01a);
+}
 
 } // namespace
 
@@ -562,6 +1010,11 @@ int main(int argc, char** argv) {
             if      (name == "startup_prom") harness.startup_prom();
             else if (name == "local_io")     harness.local_io();
             else if (name == "memory_bus")   harness.memory_bus();
+            else if (name == "cpu_banks")    harness.cpu_banks();
+            else if (name == "dma_mapped")   dma_mapped(harness);
+            else if (name == "dma_direct")   dma_direct(harness);
+            else if (name == "dma_coherence") dma_coherence(harness);
+            else if (name == "dma_peripherals") dma_peripherals(harness);
             else throw std::runtime_error("unknown integration case");
             harness.report(name);
         }

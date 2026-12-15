@@ -17,7 +17,7 @@ if (( baseline )); then
     echo "Re-establish apple_system baseline (60 cases per clock)"
     bash ../apple_system/verification/run_phase6b.sh
 
-    echo "Re-establish current apple_vga_memory baseline (32 cases)"
+    echo "Re-establish current apple_vga_memory baseline (33 cases)"
     V=../verification
     B="$V/build-6c-baseline"
     cmake -S "$V" -B "$B" -DCMAKE_BUILD_TYPE=Release \

@@ -39,9 +39,16 @@ foreach(file rtl_model_sdram.cpp rtl_model_sdram.h rtl_model_vga.cpp rtl_model_v
                    "${ADAPTER}/${file}" COPYONLY)
 endforeach()
 configure_file(harness/rtl_model.h "${ADAPTER}/rtl_model.h" COPYONLY)
+# Compile the accepted SPI wire scheduler unchanged. Its Driver adapter
+# advances the integrated master clock, never synthesizes a bus response.
+foreach(file spi_controller.cpp spi_controller.h)
+    configure_file("${SYSTEM_REFERENCE}/${file}" "${ADAPTER}/${file}" COPYONLY)
+endforeach()
+configure_file(harness/cpu_bus.h "${ADAPTER}/cpu_bus.h" COPYONLY)
 
 add_executable(integration_tests
     source/main.cpp
+    "${ADAPTER}/spi_controller.cpp"
     "${SYSTEM_REFERENCE}/mmu_reference.cpp"
     "${SYSTEM_REFERENCE}/iou_reference.cpp"
     "${ADAPTER}/rtl_model_sdram.cpp"
@@ -108,5 +115,12 @@ set_tests_properties(integration.wiring_reset PROPERTIES LABELS phase6c0
 foreach(case startup_prom local_io memory_bus)
     add_test(NAME integration.${case} COMMAND integration_tests ${case})
     set_tests_properties(integration.${case} PROPERTIES LABELS phase6c1
+        TIMEOUT 180 WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+endforeach()
+
+# Phase 6C-2: actual SPI-driven DMA and integrated all-bank coherence.
+foreach(case cpu_banks dma_mapped dma_direct dma_coherence dma_peripherals)
+    add_test(NAME integration.${case} COMMAND integration_tests ${case})
+    set_tests_properties(integration.${case} PROPERTIES LABELS phase6c2
         TIMEOUT 180 WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 endforeach()
