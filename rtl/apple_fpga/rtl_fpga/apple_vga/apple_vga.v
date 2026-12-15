@@ -17,9 +17,9 @@ module apple_vga #(
     input wire          video_data_valid,
     input wire          dhires_enable,
     input wire          color_enable,
-    input wire          SW_TEXT,
-    input wire          SW_HIRES,
-    input wire          SW_MIXED,
+    input wire [8:0]    live_controls,
+    output wire [8:0]   fetch_controls,
+    input wire          fetch_lores,
 
     output reg [3:0]    vga_r,
     output reg [3:0]    vga_g,
@@ -48,7 +48,8 @@ module apple_vga #(
                         display_valid,
                         display_bank,
                         display_dhires_enable,
-                        display_color_enable;
+                        display_color_enable,
+                        display_lores;
     wire [5:0]          write_address;
     wire [31:0]         write_data,
                         read_data;
@@ -103,11 +104,6 @@ module apple_vga #(
                         lores_rgb;
     // Vertical status must stay constant across horizontal porches.
     assign v_blanking = (v_count >= 10'd480);
-    // apple_line already accounts for the VGA border and doubled rows.
-    // Use the displayed line here; fetch_apple_line may be ahead of it.
-    wire                mixed_text = SW_MIXED && (apple_line >= 8'd160);
-    wire                display_hires = SW_HIRES && !mixed_text;
-    wire                display_text = SW_TEXT || mixed_text;
 
     // Marks the RGB/sync/DE update on this edge, for post-edge observers.
     always @(posedge clk or negedge reset_n) begin
@@ -151,6 +147,9 @@ module apple_vga #(
         .source_start     (source_start),
         .source_end       (source_end),
         .source_line      (apple_line),
+        .live_controls    (live_controls),
+        .fetch_controls   (fetch_controls),
+        .fetch_lores      (fetch_lores),
         .fetch_req        (fetch_req),
         .fetch_apple_line (fetch_apple_line),
         .fetch_word       (fetch_word),
@@ -165,6 +164,7 @@ module apple_vga #(
         .display_bank     (display_bank),
         .display_dhires_enable (display_dhires_enable),
         .display_color_enable  (display_color_enable),
+        .display_lores    (display_lores),
         .video_underrun   (video_underrun),
         .fetch_error      (fetch_error)
     );
@@ -293,9 +293,9 @@ module apple_vga #(
             vga_de            <= 1'b0;
         end else if (pixel_ce) begin
             dhires_enable_stage1 <= display_dhires_enable;
-            color_enable_stage1  <= display_color_enable && !mixed_text;
+            color_enable_stage1  <= display_color_enable;
             phase_stage1      <= position[1:0];
-            lores_stage1      <= !display_text && !display_hires;
+            lores_stage1      <= display_lores;
             lores_rgb_stage1  <= lores_rgb;
             mono_stage1       <= mono_bit;
             hgr_stage1        <= hgr_bit;

@@ -267,11 +267,11 @@ static void advance_frames(Driver& d,unsigned count)
     require(d.rtl->p_model->v_blanking,"retrace callback outside vertical blanking");
 }
 
-static void wait_active(Driver& d,unsigned y)
+static void wait_active(Driver& d,unsigned y,unsigned x=0)
 {
     // The independent public-pin observer counts DE samples since VSYNC.
     // No internal raster counters or fetch pointers are read.
-    const unsigned start=frames, target=y*width+1;
+    const unsigned start=frames, target=y*width+x+1;
     require(d.raster.synced && d.raster.active<target,"active scan target already passed");
     for (unsigned clocks=0;d.raster.active<target && clocks<frame_clocks;++clocks) {
         d.tick();
@@ -508,7 +508,7 @@ static void stress_test(const std::string& name,Driver& d,const Font& font,bool 
 static const char* dynamic_names[] = {
     "live_pages", "live_hires_pages", "live_modes", "live_altchar", "scroll40", "scroll80",
     "aux_bank_isolation",
-    "active_text_writes", "active_hires_writes", "midframe_page",
+    "active_text_writes", "active_hires_writes", "midframe_page", "midline_modes",
     "cache_coherence", "memory_random", "refresh_traffic", "reset_recovery"
 };
 
@@ -531,12 +531,31 @@ static void dynamic_test(const char* test,Driver& d,const Font& font,bool dump)
     Scenario a=named("text40"), b=named("text40_page2");
     auto tag=[&](Scenario& s){s.name=test;};
     auto start=[&](const Scenario& s) {
-        // Preload may end during active scanning. Align even the initial
-        // mode change to blanking; never split fetch metadata mid-line.
+        // Establish a fully new baseline after preload, independent of
+        // any source lines already buffered during that preload.
         advance_frames(d,1);
         apply_mode(d,s);
         advance_frames(d,1);
         checkpoint(d,s,font,dump,"initial");
+    };
+
+    // With both banks in steady state, at even VGA row y (source line
+    // (y-48)/2) the next source line is filling in the freed bank.
+    // x=100 is safely after its first request and before its twentieth
+    // response (one word per CPU period, 24 pixels). The next snapshot
+    // occurs after this doubled row, so the first new VGA row is y+4.
+    // Check every pixel including both rows of the in-flight source line.
+    auto switch_midline=[&](const Scenario& old_mode,const Scenario& new_mode,
+                            unsigned y,const std::string& label) {
+        require(y>=48 && y<=424 && !(y&1),"invalid doubled-row transition");
+        wait_active(d,y,100);
+        const unsigned frame=frames, writes=d.writes;
+        apply_mode(d,new_mode);
+        advance_frames(d,1);
+        require(frames==frame+1 && d.writes==writes,"unexpected frame/write during switch");
+        checkpoint(d,new_mode,font,dump,label+"-split",&old_mode,y+4);
+        advance_frames(d,1);
+        checkpoint(d,new_mode,font,dump,label+"-settled");
     };
 
     if (name=="live_pages" || name=="midframe_page") {
@@ -546,16 +565,7 @@ static void dynamic_test(const char* test,Driver& d,const Font& font,bool dump)
         load_display(d,a); load_display(d,b);
         start(a);
         if (name=="midframe_page") {
-            wait_active(d,200);
-            const unsigned frame=frames, writes=d.writes;
-            apply_mode(d,b);
-            advance_frames(d,1);
-            require(frames==frame+1 && d.writes==writes,"unexpected frame/write during page flip");
-            // At y=200 the fetcher may already own nearby source lines.
-            // Do not specify cycle-exact tearing inside this 16-row guard.
-            checkpoint(d,b,font,dump,"split-page",&a,200,8);
-            advance_frames(d,1);
-            checkpoint(d,b,font,dump,"fully-page2");
+            switch_midline(a,b,200,"page2");
         } else {
             display_next(d,b,font,dump,"page2-40");
             display_next(d,a,font,dump,"page1-40");
@@ -599,6 +609,18 @@ static void dynamic_test(const char* test,Driver& d,const Font& font,bool dump)
         next.wide=next.text80=false;
         display_next(d,next,font,dump,"mixed40");
         display_next(d,a,font,dump,"return-text40");
+    } else if (name=="midline_modes") {
+        // Disjoint text/LORES pages plus HGR storage. Mode changes must
+        // affect address, glyph and pixel interpretation together.
+        Scenario lo=named("double_lores"), hi=named("hires_mono");
+        tag(a); tag(lo); tag(hi);
+        load_display(d,a); load_display(d,lo); load_display(d,hi);
+        start(a);
+        Scenario wide=hi; wide.wide=wide.text80=wide.color=true;
+        switch_midline(a,wide,200,"text-to-dhgr");
+        switch_midline(wide,hi,200,"dhgr-to-hgr");
+        switch_midline(hi,lo,200,"hgr-to-dlores");
+        switch_midline(lo,a,200,"dlores-to-text");
     } else if (name=="live_altchar") {
         a=named("text80"); tag(a);
         a.pattern=Pattern::AllGlyphs;

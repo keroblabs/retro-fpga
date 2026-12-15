@@ -101,7 +101,7 @@ endforeach()
 
 # Phase 3: dynamic operation in a single running production model.
 foreach(mode live_pages live_hires_pages live_modes live_altchar scroll40 scroll80
-        active_text_writes active_hires_writes midframe_page)
+        active_text_writes active_hires_writes midframe_page midline_modes)
     add_test(NAME video.${mode} COMMAND video_tests ${mode})
     set_tests_properties(video.${mode} PROPERTIES TIMEOUT 300 LABELS phase3
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")

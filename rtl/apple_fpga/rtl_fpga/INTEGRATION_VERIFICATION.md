@@ -238,3 +238,39 @@ for address generation, glyph conversion, metadata and display, including
 MIXED semantics and prefetch boundaries. Do not suppress fetch_error or
 make the CPU wait for blanking as a hardware workaround. Re-run VGA
 standalone and integration tests after any reviewed RTL correction.
+
+## 6C-1 corrective change — atomic source-line video controls
+
+Expanded diagnostics confirm fetch_error=1, phase_overrun=0 and
+video_underrun=0 at master edge 66928 (last retired $C052).
+The fetcher formerly compared width/colour metadata from independently
+sampled live switches, while address/glyph generation and display also
+used live controls. This is not a CPU/MMU timing violation.
+
+The fetch FSM now captures all eight video controls and glyph flash
+state on ST_IDLE -> ST_REQUEST, before requesting word zero, and holds
+them for the entire 20-word source line. Effective MIXED selection
+uses the captured MIXED bit and the requested source line (>=160).
+The memory address, page, glyph conversion, width and colour all use
+this snapshot. The completed bank also retains effective LORES metadata;
+the pixel pipeline never consults live mode switches. Existing returned
+word metadata checks, restart handling and sticky errors remain active.
+No changes to apple_system/MMU or the physical CPU cadence.
+
+A soft-switch change cannot affect an already-started fetch or an
+already-buffered line. It is visible on the next not-yet-started source
+line, potentially later than the next displayed VGA row due to the
+two-bank prefetch and two VGA rows per Apple source line. A same-edge
+CPU retirement and snapshot use pre-edge switch values (normal
+nonblocking assignment semantics).
+
+Standalone midframe_page now checks the exact split, with no excluded
+pixels; new midline_modes changes mode during a source-line fetch
+(TEXT -> DHGR -> HGR -> DLORES -> TEXT). At active VGA row 200, x=100,
+source line 76 is displayed and 77 is being fetched. The first new
+source line is 78 (VGA row 204); compare all pixels in both the transition
+and settled frames. Keep the original integration.local_io stimulus
+and assertions unchanged: the real CPU switch accesses must pass.
+Re-run the 33 standalone cases and all four integrated cases, both
+master clocks, with the existing profile matrix at sign-off.
+Implementation is pending compilation and execution on devel.

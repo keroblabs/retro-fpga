@@ -82,15 +82,23 @@ module apple_vga_memory #(
                         mmu_video_data;
     wire                rendered_dhires_enable,
                         rendered_color_enable;
-    // Address, glyph, and width selection follow the requested source line, which
-    // can enter the mixed text band before that line reaches the VGA output.
-    wire                mixed_text = SW_MIXED && (fetch_apple_line >= 8'd160);
-    wire                fetch_hires = SW_HIRES && !mixed_text;
-    wire                fetch_text = SW_TEXT || mixed_text;
-    // Keep the effective width with the requested line through prefetch.
-    wire                translated_dhires_enable = fetch_text ? SW_80COL : dhires_enable;
+    // Only the fetch FSM samples the live controls. Everything downstream
+    // uses its snapshot, including glyph flashing and effective MIXED mode.
+    wire [8:0]          live_controls = {flash_clk, SW_ALTCHAR, SW_80COL,
+                            SW_PAGE2, SW_MIXED, SW_HIRES, SW_TEXT,
+                            dhires_enable, color_enable};
+    wire [8:0]          fetch_controls;
+    wire                line_flash, line_altchar, line_80col, line_page2,
+                        line_mixed, line_hires, line_text, line_dhires, line_color;
+    assign {line_flash, line_altchar, line_80col, line_page2, line_mixed,
+            line_hires, line_text, line_dhires, line_color} = fetch_controls;
+    wire                mixed_text = line_mixed && (fetch_apple_line >= 8'd160);
+    wire                fetch_hires = line_hires && !mixed_text;
+    wire                fetch_text = line_text || mixed_text;
+    wire                fetch_lores = !fetch_text && !fetch_hires;
+    wire                translated_dhires_enable = fetch_text ? line_80col : line_dhires;
     wire                translated_color_enable = (fetch_text && !fetch_hires) ?
-                                                    1'b0 : color_enable;
+                                                    1'b0 : line_color;
 
     assign cpu_ready = reset_n && phase_enabled;
 
@@ -135,9 +143,9 @@ module apple_vga_memory #(
         .video_data_valid   (rendered_video_valid),
         .dhires_enable      (rendered_dhires_enable),
         .color_enable       (rendered_color_enable),
-        .SW_TEXT            (SW_TEXT),
-        .SW_HIRES           (SW_HIRES),
-        .SW_MIXED           (SW_MIXED),
+        .live_controls      (live_controls),
+        .fetch_controls     (fetch_controls),
+        .fetch_lores        (fetch_lores),
         .vga_r              (vga_r),
         .vga_g              (vga_g),
         .vga_b              (vga_b),
@@ -153,7 +161,7 @@ module apple_vga_memory #(
     video_addr_gen u_address (
         .fetch_apple_line   (fetch_apple_line),
         .fetch_word         (fetch_word),
-        .SW_PAGE2           (SW_PAGE2),
+        .SW_PAGE2           (line_page2),
         .SW_HIRES_eff       (fetch_hires),
         .SW_TEXT_eff        (fetch_text && !fetch_hires),
         .video_logical_addr (translated_address),
@@ -184,10 +192,10 @@ module apple_vga_memory #(
     ) u_text (
         .clk                    (clk),
         .reset_n                (reset_n),
-        .flash_clk              (flash_clk),
+        .flash_clk              (line_flash),
         .SW_HIRES               (fetch_hires),
         .SW_TEXT                (fetch_text),
-        .SW_ALTCHAR             (SW_ALTCHAR),
+        .SW_ALTCHAR             (line_altchar),
         .fetch_req              (fetch_req),
         .video_char_line        (video_char_line),
         .video_data_in          (raw_video_data),

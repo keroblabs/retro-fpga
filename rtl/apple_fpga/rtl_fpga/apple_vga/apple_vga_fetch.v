@@ -7,6 +7,12 @@ module apple_vga_fetch (
     input wire          source_end,
     input wire [7:0]    source_line,
 
+    // The live controls are sampled once, before the first word request.
+    // Bit layout is defined by apple_vga_memory's live/fetch concatenations.
+    input wire [8:0]    live_controls,
+    output reg [8:0]    fetch_controls,
+    input wire          fetch_lores,
+
     output wire         fetch_req,
     output reg [7:0]    fetch_apple_line,
 
@@ -24,6 +30,7 @@ module apple_vga_fetch (
     output reg          display_bank,
     output reg          display_dhires_enable,
     output reg          display_color_enable,
+    output reg          display_lores,
     
     output reg          video_underrun,
     output reg          fetch_error
@@ -37,6 +44,7 @@ module apple_vga_fetch (
     reg [7:0]           bank_line [0:1];
     reg                 bank_dhires_enable [0:1];
     reg                 bank_color_enable [0:1];
+    reg                 bank_lores [0:1];
     reg [1:0]           bank_epoch;
     reg [8:0]           next_line;
     reg                 fill_dhires_enable,
@@ -71,6 +79,9 @@ module apple_vga_fetch (
             bank_dhires_enable[1] <= 1'b0;
             bank_color_enable[0]  <= 1'b0;
             bank_color_enable[1]  <= 1'b0;
+            bank_lores[0]     <= 1'b0;
+            bank_lores[1]     <= 1'b0;
+            fetch_controls    <= 9'd0;
             bank_epoch       <= 2'b00;
             next_line        <= 9'd0;
             fill_dhires_enable <= 1'b0;
@@ -85,6 +96,7 @@ module apple_vga_fetch (
             display_bank     <= 1'b0;
             display_dhires_enable <= 1'b0;
             display_color_enable  <= 1'b0;
+            display_lores    <= 1'b0;
             video_underrun   <= 1'b0;
             fetch_error      <= 1'b0;
         end else begin
@@ -106,6 +118,7 @@ module apple_vga_fetch (
                             bank_epoch[!free_bank0]       <= frame_epoch;
                             fetch_apple_line             <= next_line[7:0];
                             fetch_word                   <= 5'd0;
+                            fetch_controls               <= live_controls;
                             fill_bad                     <= 1'b0;
                             next_line                    <= next_line + 9'd1;
                             state                        <= ST_REQUEST;
@@ -127,6 +140,7 @@ module apple_vga_fetch (
                                     bank_full[fill_bank] <= !fill_bad && metadata_match;
                                     bank_dhires_enable[fill_bank] <= fill_dhires_enable;
                                     bank_color_enable[fill_bank]  <= fill_color_enable;
+                                    bank_lores[fill_bank] <= fetch_lores;
                                     state                <= ST_IDLE;
                                 end else begin
                                     fetch_word <= fetch_word + 5'd1;
@@ -146,6 +160,7 @@ module apple_vga_fetch (
                     display_bank <= !match_bank0;
                     display_dhires_enable <= bank_dhires_enable[!match_bank0];
                     display_color_enable  <= bank_color_enable[!match_bank0];
+                    display_lores <= bank_lores[!match_bank0];
                 end else begin
                     video_underrun <= 1'b1;
                 end
