@@ -153,3 +153,13 @@ of eight profiles (400 executions); the 120 system cases run once per
 clock via the default runner, not repeated for CAS/refresh variants.
 Use --stress-only for just the three 6C-4 cases per integrated profile.
 3906 ns remains optional. Compile and run on devel before acceptance.
+
+### Reset startup observer correction
+
+At 88e40c36, the default integration run passed 15/17 cases including
+stress_mixed; both reset cases failed the same startup replay assertion.
+Pre-ready video reads must be classified independently of the raw CPU
+clock, because the bridge enables CPU slots only at ready handoff.
+The corrected observer separately checks the first physical video word,
+rejects pre-ready writes, and retains the zero CPU reads/writes during
+reset startup requirement. No production RTL changed. Re-test pending.

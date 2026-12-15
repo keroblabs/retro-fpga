@@ -395,3 +395,24 @@ Use separate builds, one job, 2 GiB / 64 tasks initially. No production
 RTL changes. Compile/run results pending on devel. SDRAM analog
 retention and board timing remain outside the functional pin model;
 the full bootstrap and hardware CPU remain subsequent gates.
+
+## Phase 6C-4 reset startup observer correction — 2026-12-15
+
+Owner reported 15/17 default-profile integration cases passed at 88e40c36,
+including stress_mixed, with reset_cpu and reset_dma both failing the
+common "memory command replay during reset startup" assertion. Initial
+pixel comparisons had zero mismatches. The observer classified SDRAM
+READ commands solely by raw cpu_clk. During SDRAM initialization the
+clock already toggles, but the bridge's CPU phase is disabled until
+phase_enabled / cpu_ready. Its initial legitimate video read can
+therefore occur with raw cpu_clk high, before CPU ownership exists.
+
+Classify CPU-slot READs only when the public cpu_ready and cpu_clk are
+both asserted. Score pre-ready READ separately, require the physical
+first page-1 video word ($000800), and reject any pre-ready WRITE.
+Preserve the original zero replayed CPU READ / zero WRITE check,
+require legitimate startup video activity after each reboot and print
+the separate counters. This uses public pins only; no DUT timing,
+internal state, stimulus, byte scoreboard or RTL changed. Cause is
+consistent with both observed failures but requires rerun to confirm.
+Re-run both reset cases, then the default suite and timing matrix.

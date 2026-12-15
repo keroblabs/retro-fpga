@@ -70,11 +70,12 @@ struct Raster {
 struct MemoryMonitor {
     bool tracking = false;
     unsigned refreshes = 0, reads = 0, writes = 0, cpu_read_commands = 0;
+    unsigned startup_video_reads = 0, startup_high_reads = 0;
     unsigned last = 0, max_gap = 0, cas = 0;
 
     // Independent pin observer, not a second SDRAM model. Reconstruct
     // physical addresses from ACTIVE and column commands to score CPU
-    // writes and distinguish high-phase cache fills from video reads.
+    // writes and distinguish ready-qualified CPU cache fills from video reads.
     struct Write {
         uint32_t address;
         uint8_t data;
@@ -115,6 +116,8 @@ struct MemoryMonitor {
                                    (uint32_t(row[p.SD_ba]) << 9) |
                                    (p.SD_addr & 0x1ff)) * 4;
             if (cmd == 4) {
+                if (!p.cpu_ready)
+                    throw std::runtime_error("physical SDRAM WRITE before CPU ready");
                 ++writes;
                 ++write_commands;
                 for (unsigned lane = 0; lane < 4; ++lane) {
@@ -124,7 +127,19 @@ struct MemoryMonitor {
                 }
             } else {
                 ++reads;
-                if (p.cpu_clk) {
+                // During initialization the raw CPU clock already runs,
+                // but no CPU slot is enabled until the public ready handoff.
+                // The bridge's initial video read can therefore occur with
+                // cpu_clk high. It is not a replayed CPU/cache request.
+                if (!p.cpu_ready) {
+                    ++startup_video_reads;
+                    if (p.cpu_clk) ++startup_high_reads;
+                    // Reset defaults to page 1 LORES, first source word.
+                    // The startup fetch must not use a stale CPU/DMA address.
+                    if (word != 0x800u)
+                        throw std::runtime_error("unexpected pre-ready SDRAM READ word=" +
+                            std::to_string(word) + " edge=" + std::to_string(edge));
+                } else if (p.cpu_clk) {
                     ++cpu_read_commands;
                     cpu_reads.push_back(word);
                 }
@@ -403,9 +418,17 @@ struct Harness {
         last_retired_edge=0; last_retired_address=0; last_retired_read=true;
         dma_status=0;
         const auto writes=memory.writes, reads=memory.cpu_read_commands;
+        const auto video_reads=memory.startup_video_reads, high_reads=memory.startup_high_reads;
         begin_transactions();
+        std::cout << "Reset startup: CPU reads=" << memory.cpu_read_commands-reads
+                  << " writes=" << memory.writes-writes
+                  << " pre-ready video reads=" << memory.startup_video_reads-video_reads
+                  << " (raw CPU clock high=" << memory.startup_high_reads-high_reads
+                  << ")\n";
         check(memory.writes==writes && memory.cpu_read_commands==reads,
               "memory command replay during reset startup");
+        check(memory.startup_video_reads>video_reads,
+              "missing legitimate pre-ready video fetch after reset");
         check_io(iou);
         check(!p.core_halt_request,"halt request retained across reset");
         rd(0xfffc,true,0); rd(0xfffd,true,0);
@@ -698,6 +721,8 @@ struct Harness {
                   << "/" << HALF-1 << ", SDRAM reads=" << memory.reads
                   << ", writes=" << memory.writes
                   << ", refreshes=" << memory.refreshes
+                  << ", startup video reads=" << memory.startup_video_reads
+                  << ", startup reads during raw CPU high=" << memory.startup_high_reads
                   << ", max refresh gap=" << memory.max_gap << "/" << REFRESH_LIMIT
                   << ", raster frames=" << raster.frames
                   << ", pixel-checked frames=" << checked_frames
