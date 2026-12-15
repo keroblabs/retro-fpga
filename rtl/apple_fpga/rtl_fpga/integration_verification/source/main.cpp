@@ -5,6 +5,7 @@
 #include "iou_reference.h"
 #include "cpu_bus.h" // SPI scheduler adapter, not a second CPU driver
 #include "spi_controller.h"
+#include "video_reference.h"
 
 #include <algorithm>
 #include <array>
@@ -12,6 +13,7 @@
 #include <optional>
 #include <vector>
 #include <cstdint>
+#include <iomanip>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -23,6 +25,14 @@ constexpr unsigned PERIOD = CLOCK_HZ == 100700000 ? 96 : 48;
 constexpr unsigned HALF = PERIOD / 2;
 constexpr unsigned FRAME_CLOCKS = 800 * 525 * (CLOCK_HZ / 25175000);
 constexpr unsigned REFRESH_LIMIT = uint64_t(CLOCK_HZ) * INTEGRATION_REFI_NS / 1000000000;
+
+// Capture only the public VGA pins using the canonical standalone VGA
+// observer. The callback fires at retrace; never compare a partial frame.
+static_assert(SDL_SCREEN_WIDTH==video::width*2 && SDL_SCREEN_HEIGHT==video::height*2);
+static std::vector<uint16_t> captured(SDL_SCREEN_WIDTH*SDL_SCREEN_HEIGHT);
+static void capture_frame(void*,uint16_t* pixels) {
+    std::copy_n(pixels,captured.size(),captured.begin());
+}
 
 // Passive raster observer; counts complete frames rather than accepting
 // a partial power-up frame as evidence of valid timing.
@@ -129,6 +139,7 @@ struct Harness {
     Driver spi_driver{p};
     bool allow_halt = false;
     unsigned dma_transactions = 0, spi_selector = 0, dma_status = 0;
+    unsigned checked_pixels = 0, checked_frames = 0;
     rtl_data_t pins{&p, 0, FALSE};
     Raster raster;
     MemoryMonitor memory;
@@ -174,9 +185,11 @@ struct Harness {
         p.eval();
         rtl_sdram_bus_init(&pins, 0x1000000);
         rtl_vga_bus_init(&pins, 0);
+        rtl_vga_bus_set_retrace_callback(capture_frame);
     }
 
     ~Harness() {
+        rtl_vga_bus_set_retrace_callback(nullptr);
         rtl_vga_bus_destroy();
         rtl_sdram_bus_destroy();
         p.final();
@@ -633,7 +646,9 @@ struct Harness {
                   << "/" << HALF-1 << ", SDRAM reads=" << memory.reads
                   << ", writes=" << memory.writes
                   << ", refreshes=" << memory.refreshes
-                  << ", raster frames=" << raster.frames << "\n";
+                  << ", raster frames=" << raster.frames
+                  << ", pixel-checked frames=" << checked_frames
+                  << ", VGA pixels checked=" << checked_pixels << "\n";
     }
 };
 
@@ -992,6 +1007,375 @@ void dma_peripherals(Harness& h) {
     h.rd(0xc01a);
 }
 
+// Phase 6C-3: generate the independent logical patterns with normal
+// Apple CPU/SPI writes; compare the completed VGA capture to the same
+// reference used in the standalone video suite. Neither the reference
+// nor its expected byte patterns can drive DUT video or memory pins.
+using video::Scenario;
+using video::Mode;
+using video::Pattern;
+using video::Font;
+
+Scenario scenario(const char* name) {
+    for(unsigned i=0;i<video::scenario_count;++i)
+        if(std::string(video::scenarios[i].name)==name) return video::scenarios[i];
+    throw std::runtime_error("unknown video scenario");
+}
+
+Font load_font(Harness& h) {
+    Font font{};
+    std::ifstream f(INTEGRATION_CHAR_ROM);
+    unsigned value;
+    for(auto& byte:font) {
+        h.check(bool(f>>std::hex>>value) && value<=255,"invalid character ROM fixture");
+        byte=uint8_t(value);
+    }
+    h.check(!(f>>value),"extra character ROM bytes");
+    return font;
+}
+
+// Both Harness and Dma implement the same Apple read/write commands.
+// The latter goes through real SPI and CPU-mapped DMA, not the direct bus.
+// Colour is always enabled for graphics by apple_system. Text forces mono.
+// Keep TEXT/HIRES mutually exclusive for the reference's supported modes.
+template<typename Bus>
+void apple_mode(Bus& b,const Scenario& s) {
+    b.wr(0xc000); // disable 80STORE before explicit page selection
+    b.rd(s.mode==Mode::Hires?0xc057:0xc056);
+    b.rd(s.mode==Mode::Text?0xc051:0xc050);
+    b.rd(s.mixed?0xc053:0xc052);
+    b.rd(s.page2?0xc055:0xc054);
+    b.wr(s.text80?0xc00d:0xc00c);
+    b.wr(s.alternate?0xc00f:0xc00e);
+    b.rd(s.wide?0xc05e:0xc05f);
+}
+
+template<typename Bus>
+void apple_bank(Bus& b,bool aux) {
+    b.wr(0xc000); b.wr(0xc008); b.wr(0xc073,0);
+    b.wr(aux?0xc003:0xc002); b.wr(aux?0xc005:0xc004);
+}
+
+// Visit independent logical addresses and values. The caller decides
+// whether to issue normal CPU writes, mapped SPI DMA or direct SPI DMA.
+template<typename Write>
+void pattern_bank(const Scenario& s,bool aux,Write write) {
+    if(s.mode==Mode::Hires) {
+        for(unsigned line=0;line<(s.mixed?160u:192u);++line)
+            for(unsigned col=0;col<40;++col)
+                write(video::address(s,true,line,col,aux),video::hires_byte(s,line,col,aux));
+    }
+    if(s.mode!=Mode::Hires || s.mixed) {
+        for(unsigned row=s.mixed?20u:0u;row<24;++row)
+            for(unsigned col=0;col<40;++col)
+                write(video::address(s,false,row*8,col,aux),
+                    s.mode==Mode::Text || s.mixed?video::text_byte(s,row,col,aux):
+                                                video::lores_byte(s,row,col,aux));
+    }
+}
+
+void cpu_pattern(Harness& h,const Scenario& s) {
+    for(bool aux:{false,true}) {
+        apple_bank(h,aux);
+        pattern_bank(s,aux,[&](uint32_t addr,uint8_t data){h.wr(uint16_t(addr),data);});
+    }
+    apple_bank(h,false);
+}
+
+// Never advance a free-running CPU with an unscored/stale request.
+// Neutral C019 reads also keep checking the real blanking status at rise.
+// While halted use the same physical scheduler via Dma::idle.
+void advance_video(Harness& h,unsigned count,Dma* a=nullptr) {
+    const unsigned target=h.raster.frames+count;
+    const unsigned deadline=h.pins.clock_counter+(count+2)*FRAME_CLOCKS;
+    while(h.raster.frames<target && h.pins.clock_counter<deadline) {
+        if(a) a->idle(1); else h.rd(0xc019);
+    }
+    h.check(h.raster.frames==target && h.p.v_blanking,"video retrace timeout");
+}
+
+void compare_video(Harness& h,const Font& font,const Scenario& s,
+                   const char* label,const Scenario* upper=nullptr,unsigned split=0) {
+    h.check(h.raster.frames>0,"no complete captured raster");
+    unsigned errors=0, lit=0;
+    // AllGlyphs normal uses flash-sensitive bytes. The directed case is
+    // bounded to the initial phase; ALTCHAR and baseline patterns do not
+    // depend on flash state.
+    if((s.pattern==Pattern::AllGlyphs && !s.alternate) ||
+       (upper && upper->pattern==Pattern::AllGlyphs && !upper->alternate))
+        h.check(h.raster.frames<15,"normal glyph test crossed flash phase");
+    for(unsigned y=0;y<video::height;++y)
+        for(unsigned x=0;x<video::width;++x) {
+            const auto want=video::pixel(upper && y<split?*upper:s,font,x,y,false);
+            lit+=want!=0;
+            for(unsigned dy=0;dy<2;++dy)
+                for(unsigned dx=0;dx<2;++dx) {
+                    const auto got=captured[(y*2+dy)*SDL_SCREEN_WIDTH+x*2+dx];
+                    if(got!=want) {
+                        if(errors<8)
+                            std::cerr<<label<<" VGA("<<x<<","<<y<<") expected=$"
+                                     <<std::hex<<want<<" actual=$"<<got<<std::dec
+                                     <<" frame="<<h.raster.frames<<"\n";
+                        ++errors;
+                    }
+                }
+        }
+    h.check(lit!=0,"invalid all-black video reference");
+    std::cout<<"Video "<<label<<": "<<errors<<" mismatches in "
+             <<video::width*video::height<<" VGA pixels (4 captured samples each)\n";
+    h.check(errors==0,"integrated VGA pixel mismatch");
+    ++h.checked_frames;
+    h.checked_pixels+=video::width*video::height;
+}
+
+void settled(Harness& h,const Font& font,const Scenario& s,const char* label,Dma* a=nullptr) {
+    // May be called during preload/active scanning. Discard the first
+    // possibly partial old frame; compare the subsequent complete frame.
+    advance_video(h,2,a);
+    compare_video(h,font,s,label);
+}
+
+void next_mode(Harness& h,const Font& font,const Scenario& s,const char* label) {
+    h.check(h.p.v_blanking,"static switch outside vertical blanking");
+    apple_mode(h,s);
+    h.check(h.p.v_blanking,"static switch crossed vertical blanking");
+    advance_video(h,1);
+    compare_video(h,font,s,label);
+}
+
+// Wait using genuine CPU transactions; the 24-pixel bus period means
+// the switch is issued at or up to 23 pixels after the requested point.
+// Both are well inside the documented next-source-line prefetch window.
+void active_at(Harness& h,unsigned y,unsigned x) {
+    const unsigned frame=h.raster.frames,target=y*video::width+x+1;
+    h.check(h.raster.synced && h.raster.active<target,"active target already passed");
+    const unsigned deadline=h.pins.clock_counter+FRAME_CLOCKS;
+    while(h.raster.active<target && h.pins.clock_counter<deadline) {
+        h.rd(0xc019);
+        h.check(h.raster.frames==frame,"missed active raster target");
+    }
+    h.check(h.raster.active>=target && h.raster.active<target+24 &&
+            !h.p.v_blanking,"active raster target timeout");
+}
+
+void video_text(Harness& h) {
+    h.begin_transactions();
+    const Font font=load_font(h);
+    auto a=scenario("text40"),b=scenario("text40_page2");
+    // AllGlyphs ignores page number; give page 2 a different pattern
+    // so selecting the wrong page cannot accidentally pass.
+    a.pattern=Pattern::AllGlyphs;
+    cpu_pattern(h,a); cpu_pattern(h,b);
+    apple_mode(h,a); settled(h,font,a,"text40-page1");
+    a.text80=a.wide=true;
+    next_mode(h,font,a,"text80-page1");
+    a.alternate=true;
+    next_mode(h,font,a,"text80-alt-page1");
+    b.text80=b.wide=b.alternate=true;
+    next_mode(h,font,b,"text80-alt-page2");
+    b.text80=b.wide=false;
+    next_mode(h,font,b,"text40-alt-page2");
+    // 80STORE masks video PAGE2 but retains the raw MMU PAGE2 status.
+    // The CPU must also write AUX0 $0400 even with RAMWR cleared.
+    h.wr(0xc001); h.rd(0xc01c);
+    a.text80=a.wide=false;
+    advance_video(h,1);
+    compare_video(h,font,a,"80store-masks-video-page2");
+    h.wr(0xc073,0); h.wr(0xc004);
+    const auto addr=video::address(a,false,0,0,true);
+    const uint8_t original=video::text_byte(a,0,0,true);
+    h.wr(0x0400,uint8_t(original^0x1f));
+    h.rd(0x0400);
+    h.check(h.expected.at(addr)==uint8_t(original^0x1f),"80STORE AUX write");
+    h.wr(0x0400,original);
+    h.wr(0xc000);
+    advance_video(h,1);
+    compare_video(h,font,b,"80store-release-page2");
+}
+
+void video_graphics(Harness& h) {
+    h.begin_transactions();
+    const Font font=load_font(h);
+    auto lo=scenario("lores"),lo2=scenario("double_lores");
+    lo.color=true;
+    cpu_pattern(h,lo); cpu_pattern(h,lo2);
+    apple_mode(h,lo); settled(h,font,lo,"lores-page1");
+    lo.wide=lo.text80=true;
+    next_mode(h,font,lo,"double-lores-page1");
+    next_mode(h,font,lo2,"double-lores-page2");
+    lo2.wide=lo2.text80=false;
+    next_mode(h,font,lo2,"lores-page2");
+
+    auto hi=scenario("hires_color"),hi2=hi;
+    hi.page2=false; hi2.page2=true;
+    cpu_pattern(h,hi); cpu_pattern(h,hi2);
+    auto t=scenario("text40"),t2=scenario("text40_page2");
+    cpu_pattern(h,t); cpu_pattern(h,t2);
+    apple_mode(h,hi); settled(h,font,hi,"hgr-page1");
+    next_mode(h,font,hi2,"hgr-page2");
+    hi.wide=hi.text80=true; hi2.wide=hi2.text80=true;
+    next_mode(h,font,hi,"dhgr-page1");
+    next_mode(h,font,hi2,"dhgr-page2");
+    hi2.mixed=true; hi2.alternate=true;
+    next_mode(h,font,hi2,"mixed80-page2");
+    hi2.wide=hi2.text80=false;
+    next_mode(h,font,hi2,"mixed40-page2");
+    // 80COL alone does not force DHGR when AN3 is high.
+    hi.text80=true; hi.wide=false;
+    apple_mode(h,hi);
+    advance_video(h,1);
+    compare_video(h,font,hi,"80col-an3-inhibits-dhgr");
+}
+
+void live_split(Harness& h,const Font& font,const Scenario& from,const Scenario& to,
+                const char* label) {
+    // Source 76 displayed, source 77 already fetching. All switch
+    // transactions finish before source 78 starts. No excluded pixels.
+    active_at(h,200,100);
+    const unsigned writes=h.memory.writes;
+    apple_mode(h,to);
+    h.check(h.raster.active<201*video::width,"mode commands missed source-line window");
+    h.check(h.memory.writes==writes,"soft switch wrote screen RAM");
+    advance_video(h,1);
+    compare_video(h,font,to,label,&from,204);
+    advance_video(h,1);
+    compare_video(h,font,to,"settled-after-live-switch");
+}
+
+void cpu_text_row(Harness& h,const Scenario& s,unsigned row) {
+    for(bool aux:{false,true}) {
+        apple_bank(h,aux);
+        for(unsigned col=0;col<40;++col)
+            h.wr(uint16_t(video::address(s,false,row*8,col,aux)),video::text_byte(s,row,col,aux));
+    }
+    apple_bank(h,false);
+}
+
+void scroll_text(Harness& h,const Scenario& s) {
+    // Real CPU read/modify/write traffic, not a re-render of a fixture.
+    for(bool aux:{false,true}) {
+        apple_bank(h,aux);
+        for(unsigned row=0;row<23;++row)
+            for(unsigned col=0;col<40;++col) {
+                auto value=h.rd(uint16_t(video::address(s,false,(row+1)*8,col,aux)));
+                h.wr(uint16_t(video::address(s,false,row*8,col,aux)),value);
+            }
+        for(unsigned col=0;col<40;++col)
+            h.wr(uint16_t(video::address(s,false,23*8,col,aux)),0xa0);
+    }
+    apple_bank(h,false);
+}
+
+void video_live(Harness& h) {
+    h.begin_transactions();
+    const Font font=load_font(h);
+    auto a=scenario("text80"),b=scenario("text40_page2"),hi=scenario("dhires_color");
+    b.wide=b.text80=true;
+    cpu_pattern(h,a); cpu_pattern(h,b); cpu_pattern(h,hi);
+    apple_mode(h,a); settled(h,font,a,"live-initial");
+    live_split(h,font,a,hi,"text80-to-dhgr");
+    auto narrow=hi; narrow.wide=narrow.text80=false;
+    live_split(h,font,hi,narrow,"dhgr-to-hgr");
+    live_split(h,font,narrow,a,"hgr-to-text80");
+    live_split(h,font,a,b,"text-page2");
+    live_split(h,font,b,a,"text-page1");
+
+    // Change a row already scanned and a distant row not fetched yet.
+    // Exact mixed old/new frame, then both edits in the settled frame.
+    active_at(h,200,100);
+    auto edited=a; edited.edits=3;
+    cpu_text_row(h,edited,3); cpu_text_row(h,edited,20);
+    h.check(h.raster.active<300*video::width,"text edits missed late row window");
+    advance_video(h,1);
+    compare_video(h,font,edited,"active-text-writes",&a,200);
+    advance_video(h,1);
+    compare_video(h,font,edited,"settled-text-writes");
+    cpu_text_row(h,a,3); cpu_text_row(h,a,20);
+    settled(h,font,a,"restored-text");
+    scroll_text(h,a);
+    auto scrolled=a; scrolled.scroll_rows=1;
+    settled(h,font,scrolled,"cpu-scroll80");
+
+    // Analogous early and late HGR line edits through CPU memory.
+    apple_mode(h,narrow); settled(h,font,narrow,"hgr-before-writes");
+    active_at(h,200,100);
+    auto changed=narrow; changed.edits=3;
+    for(bool aux:{false,true}) {
+        apple_bank(h,aux);
+        for(unsigned line:{24u,160u})
+            for(unsigned col=0;col<40;++col)
+                h.wr(uint16_t(video::address(changed,true,line,col,aux)),
+                     video::hires_byte(changed,line,col,aux));
+    }
+    apple_bank(h,false);
+    h.check(h.raster.active<300*video::width,"HGR edits missed late line window");
+    advance_video(h,1);
+    compare_video(h,font,changed,"active-hgr-writes",&narrow,200);
+    advance_video(h,1);
+    compare_video(h,font,changed,"settled-hgr-writes");
+}
+
+void video_dma(Harness& h) {
+    h.begin_transactions();
+    const Font font=load_font(h);
+    auto s=scenario("text80_alt_page2");
+    Dma a(h);
+    a.halt();
+    // Entire MAIN page by mapped DMA, entire AUX0 page by direct DMA;
+    // neither bank is preloaded through the CPU or SDRAM model.
+    apple_bank(a,false);
+    pattern_bank(s,false,[&](uint32_t addr,uint8_t data){a.wr(uint16_t(addr),data);});
+    a.target(MEMORY);
+    pattern_bank(s,true,[&](uint32_t addr,uint8_t data){a.direct(addr,false,data);});
+    a.target(0);
+    apple_mode(a,s);
+    settled(h,font,s,"spi-mapped-main-direct-aux-text80",&a);
+
+    // Check the first complete frame after a mapped soft-switch while halted.
+    // Start in blanking, with a frame of CPU halt and SPI traffic between
+    // captures; legacy mailbox publication must not disturb pixels.
+    auto narrow=s; narrow.wide=narrow.text80=false;
+    a.wr(0xc00c);
+    a.frame(1,0x42); a.frame(2,0xc1);
+    a.equal(a.frame(5).status,6,"halted mailbox during video");
+    advance_video(h,1,&a);
+    compare_video(h,font,narrow,"mapped-dma-text40");
+    a.rd(0xc0f2,0x42); a.rd(0xc000,0xc1); a.wr(0xc010);
+    a.wr(0xc00d);
+    settled(h,font,s,"mapped-dma-return-text80",&a);
+    a.resume();
+    settled(h,font,s,"same-frame-after-resume");
+}
+
+void video_aux_isolation(Harness& h) {
+    h.begin_transactions();
+    const Font font=load_font(h);
+    auto text=scenario("text80"),hi=scenario("dhires_color");
+    cpu_pattern(h,text); cpu_pattern(h,hi);
+    apple_mode(h,text); settled(h,font,text,"aux-isolation-initial");
+    h.wr(0xc005); h.wr(0xc003);
+    // AUX1..AUX15 receive deliberately different bytes at visible
+    // screen locations. The video path must still read only MAIN/AUX0.
+    for(unsigned bank=1;bank<16;++bank) {
+        h.wr(0xc073,uint8_t(bank));
+        for(unsigned offset:{0x400u,0x401u,0x7f7u,0x800u,0x2000u,0x2001u,0x3ff7u})
+            h.wr(uint16_t(offset),uint8_t(bank*13+offset));
+        h.rd(0x400); h.rd(0x2000);
+    }
+    settled(h,font,text,"text80-ignores-selected-aux15");
+    apple_mode(h,hi);
+    settled(h,font,hi,"dhgr-ignores-selected-aux15");
+    Dma a(h);
+    a.halt(MEMORY);
+    for(unsigned bank=2;bank<17;++bank)
+        for(unsigned offset:{0x400u,0x401u,0x2000u,0x2001u})
+            a.direct((bank<<16)|offset,false,uint8_t(0x80+bank));
+    settled(h,font,hi,"dhgr-ignores-direct-aux-writes",&a);
+    a.resume();
+    apple_mode(h,text);
+    settled(h,font,text,"text80-ignores-direct-aux-writes");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1015,6 +1399,11 @@ int main(int argc, char** argv) {
             else if (name == "dma_direct")   dma_direct(harness);
             else if (name == "dma_coherence") dma_coherence(harness);
             else if (name == "dma_peripherals") dma_peripherals(harness);
+            else if (name == "video_text") video_text(harness);
+            else if (name == "video_graphics") video_graphics(harness);
+            else if (name == "video_live") video_live(harness);
+            else if (name == "video_dma") video_dma(harness);
+            else if (name == "video_aux_isolation") video_aux_isolation(harness);
             else throw std::runtime_error("unknown integration case");
             harness.report(name);
         }

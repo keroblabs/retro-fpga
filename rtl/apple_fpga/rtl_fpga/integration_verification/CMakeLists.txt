@@ -24,6 +24,7 @@ endif()
 
 get_filename_component(RTL_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." REALPATH)
 set(VIDEO_HARNESS "${RTL_ROOT}/verification/harness")
+set(VIDEO_REFERENCE "${RTL_ROOT}/verification/source")
 set(SYSTEM_REFERENCE "${RTL_ROOT}/apple_system/verification/source")
 set(BOOT_ROM "${RTL_ROOT}/apple_system/boot_rom.hex")
 set(CHAR_ROM "${RTL_ROOT}/apple_vga/charmap.hex")
@@ -48,6 +49,7 @@ configure_file(harness/cpu_bus.h "${ADAPTER}/cpu_bus.h" COPYONLY)
 
 add_executable(integration_tests
     source/main.cpp
+    "${VIDEO_REFERENCE}/video_reference.cpp"
     "${ADAPTER}/spi_controller.cpp"
     "${SYSTEM_REFERENCE}/mmu_reference.cpp"
     "${SYSTEM_REFERENCE}/iou_reference.cpp"
@@ -56,13 +58,14 @@ add_executable(integration_tests
     "${VIDEO_HARNESS}/system/system_timer.c")
 target_include_directories(integration_tests PRIVATE
     "${ADAPTER}" "${VIDEO_HARNESS}/source" "${VIDEO_HARNESS}/system"
-    "${SYSTEM_REFERENCE}")
+    "${SYSTEM_REFERENCE}" "${VIDEO_REFERENCE}")
 target_compile_definitions(integration_tests PRIVATE
     UNIX _USE_SCREEN_WIDTH=1280 _USE_SCREEN_HEIGHT=960
     INTEGRATION_CLOCK_HZ=${INTEGRATION_CLOCK_HZ}
     INTEGRATION_CAS_LATENCY=${INTEGRATION_CAS_LATENCY}
     INTEGRATION_REFI_NS=${INTEGRATION_REFI_NS}
-    INTEGRATION_BOOT_ROM="${BOOT_ROM}")
+    INTEGRATION_BOOT_ROM="${BOOT_ROM}"
+    INTEGRATION_CHAR_ROM="${CHAR_ROM}")
 target_compile_options(integration_tests PRIVATE -UNDEBUG)
 
 set(RTL_SOURCES
@@ -123,4 +126,11 @@ foreach(case cpu_banks dma_mapped dma_direct dma_coherence dma_peripherals)
     add_test(NAME integration.${case} COMMAND integration_tests ${case})
     set_tests_properties(integration.${case} PROPERTIES LABELS phase6c2
         TIMEOUT 180 WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+endforeach()
+
+# Phase 6C-3: pixel-level verification through actual Apple interfaces.
+foreach(case video_text video_graphics video_live video_dma video_aux_isolation)
+    add_test(NAME integration.${case} COMMAND integration_tests ${case})
+    set_tests_properties(integration.${case} PROPERTIES LABELS phase6c3
+        TIMEOUT 300 WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 endforeach()

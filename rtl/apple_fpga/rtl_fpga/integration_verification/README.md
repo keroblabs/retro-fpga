@@ -16,7 +16,7 @@ systemd-run --user --scope -p MemoryMax=2G -p TasksMax=64 \
 ```
 
 Default run: 60 apple_system cases per frequency, 33 current VGA cases
-at 100.7 MHz/CAS 2, then all integrated cases per frequency (currently nine).
+at 100.7 MHz/CAS 2, then all integrated cases per frequency (currently fourteen).
 Use --integration-only for the integrated cases once the
 standalone baselines are recorded. Each profile has its own build tree.
 One build job; no SDL or external CPU RTL.
@@ -97,6 +97,28 @@ Run --integration-only for nine cases per clock (18 executions), or
 without arguments for 171 executions including standalone baselines.
 To isolate this gate after building a profile:
 `ctest --test-dir integration_verification/build-100700000-cl2-refi7812 -L phase6c2 --output-on-failure`.
-Compilation and execution on devel are pending. No production RTL change
-in this gate; correct only isolated failures. Pixel scoring, long stress,
-reset recovery and full bootstrap remain subsequent stages.
+Owner accepted 6C-2 on 2026-12-15: 18/18 integrated cases and 171/171
+full default regression at 05133b1. No production RTL changes.
+
+## Phase 6C-3 — VGA pixels through real Apple interfaces
+
+The standalone video_reference.cpp and the canonical external VGA capture
+are compiled unchanged. All screen data is written through real CPU,
+mapped DMA or direct DMA. All video switches are set through C0xx
+transactions, never through direct DUT control pins. Every compared
+complete frame checks 307,200 VGA pixels (four capture samples each),
+including borders, and retains all prior bus/refresh/sticky-error checks.
+
+| Case | Scope |
+| --- | --- |
+| video_text | 40/80 columns, both pages, all glyph classes, ALTCHAR, 80STORE page masking |
+| video_graphics | LORES/DLORES, HGR/DHGR, both pages, MIXED40/80, AN3 width inhibit |
+| video_live | Exact mid-fetch mode/page splits, active text/HGR writes, CPU read/write scroll |
+| video_dma | Mapped DMA MAIN + direct DMA AUX0 screen writes, mapped mode switch and legacy SPI traffic while halted, CPU resume |
+| video_aux_isolation | CPU and direct DMA writes to AUX1–15 do not affect MAIN/AUX0 video |
+
+Use -L phase6c3 to select the five new cases; --integration-only now runs
+14 cases per clock (28 total). Full default runner: 181 executions.
+Compilation and execution pending on devel. No production RTL change.
+Long stress, reset recovery, full bootstrap and hardware CPU remain
+subsequent gates.

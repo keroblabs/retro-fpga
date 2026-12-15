@@ -1,7 +1,7 @@
 # Phase 6C — Apple system and VGA/memory integration verification
 
-Status: Phase 6C-1 accepted by owner on 2026-12-15 after c53d27b.
-Next gate: 6C-2 CPU and real SPI/IOMEM DMA memory coherence.
+Status: Phase 6C-2 accepted by owner on 2026-12-15 at 05133b1 (171/171).
+Next gate: 6C-3 VGA pixels through real Apple CPU and SPI DMA interfaces.
 Do not modify either accepted subsystem until an integration failure
 has been isolated and a targeted correction reviewed.
 
@@ -308,3 +308,47 @@ No production RTL was changed. The default suite now contains nine
 integrated cases per clock, expected 171 total executions including
 standalone baselines. Compilation/execution pending on devel.
 6C-3 pixel verification, 6C-4 stress/reset and 6C-5 boot are not accepted.
+
+## Phase 6C-2 acceptance — 2026-12-15
+
+Owner reported 9/9 integrated tests at each master clock, then full
+default regression: 60/60 + 60/60 system, 33/33 VGA, 9/9 + 9/9 integration,
+total 171/171. Tested implementation commit
+`05133b13bcdcf865589903b209c435045b5bae01`. No RTL correction required.
+Phase 6C-2 accepted.
+
+## Phase 6C-3 implementation checkpoint
+
+Five new cases compare complete external VGA captures using the existing
+standalone video_reference and character ROM fixture. Test patterns are
+generated from the independent reference and loaded only by checked
+CPU or SPI DMA writes. Effective modes are selected by Apple C0xx
+transactions. The canonical pin capture and independent raster counter
+must both observe complete frames; compare all 307,200 VGA pixels
+and all four scaled capture samples per pixel, including borders.
+
+Static cases cover 40/80-column text, ALTCHAR, both pages, 80STORE raw
+PAGE2 versus video masking, LORES/DLORES, HGR/DHGR, MIXED40/80 and AN3
+inhibiting double hires despite 80COL. Graphics colour is always enabled
+by apple_system; standalone monochrome graphics and flash-transition
+coverage remain in the standalone suite. Normal all-glyph checks are
+bounded to before the first flash transition.
+
+The live case changes actual CPU switches during source-line fetch at
+VGA y=200, x approximately 100–123. All switch operations must retire
+before the next doubled line; source 77 stays old, source 78 (VGA y=204)
+is new. Score exact splits without tolerance or skipped pixels, followed
+by settled frames. Active writes change an early and late text row/HGR
+line, score the current split and subsequent settled frame; scrolling
+uses actual CPU reads then writes. The DMA case fills MAIN text page
+through mapped DMA and AUX0 through direct DMA, changes width through
+mapped soft switches, checks live mailbox traffic and settled complete
+frames while halted and after resume. AUX1–15 isolation checks both
+CPU-selected and direct DMA writes. C019 is continuously scored during
+CPU frame waits via the existing real-rise assertion.
+
+No production RTL changes. Default full run target: 181 executions
+(120 system, 33 standalone VGA, 14+14 integrated). Compilation and
+execution pending on devel. Scope is deterministic directed video
+verification, not random stress, flash transition via system, full
+boot or physical hardware qualification.
