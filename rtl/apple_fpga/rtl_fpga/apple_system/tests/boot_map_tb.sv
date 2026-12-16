@@ -5,7 +5,7 @@ module boot_map_tb;
     always #5 clk=~clk;
     reg reset_n=0, cpu_ready=0, cpu_rise_ce=0, cpu_fall_ce=0;
     reg [15:0] core_addr=0;
-    reg core_rw=1, core_m1=0;
+    reg core_rw=1, core_m1=0, core_valid=1;
     reg [7:0] core_wdata=0;
     wire [7:0] core_rdata;
     wire core_rdata_valid,core_done;
@@ -67,6 +67,27 @@ module boot_map_tb;
         @(negedge clk); cpu_fall_ce=0;
     endtask
 
+    // A 65C816 internal cycle may have any address/rw on its pins.
+    // Even a stale bridge acknowledgement must not become a CPU response.
+    task automatic idle_cpu(input [15:0] addr,input bit rd,input [7:0] data=0);
+        @(negedge clk);
+        core_valid=0; core_addr=addr; core_rw=rd; core_wdata=data; core_m1=0;
+        #1;
+        if (!cpu_sdram_n || core_done || core_rdata_valid)
+            $fatal(1,"invalid CPU cycle selected a bus %h",addr);
+        cpu_rise_ce=1;
+        @(negedge clk); cpu_rise_ce=0;
+        cpu_done=1; cpu_rdata_valid=1; cpu_rdata=8'h99;
+        repeat (3) begin
+            @(negedge clk);
+            if (core_done || core_rdata_valid || !cpu_sdram_n)
+                $fatal(1,"invalid CPU cycle received a response %h",addr);
+        end
+        cpu_done=0; cpu_rdata_valid=0;
+        cpu_fall_ce=1;
+        @(negedge clk); cpu_fall_ce=0; core_valid=1;
+    endtask
+
     task automatic sw(input [15:0] addr,input [7:0] data=0);
         access_cpu(addr,0,data,0,0,0);
     endtask
@@ -80,6 +101,14 @@ module boot_map_tb;
 
     initial begin
         reset_system();
+        idle_cpu(16'hc046,0);
+        idle_cpu(16'hc030,1);
+        idle_cpu(16'hc073,0,8'h0f);
+        idle_cpu(16'hc005,0);
+        idle_cpu(16'h0200,0,8'h55);
+        idle_cpu(16'hfffc,1);
+        if (SPK_OUT || CAS_OUT) $fatal(1,"invalid cycle toggled IO");
+        access_cpu(16'h0200,1,0,1,24'h000200,8'h42);
         access_cpu(16'hff00,1,0,0,0,8'h78,1);
         access_cpu(16'hff27,1,0,0,0,8'h0f,1);
         access_cpu(16'hfffc,1,0,0,0,8'h00,1);

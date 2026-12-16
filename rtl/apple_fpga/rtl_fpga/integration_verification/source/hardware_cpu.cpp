@@ -1,0 +1,435 @@
+// Phase 6D: autonomous P65C816 execution. The host never drives CPU
+// address, data, valid, enable, halt acknowledgement or response pins.
+#include "rtl_model_sdram.h"
+#include "rtl_model_vga.h"
+#include "verilated.h"
+#include "cpu_bus.h"
+#include "spi_controller.h"
+#include "mmu_reference.h"
+#include "iou_reference.h"
+#include "video_reference.h"
+#include "rom_download_stream.h"
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace {
+constexpr unsigned CLOCK_HZ=INTEGRATION_CLOCK_HZ;
+constexpr unsigned PERIOD=CLOCK_HZ==100700000 ? 96 : 48;
+constexpr unsigned HALF=PERIOD/2;
+constexpr unsigned FRAME_CLOCKS=800*525*(CLOCK_HZ/25175000);
+constexpr unsigned REFRESH_LIMIT=uint64_t(CLOCK_HZ)*INTEGRATION_REFI_NS/1000000000;
+#include "pin_observers.inc"
+#include "boot_protocol.inc"
+
+uint32_t physical(uint32_t address) {
+    if(address<0x10000) return 2*address+1;
+    if(address<0x20000) return 2*(address-0x10000);
+    return address;
+}
+
+struct Hardware {
+    model_test_t p;
+    Driver driver{p};
+    rtl_data_t pins{&p,0,FALSE};
+    Raster raster;
+    MemoryMonitor memory;
+    MmuReference mmu;
+    IouReference iou;
+    std::array<uint8_t,256> boot{};
+    std::vector<uint8_t> expected=std::vector<uint8_t>(0x110000,0xa0);
+    const std::vector<uint8_t>* stream=nullptr;
+    std::array<unsigned,65536> image_counts{};
+    std::array<unsigned,6> handoff_counts{};
+    unsigned retired=0, bus_cycles=0, internal_cycles=0, latest_response=0;
+    unsigned image_writes=0, requests=0, releases=0, received=0;
+    unsigned last_rise=0,last_fall=0,rises=0,falls=0;
+    unsigned fail_fetches=0, halt_edges=0, resume_edges=0;
+    bool reset_lo=false,reset_hi=false,first_fetch=false;
+    bool handoff_fetch=false,vector_lo=false,vector_hi=false,entered=false;
+    bool active=false,valid=false,allow_halt=false;
+    Request req{};
+    Mapping mapping{Owner::Local,0,{}};
+    std::optional<uint8_t> wanted;
+    unsigned completions=0;
+    uint8_t value=0;
+    struct RetireTrace {unsigned edge,address,data; bool valid,read,m1;};
+    std::array<RetireTrace,32> trace{};
+    unsigned trace_next=0,trace_count=0;
+
+    Hardware() {
+        std::ifstream file(INTEGRATION_BOOT_ROM);
+        unsigned byte=0;
+        for(auto& v:boot) {
+            require(bool(file>>std::hex>>byte)&&byte<=255,"invalid boot PROM");
+            v=uint8_t(byte);
+        }
+        require(!(file>>byte),"extra PROM bytes");
+        driver.advance=[this](uint16_t){period();};
+        p.clk=0; p.reset_n=0; p.irq_n=1; p.nmi_n=1; p.abort_n=1;
+        p.spi_cs=1; p.spi_clk=0; p.spi_mosi=0; p.CAS_IN=0; p.SD_data=0;
+        p.eval();
+        rtl_sdram_bus_init(&pins,0x1000000);
+        rtl_vga_bus_init(&pins,0);
+        rtl_vga_bus_set_retrace_callback(capture_frame);
+    }
+    ~Hardware() {
+        rtl_vga_bus_set_retrace_callback(nullptr);
+        rtl_vga_bus_destroy(); rtl_sdram_bus_destroy(); p.final();
+    }
+    void check(bool ok,const char* what) const {
+        if(!ok) {
+            std::cerr<<"CPU diagnostic: edge="<<pins.clock_counter
+                <<" addr=$"<<std::hex<<unsigned(p.cpu_address24)
+                <<" VPA/VDA="<<unsigned(p.core_vpa)<<"/"<<unsigned(p.core_vda)
+                <<" rw="<<unsigned(p.core_rw)<<" data=$"<<unsigned(p.core_rdata)
+                <<std::dec<<" ready="<<unsigned(p.cpu_ready)
+                <<" done="<<unsigned(p.core_done)
+                <<" active="<<active<<" valid="<<valid
+                <<" completions="<<completions<<" retired="<<retired
+                <<" image="<<image_writes<<" received="<<received
+                <<" halt="<<unsigned(p.core_halted)<<" bus_error="<<unsigned(p.cpu_bus_error)
+                <<" phase_overrun="<<unsigned(p.phase_overrun)<<" fetch_error="<<unsigned(p.fetch_error)
+                <<" underrun="<<unsigned(p.video_underrun)<<"\n";
+            std::cerr<<"Recent retired phases (edge, address, kind, byte):\n";
+            for(unsigned n=0;n<trace_count;++n) {
+                const auto& t=trace[(trace_next+trace.size()-trace_count+n)%trace.size()];
+                std::cerr<<t.edge<<" $"<<std::hex<<t.address<<" "
+                    <<(!t.valid?"internal":t.m1?"fetch":t.read?"read":"write")
+                    <<" $"<<t.data<<std::dec<<"\n";
+            }
+            throw std::runtime_error(what);
+        }
+    }
+    void check(bool ok,const std::string& what) const {if(!ok) check(false,what.c_str());}
+    void check_io() {
+        check(bool(p.SPK_OUT)==iou.speaker && bool(p.CAS_OUT)==iou.cassette &&
+              bool(p.AN0)==iou.annunciator[0] && bool(p.AN1)==iou.annunciator[1] &&
+              bool(p.AN2)==iou.annunciator[2] && bool(p.AN3)==iou.annunciator[3],
+              "IO side effect differs from retired valid transactions");
+    }
+    void begin_cycle() {
+        check(!active,"previous CPU phase not retired");
+        active=true; valid=p.core_valid; completions=0; value=0;
+        memory.clear_transaction();
+        check(valid==bool(p.core_vpa||p.core_vda),"CPU validity qualification");
+        check(bool(p.core_m1)==bool(p.core_vpa&&p.core_vda),"opcode cache qualifier");
+        if(!valid) return;
+        check(p.cpu_address24<=0xffff,"nonzero CPU bank");
+        req={uint16_t(p.core_addr),bool(p.core_rw),uint8_t(p.core_wdata),bool(p.core_m1)};
+        mapping=mmu.predict(req,boot); wanted=mapping.local_data;
+        if(mapping.owner==Owner::Memory && req.read) wanted=expected.at(mapping.address);
+        if(mapping.owner==Owner::Local && req.read) {
+            auto io=iou.read_value(req,p.v_blanking,p.CAS_IN);
+            if(io) wanted=io;
+        }
+    }
+    void score_boot() {
+        const auto addr=req.address;
+        const auto* image=rom_backing_data();
+        if(req.read && addr==0xfffc) {
+            if(releases) {check(value==image[0xfffc],"downloaded reset vector low");vector_lo=true;}
+            else if(!first_fetch) {check(value==0,"PROM vector low");reset_lo=true;}
+        }
+        if(req.read && addr==0xfffd) {
+            if(releases) {check(value==image[0xfffd],"downloaded reset vector high");vector_hi=true;}
+            else if(!first_fetch) {check(value==0xff,"PROM vector high");reset_hi=true;}
+        }
+        if(req.read && req.instruction && addr==0xff00 && !first_fetch) {
+            check(reset_lo&&reset_hi&&value==boot[0],"reset did not fetch PROM entry");
+            first_fetch=true;
+        }
+        if(!req.read && addr==0xc0f1)
+            check(req.data==0x10 && ++requests==1,"BOOT_DOWNLOAD request");
+        if(req.read && addr==0xc0f2) {
+            check(stream && received<stream->size() && value==(*stream)[received],
+                  "unexpected/wrong mailbox data");
+            ++received;
+        }
+        if(req.read && req.instruction && addr==0x0800 && !releases) {
+            check(stream && received==stream->size() && image_writes==57344,
+                  "handoff before complete image");
+            check(std::all_of(handoff_counts.begin(),handoff_counts.end(),
+                  [](unsigned n){return n==1;}),"handoff instruction writes");
+            handoff_fetch=true;
+        }
+        if(!req.read && addr==0xc046)
+            check(handoff_fetch && ++releases==1,"unexpected overlay release");
+        if(req.read && req.instruction && releases &&
+           addr==uint16_t(image[0xfffc]|unsigned(image[0xfffd])<<8)) {
+            check(vector_lo&&vector_hi&&value==image[addr],"wrong downloaded ROM entry");
+            entered=true;
+        }
+        const auto fail_pc=uint16_t(boot[250]|unsigned(boot[251])<<8);
+        if(req.read && req.instruction && addr==fail_pc && !releases)
+            check(++fail_fetches<8,"CPU entered boot failure loop");
+    }
+    void retire_cycle() {
+        check(p.cpu_ce && p.cpu_retire,"CPU failed to retire on fixed falling edge");
+        ++retired;
+        trace[trace_next]={pins.clock_counter,unsigned(p.cpu_address24),
+                           valid?unsigned(req.read?value:req.data):0u,
+                           valid,bool(p.core_rw),bool(p.core_m1)};
+        trace_next=(trace_next+1)%trace.size();
+        if(trace_count<trace.size()) ++trace_count;
+        if(!valid) {
+            check(completions==0 && !p.core_done && !p.core_rdata_valid &&
+                  memory.write_commands==0 && memory.cpu_reads.empty(),
+                  "internal cycle caused bus transaction");
+            ++internal_cycles;
+            return;
+        }
+        check(p.core_valid && p.core_addr==req.address && bool(p.core_rw)==req.read &&
+              bool(p.core_m1)==req.instruction && (req.read||p.core_wdata==req.data),
+              "CPU request changed before fall");
+        check(completions==1,"missing/duplicate CPU completion at fall");
+        if(req.read) check(p.core_rdata_valid && p.core_rdata==value,"read not stable at fall");
+        if(mapping.owner==Owner::Memory&&!req.read) {
+            check(memory.write_commands==1&&memory.byte_writes.size()==1,"physical byte write count");
+            const auto& w=memory.byte_writes.front();
+            check(w.address==physical(mapping.address)&&w.data==req.data,"physical write address/data");
+            expected.at(mapping.address)=req.data;
+            if(w.address>=rom_base&&w.address<rom_base+0x10000) {
+                const auto off=w.address-rom_base;
+                check(!releases,"ROM write after handoff");
+                if(image_offset(off)) {
+                    check(w.data==rom_backing_data()[off] && ++image_counts[off]==1,
+                          "ROM image byte mismatch/duplicate at "+std::to_string(off));
+                    ++image_writes;
+                } else check(off<0x1000,"write to excluded ROM region");
+            }
+            for(unsigned n=0;n<handoff.size();++n)
+                if(w.address==physical(0x0800+n)) {
+                    check(w.data==handoff[n],"handoff physical byte");
+                    ++handoff_counts[n];
+                }
+        } else check(memory.write_commands==0&&memory.byte_writes.empty(),"unexpected physical write");
+        if(mapping.owner==Owner::Memory&&req.read) {
+            check(memory.cpu_reads.size()<=1,"duplicate physical CPU cache fill");
+            for(auto word:memory.cpu_reads)
+                check(word==(physical(mapping.address)&~uint32_t(3)),"CPU cache fill address");
+        } else check(memory.cpu_reads.empty(),"unexpected CPU physical read");
+        score_boot();
+        mmu.commit(req); iou.commit(req);
+        ++bus_cycles;
+    }
+    void tick() {
+        if(driver.before_tick){driver.before_tick();p.eval();}
+        const bool rise=p.cpu_rise_ce,fall=p.cpu_fall_ce,ready=p.cpu_ready;
+        const bool old_clk=p.cpu_clk,halted=p.core_halted,halt_request=p.core_halt_request;
+        const auto old_address=p.cpu_address24;
+        const auto old_rw=p.core_rw,old_m1=p.core_m1,old_data=p.core_wdata;
+        const auto edge=pins.clock_counter;
+        if(p.reset_n) {
+            check(!(rise&&fall),"overlapping CPU phase enables");
+            check(!ready||p.SD_ready,"CPU ready before SDRAM");
+            if(rise) {
+                if(rises) check(edge-last_rise==PERIOD,"CPU period");
+                last_rise=edge;++rises;
+                if(ready&&!halted) begin_cycle();
+            }
+            if(fall) {
+                if(falls) check(edge-last_fall==PERIOD,"CPU fall period");
+                last_fall=edge;++falls;
+            }
+            memory.sample(p,edge);
+            raster.sample(p); rtl_vga_bus_process(&pins);
+            if(fall&&active) {retire_cycle();active=false;}
+            else check(!p.cpu_ce&&!p.cpu_retire,"CPU advanced outside selected fall");
+        }
+        rtl_sdram_bus_process(&pins);
+        p.clk=1;p.eval();p.clk=0;p.eval();++pins.clock_counter;
+        if(!p.reset_n) return;
+        check(!p.cpu_bus_error&&!p.phase_overrun&&!p.fetch_error&&!p.video_underrun,
+              "CPU/SDRAM/VGA sticky error");
+        check(bool(p.cpu_clk)==(rise?true:fall?false:old_clk),"physical CPU clock cadence");
+        if(p.core_done) {
+            check(active&&valid&&++completions==1,"orphan/duplicate CPU response");
+            value=p.core_rdata;
+            check(bool(p.core_rdata_valid)==req.read,"CPU response validity");
+            if(req.read&&wanted) check(value==*wanted,"CPU read value");
+            latest_response=std::max(latest_response,edge-last_rise);
+        }
+        if(active&&!valid) check(!p.core_done&&!p.core_rdata_valid,"internal response leaked");
+        if(halted&&p.core_halted) {
+            check(p.cpu_address24==old_address&&p.core_rw==old_rw&&p.core_m1==old_m1&&
+                  p.core_wdata==old_data,"halted CPU request changed");
+            check(!p.core_valid&&!p.core_done&&!p.core_rdata_valid,"CPU bus active during DMA");
+        }
+        if(!halted&&p.core_halted) {check(fall&&halt_request,"unsafe halt boundary");++halt_edges;}
+        if(halted&&!p.core_halted) {check(fall&&!halt_request,"unsafe resume boundary");++resume_edges;}
+        if(!allow_halt) check(!p.core_halt_request&&!p.core_halted,"unexpected DMA halt");
+        if(fall) check_io();
+    }
+    void period() {for(unsigned n=0;n<PERIOD;++n) tick();}
+    void start() {
+        for(unsigned n=0;n<40;++n) tick();
+        check(!p.cpu_ready&&!p.cpu_retire&&!p.core_done,"CPU active during reset");
+        p.reset_n=1;p.eval();
+        while(!p.cpu_ready&&pins.clock_counter<CLOCK_HZ/100) tick();
+        check(p.cpu_ready&&p.SD_ready,"SDRAM startup timeout");
+    }
+    void wait_request() {
+        for(unsigned n=0;n<20000&&!requests;++n) period();
+        check(first_fetch&&requests==1&&internal_cycles>0,"PROM bootstrap did not request ROM");
+    }
+    void screen() {
+        const std::string msg="1ST BOOT - WAIT";
+        check(iou.text&&!iou.col80&&!iou.altchar&&!iou.mixed&&!mmu.page2&&!mmu.hires,"boot text mode");
+        for(unsigned n=0;n<msg.size();++n)
+            check(expected[0x400+n]==uint8_t(msg[n]|0x80),"boot message physical RAM");
+        std::ifstream font_stream(INTEGRATION_CHAR_ROM);
+        std::array<uint8_t,2048> font{};
+        unsigned byte;
+        for(auto& glyph:font) {
+            check(bool(font_stream>>std::hex>>byte)&&byte<=255,"character ROM");
+            glyph=uint8_t(byte);
+        }
+        check(!(font_stream>>byte),"extra character ROM bytes");
+        unsigned errors=0;
+        for(unsigned y=0;y<video::height;++y) for(unsigned x=0;x<video::width;++x) {
+            uint16_t want=0;
+            if(x>=video::left&&x<video::left+video::image_width&&
+               y>=video::top&&y<video::top+video::image_height) {
+                const unsigned col=(x-video::left)/14,line=(y-video::top)/2;
+                const uint8_t c=line<8&&col<msg.size()?uint8_t(msg[col]|0x80):uint8_t(0xa0);
+                const unsigned glyph=(c>=0xc0?3:2)*512+(c&63)*8+line%8;
+                if(font[glyph]&(1u<<(((x-video::left)/2)%7))) want=0xf79e;
+            }
+            for(unsigned dy=0;dy<2;++dy) for(unsigned dx=0;dx<2;++dx)
+                errors+=captured[(2*y+dy)*SDL_SCREEN_WIDTH+2*x+dx]!=want;
+        }
+        check(!errors,"boot VGA pixel mismatches="+std::to_string(errors));
+    }
+    void report(const std::string& name) {
+        check(memory.cas==INTEGRATION_CAS_LATENCY&&memory.refreshes>0&&memory.reads>0,"SDRAM observations");
+        std::cout<<"PASS hardware_cpu "<<name<<" "<<CLOCK_HZ<<" Hz CAS "<<memory.cas
+                 <<" CPU retire="<<retired<<" valid="<<bus_cycles<<" internal="<<internal_cycles
+                 <<" latest_response="<<latest_response<<"/"<<HALF-1
+                 <<" ROM bytes="<<image_writes<<" RX="<<received
+                 <<" halt/resume="<<halt_edges<<"/"<<resume_edges
+                 <<" refreshes="<<memory.refreshes<<" max gap="<<memory.max_gap
+                 <<" frames="<<raster.frames<<"\n";
+    }
+};
+
+void reset_screen(Hardware& h) {
+    h.wait_request();
+    const auto target=h.raster.frames+2;
+    for(unsigned n=0;n<3*FRAME_CLOCKS/PERIOD && h.raster.frames<target;++n) h.period();
+    h.check(h.raster.frames==target,"two settled boot frames");
+    h.screen();
+    h.check(!h.releases&&h.mmu.boot&&h.received==0,"boot unexpectedly progressed without service");
+}
+
+void download(Hardware& h) {
+    const auto good=response();
+    h.stream=&good;
+    DownloadService service(h.driver,good,256);
+    for(unsigned n=0;n<max_cycles&&!h.entered;++n) {
+        service.advance();
+        for(unsigned edge=0;edge<PERIOD&&!h.entered;++edge) h.tick();
+    }
+    h.check(h.entered&&h.first_fetch&&h.requests==1&&service.requests==1&&
+            h.releases==1&&h.received==good.size()&&service.sent==good.size()&&
+            h.image_writes==57344,"incomplete autonomous download");
+    for(auto r:ranges) for(unsigned off=r.first;off<r.first+r.second;++off)
+        h.check(h.image_counts[off]==1&&h.expected[rom_base+off]==rom_backing_data()[off],
+                "ROM image count/data");
+    for(unsigned off=0x3000;off<0x4000;++off)
+        h.check(h.expected[rom_base+off]==0xa0,"reserved slot 3 overwritten");
+    h.check(h.mmu.aux==0&&!h.mmu.altzp&&!h.mmu.ramrd&&!h.mmu.ramwr&&
+            !h.mmu.lc_write&&!h.mmu.lc_read&&!h.mmu.boot,"handoff mapping");
+    h.check(h.raster.frames>1,"no complete boot raster during download");
+    h.screen();
+    service.spi.hold(true,false);
+    h.stream=nullptr;
+}
+
+// Actual SPI DMA request, automatic RTL halt acknowledgement, physical
+// byte write and read, idle/freeze and automatic resume. The host cannot
+// set core_halted, even in the test.
+void dma(Hardware& h) {
+    constexpr unsigned CONTROL=9,LO=10,HI=11,BANK=12,DATA_IN=13,DATA_OUT=15,STATUS=16;
+    constexpr uint8_t HALT=1,MEM=2,READ=16,WRITE=32;
+    h.wait_request();
+    h.allow_halt=true;
+    SpiController spi(h.driver);
+    auto frame=[&](unsigned sel,uint8_t data=0) {
+        const auto r=spi.exchange(sel,data,6,14,true);
+        h.check(r.samples==14,"SPI frame length");
+        return r.data;
+    };
+    auto status=[&](){
+        const unsigned s=frame(STATUS);
+        h.check(!(s&0x88),"DMA status error/fault");
+        return s;
+    };
+    auto await=[&](unsigned mask,unsigned want) {
+        for(unsigned i=0;i<32;++i) if((status()&mask)==want) return;
+        h.check(false,"DMA ownership/completion timeout");
+    };
+    frame(CONTROL,HALT|MEM);
+    await(0x33,0x31);
+    h.check(h.p.core_halted&&h.halt_edges==1,"CPU did not acknowledge DMA halt");
+    const auto retired=h.retired,writes=h.memory.writes,reads=h.memory.cpu_read_commands;
+    for(unsigned n=0;n<8;++n) h.period();
+    h.check(h.retired==retired&&h.memory.writes==writes&&h.memory.cpu_read_commands==reads,
+            "halted CPU generated a transfer");
+    auto stage=[&](uint32_t addr,uint8_t data) {
+        frame(LO,uint8_t(addr));frame(HI,uint8_t(addr>>8));frame(BANK,uint8_t(addr>>16));
+        frame(DATA_IN,data);
+    };
+    stage(0x0300,0x5a);
+    h.memory.clear_transaction();
+    frame(CONTROL,HALT|MEM|WRITE);await(0x77,0x71);
+    h.check(h.memory.write_commands==1&&h.memory.byte_writes.size()==1&&
+            h.memory.byte_writes[0].address==physical(0x0300)&&h.memory.byte_writes[0].data==0x5a,
+            "DMA physical write");
+    h.expected[0x0300]=0x5a;
+    auto rd=[&](uint32_t addr,uint8_t wanted) {
+        stage(addr,0);h.memory.clear_transaction();
+        frame(CONTROL,HALT|MEM|READ);await(0x77,0x35);
+        h.check(frame(DATA_OUT)==wanted&&h.memory.write_commands==0&&
+                h.memory.cpu_reads.size()<=1,"DMA readback");
+        for(auto word:h.memory.cpu_reads)
+            h.check(word==(physical(addr)&~uint32_t(3)),"DMA read physical address");
+    };
+    rd(0x0300,0x5a);rd(0x0400,uint8_t('1'|0x80));
+    h.check(h.retired==retired,"halted CPU retired during DMA");
+    frame(CONTROL,0);await(0x33,0);
+    for(unsigned n=0;n<32&&h.retired==retired;++n) h.period();
+    h.check(!h.p.core_halted&&h.resume_edges==1&&h.retired>retired,"CPU did not resume");
+    for(unsigned n=0;n<64;++n) h.period();
+    h.check(h.requests==1&&!h.releases&&h.mmu.boot,"halt/resume corrupted boot");
+    h.allow_halt=false;
+}
+} // namespace
+
+int main(int argc,char** argv) {
+    Verilated::commandArgs(argc,argv);
+    Verilated::threadContextp()->threads(1);
+    const std::string name=argc==2?argv[1]:"";
+    try {
+        prepare_image();
+        Hardware h;h.start();
+        if(name=="cpu_reset") reset_screen(h);
+        else if(name=="cpu_dma") dma(h);
+        else if(name=="cpu_boot") download(h);
+        else throw std::runtime_error("unknown hardware CPU case");
+        h.report(name);
+        return 0;
+    } catch(const std::exception& e) {
+        std::cerr<<"FAIL hardware_cpu "<<name<<": "<<e.what()<<"\n";
+        return 1;
+    }
+}

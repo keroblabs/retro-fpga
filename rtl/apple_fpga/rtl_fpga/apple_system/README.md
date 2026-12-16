@@ -13,10 +13,16 @@ SDRAM/video RTL. Connect its `cpu_addr`, `cpu_rw`, `cpu_m1`, `cpu_wdata`,
 `v_blanking`, `cpu_ready`, `cpu_rise_ce`, `cpu_fall_ce` directly to the
 like-named apple_vga_memory ports. Use the same master `clk` and active-low
 reset. CPU core address/RW/M1/write data must be stable before rise and
-through fall; changes after fall are for the next cycle. Sample retained
+through fall; changes after fall are for the next cycle. Drive `core_valid=1`
+for every externally requested bus cycle. The hardware CPU adapter derives
+it from VPA/VDA and bank-zero qualification: `core_valid=0` means no CPU
+PROM, IOU/MMU side effect, IOMEM, paddle or SDRAM access and no CPU
+response. Physical video and refresh cadence continue, as does SPI
+transport. DMA ownership is independent of CPU cycle validity.
+Sample retained
 `core_rdata` when valid; `core_done` is a one-clock completion pulse.
 The CPU must stay reset until memory is ready; the phase in which ready
-first asserts must be a benign read, with the first owned cycle starting
+first asserts must not retire a CPU cycle, with the first owned cycle starting
 at the next rise enable. The first integration must
 verify startup alignment and CPU data/phase timing. No new divider, PH3,
 DMA gate, desktop selection, expansion strobes or bidirectional CPU data bus.

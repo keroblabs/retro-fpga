@@ -533,3 +533,66 @@ Extended matrix now 424 executions (33+20 per profile).
 Full boot cases are long, with bounded 3600 s CTest timeout and one
 build job; run directed default clock first, then both defaults,
 then extended profile signoff. Compile/run pending on devel.
+
+## Phase 6C-5 acceptance
+
+Owner reported all tests green on devel following header-isolation fix
+`cdee00dfeabc9829b5d2a104a8baf1c5e19de0b1`. The fix keeps instruction
+macros private to the software CPU implementation and removes the old
+board/model dependency from reusable CPU and ROM download public
+headers. Owner confirmation is recorded collectively; individual raw
+logs and exact profile counts were not supplied. Phase 6C-5 accepted
+for the reported run, including the production bootstrap through the
+external-CPU integrated subsystem. The configured default and extended
+matrix counts remain 193 and 424 respectively; do not treat these as
+individually observed new execution counts.
+
+## Phase 6D — integrate the real hardware CPU (implementation gate)
+
+The existing P65C816 sources in `../rtl_verilog_dev/65C816` are used
+unchanged. A new `apple_fpga_cpu_top` instantiates the accepted
+`apple_fpga_core` and a production `apple_fpga_cpu_adapter`. The CPU
+uses the existing master clock, never a generated CPU clock. Reset is
+held until real SDRAM/video initialization is ready, and the first
+partial high phase is ignored. Each qualified CPU cycle consumes a
+single response and retires on physical falling CE; internal VPA=VDA=0
+cycles retire without Apple bus access. VPA && VDA qualifies the
+instruction cache. Bank-zero-only CPU addresses are enforced; C073
+still selects extended AUX. Nonzero valid CPU address, missing bus
+completion or non-advancing CPU causes a sticky error and suppresses
+future accesses until reset, never automatic replay of a possible
+committed write. WAI/STP and interrupts/native-bank execution are not
+qualified by this gate (existing core ABORT implementation is limited).
+
+The subsystem now accepts an explicit core_valid input. A low value
+suppresses PROM, MMU/IOU/IOMEM strobes, paddle access, CPU SDRAM select
+and CPU response, independent of rw/address. Existing external CPU
+tests drive valid continuously, preserving their cycle contract.
+Standalone boot-map test additionally exercises invalid cycles with
+dangerous IO/ordinary-memory addresses and stale bridge completion.
+DMA halt acknowledgement is supplied only by the CPU adapter after
+a completed fall, respecting MLB; release follows the actual DMA grant
+release on a subsequent fall, with no execution while halted.
+
+Separate opt-in Verilator target hardware_cpu_tests, label phase6d:
+- cpu_reset: real reset vectors, first PROM opcode, BOOT_DOWNLOAD
+  request, real MAIN message writes, two settled frames and every
+  boot-screen pixel while waiting for the controller. Internal cycles
+  cause no bus transactions.
+- cpu_dma: actual SPI halt request/grant, frozen hardware CPU pins
+  and no retire/unsolicited memory traffic, direct DMA byte write/read
+  plus boot-message read, release and continued CPU execution.
+- cpu_boot: same production XA/ROM source and wire-only mailbox
+  service as 6C-5, exactly 57,367 received bytes, each of 57,344
+  physical ROM writes once, excluded slot 3 unchanged, six physical
+  handoff bytes, C046 release, downloaded vector and first opcode,
+  final Apple mapping and boot VGA pixels. No external CPU stimulus,
+  direct SDRAM preload or forced CPU state.
+
+The shared passive pin/raster observers and wire boot protocol were
+extracted verbatim for both targets. Full 6C-5 DMA readback, truncation
+and reset retry remain external-CPU regression checks; hardware CPU
+full ISA, interrupts, WAI/STP, interrupted download and physical
+board operation require later gates. Default suite/extended matrix
+counts unchanged while this target is opt-in. Compilation and
+simulation on devel are pending; do not infer a PASS from implementation.

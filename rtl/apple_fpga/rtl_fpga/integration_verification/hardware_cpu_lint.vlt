@@ -1,0 +1,4 @@
+`verilator_config
+// Same narrow legacy P65C816 exceptions as rtl_verilog_dev/apple_soc_top.
+lint_off -rule UNUSEDSIGNAL -file "*/65C816/*.v"
+lint_off -rule PINCONNECTEMPTY -file "*/65C816/*.v"

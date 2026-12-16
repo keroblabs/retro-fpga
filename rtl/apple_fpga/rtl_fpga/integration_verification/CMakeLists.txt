@@ -189,3 +189,64 @@ foreach(case boot_download boot_truncated boot_reset_retry)
     set_tests_properties(integration.${case} PROPERTIES LABELS phase6c5
         TIMEOUT 3600 WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 endforeach()
+
+# Phase 6D is opt-in until hardware CPU qualification. The accepted
+# external-CPU target and test counts are otherwise unchanged.
+option(INTEGRATION_HARDWARE_CPU "Build autonomous P65C816 integration tests" OFF)
+if(INTEGRATION_HARDWARE_CPU)
+    set(CPU_RTL "${RTL_ROOT}/../rtl_verilog_dev/65C816")
+    # Use the existing core, no second maintained CPU implementation.
+    set(CPU_SOURCES
+        "${CPU_RTL}/P65C816.v" "${CPU_RTL}/mcode.v"
+        "${CPU_RTL}/AddrGen.v" "${CPU_RTL}/ALU.v"
+        "${CPU_RTL}/AddSubBCD.v" "${CPU_RTL}/BCDAdder.v"
+        "${CPU_RTL}/adder4.v" "${CPU_RTL}/bit_adder.v")
+    foreach(cpu_source IN LISTS CPU_SOURCES)
+        if(NOT EXISTS "${cpu_source}")
+            message(FATAL_ERROR "Existing CPU source missing: ${cpu_source}")
+        endif()
+    endforeach()
+    add_executable(hardware_cpu_tests
+        source/hardware_cpu.cpp
+        "${ADAPTER}/spi_controller.cpp"
+        "${SYSTEM_REFERENCE}/mmu_reference.cpp"
+        "${SYSTEM_REFERENCE}/iou_reference.cpp"
+        "${ADAPTER}/rtl_model_sdram.cpp"
+        "${ADAPTER}/rtl_model_vga.cpp")
+    target_include_directories(hardware_cpu_tests PRIVATE
+        "${ADAPTER}" "${VIDEO_HARNESS}/source" "${VIDEO_HARNESS}/system"
+        "${SYSTEM_REFERENCE}" "${VIDEO_REFERENCE}")
+    target_compile_definitions(hardware_cpu_tests PRIVATE
+        UNIX _USE_SCREEN_WIDTH=1280 _USE_SCREEN_HEIGHT=960
+        INTEGRATION_HARDWARE_CPU_TOP
+        INTEGRATION_CLOCK_HZ=${INTEGRATION_CLOCK_HZ}
+        INTEGRATION_CAS_LATENCY=${INTEGRATION_CAS_LATENCY}
+        INTEGRATION_REFI_NS=${INTEGRATION_REFI_NS}
+        INTEGRATION_BOOT_ROM="${BOOT_ROM}"
+        INTEGRATION_CHAR_ROM="${CHAR_ROM}"
+        INTEGRATION_SLOT7_BIN="${SLOT7_BIN}")
+    target_compile_options(hardware_cpu_tests PRIVATE -UNDEBUG)
+    # Only the ROM producer objects are referenced from this archive;
+    # the hardware test never calls or drives the software CPU.
+    target_link_libraries(hardware_cpu_tests PRIVATE boot_support)
+    add_dependencies(hardware_cpu_tests boot_slot7_image)
+    verilate(hardware_cpu_tests
+        TOP_MODULE apple_fpga_cpu_top PREFIX Vapple_fpga_cpu_top
+        SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/hardware_cpu_lint.vlt"
+            "${RTL_ROOT}/apple_fpga_cpu_top.v"
+            "${RTL_ROOT}/apple_fpga_cpu_adapter.v"
+            ${RTL_SOURCES} ${CPU_SOURCES}
+        VERILATOR_ARGS --pins-inout-enables -Wall --assert
+            -D_DEBUG_GPIO -DVERILATOR_RUN -DEXTERNAL_MEMORY
+            "-I${CPU_RTL}"
+            "-GCHAR_ROM_FILE=\"${CHAR_ROM}\""
+            "-GBOOT_ROM_FILE=\"${BOOT_ROM}\""
+            -GCLOCK_HZ=${INTEGRATION_CLOCK_HZ}
+            -GCAS_LATENCY=${INTEGRATION_CAS_LATENCY}
+            -GT_REFI_NS=${INTEGRATION_REFI_NS})
+    foreach(case cpu_reset cpu_dma cpu_boot)
+        add_test(NAME hardware_cpu.${case} COMMAND hardware_cpu_tests ${case})
+        set_tests_properties(hardware_cpu.${case} PROPERTIES LABELS phase6d
+            TIMEOUT 3600 WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+    endforeach()
+endif()

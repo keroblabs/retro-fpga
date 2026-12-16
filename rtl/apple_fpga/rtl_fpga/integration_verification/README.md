@@ -194,3 +194,34 @@ ctest --test-dir "$B" -L phase6c5 --output-on-failure -j1
 Default regression: 193 executions. Extended matrix: 424 executions.
 Both scripts automatically include the three new cases. Long boot
 tests have a 3600 s watchdog. Results pending on devel.
+
+## Phase 6D — hardware P65C816
+
+The new production top `../apple_fpga_cpu_top.v` instantiates the same
+subsystem and the existing P65C816 through `apple_fpga_cpu_adapter.v`.
+The hardware CPU owns every CPU request and the DMA halt acknowledgement.
+The harness uses only physical SPI, SDRAM and VGA pins and passive CPU
+observations, with the same independent MMU/IOU, pin and ROM checks.
+No software CPU execution, raw memory preloading or PC forcing.
+
+Until accepted, build the separate target explicitly from rtl_fpga:
+
+```sh
+B=integration_verification/build-hardware-100700000-cl2-refi7812
+cmake -S integration_verification -B "$B" \
+  -DCMAKE_BUILD_TYPE=Release -DINTEGRATION_HARDWARE_CPU=ON \
+  -DINTEGRATION_CLOCK_HZ=100700000 -DINTEGRATION_CAS_LATENCY=2 \
+  -DINTEGRATION_REFI_NS=7812
+cmake --build "$B" --target hardware_cpu_tests --parallel 1
+ctest --test-dir "$B" -R '^hardware_cpu.cpu_reset$' --output-on-failure -V
+ctest --test-dir "$B" -R '^hardware_cpu.cpu_dma$' --output-on-failure -V
+ctest --test-dir "$B" -R '^hardware_cpu.cpu_boot$' --output-on-failure -V
+```
+
+Stop at the first failure. Preserve the exact clock/CAS/tREFI profile
+and the CPU diagnostic line. After the directed tests pass, build and
+run the existing external-CPU target with its normal scripts, then
+repeat hardware tests at both clocks/CAS/refresh profiles. The first
+hardware gate ends at the first downloaded ROM opcode; it does not
+certify arbitrary program execution or real-board timing. IRQ/NMI/ABORT
+are held inactive and WAI/STP/native-bank execution are not qualified.

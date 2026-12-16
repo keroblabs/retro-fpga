@@ -14,6 +14,7 @@ module apple_system #(
     // CPU core side: stable from before rise through fall.
     input wire [15:0] core_addr,
     input wire core_rw, core_m1,
+    input wire core_valid, // VPA || VDA; low suppresses all CPU bus side effects
     input wire [7:0] core_wdata,
     output wire [7:0] core_rdata,
     output wire core_rdata_valid, core_done,
@@ -63,13 +64,14 @@ module apple_system #(
     // Mux 1: CPU-side bus master. A stopped CPU must not issue a cycle
     // even in the interval before DMA grant.
     wire core_selected = !dma_granted && !core_halted;
-    wire sys_selected = core_selected || (dma_cpu_sel && dma_cycle);
+    wire core_bus_selected = core_selected && core_valid;
+    wire sys_selected = core_bus_selected || (dma_cpu_sel && dma_cycle);
     wire [15:0] sys_addr = dma_cpu_sel ? dma_addr[15:0] : core_addr;
     wire sys_rw = dma_cpu_sel ? dma_rw : core_rw;
     wire sys_m1 = dma_cpu_sel ? dma_m1 : core_m1;
     wire [7:0] sys_wdata = dma_cpu_sel ? dma_wdata : core_wdata;
     wire rise = dma_cpu_sel ? dma_rise_ce :
-                (core_selected && physical_rise);
+                (core_bus_selected && physical_rise);
 
     reg cycle_started;
     wire fall = cycle_started && (dma_cpu_sel ? dma_fall_ce :
@@ -88,9 +90,9 @@ module apple_system #(
     reg [7:0] sys_rdata;
     reg sys_rdata_valid, sys_done;
 
-    assign core_rdata       = core_selected ? sys_rdata : 8'd0;
-    assign core_rdata_valid = core_selected && sys_rdata_valid;
-    assign core_done        = core_selected && sys_done;
+    assign core_rdata       = core_bus_selected ? sys_rdata : 8'd0;
+    assign core_rdata_valid = core_bus_selected && sys_rdata_valid;
+    assign core_done        = core_bus_selected && sys_done;
 
     reg boot_active;
 
@@ -262,6 +264,13 @@ module apple_system #(
                     sys_rdata_valid <= sys_rw;
                     sys_done <= 1'b1;
                 end
+            end else if (physical_rise && core_selected && !core_valid) begin
+                // Internal CPU cycle: no memory, PROM or local IO transaction.
+                // Discard stale read-valid so a later cycle cannot consume it.
+                memory_cycle <= 1'b0;
+                boot_read_pending <= 1'b0;
+                read_cycle <= 1'b0;
+                sys_rdata_valid <= 1'b0;
             end else if (boot_read_pending) begin
                 sys_rdata <= boot_instruction;
                 sys_rdata_valid <= 1'b1;
