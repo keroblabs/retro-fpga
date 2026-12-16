@@ -29,7 +29,7 @@ Source: daughter sheet 1, U2/J2/J3. 24 GPIO signals reach core headers; 4 JTAG, 
 | GPIO28 | J2_IO16 |
 | GPIO29 | J2_IO15 |
 
-GPIO16 TMS, 17 TDI, 18 TDO, 19 TCK at J1; GPIO24 user key SW2 (active low), GPIO25 LED D1. SW1 BOOTSEL acts on flash CS, SW3 RUN reset, JP4 SWD. W25Q16 2 MiB dedicated QSPI flash. USB_DP/DM go to J4, not FPGA.
+GPIO16 TMS, 17 TDI, 18 TDO, 19 TCK at J1; GPIO24 user key SW2 (active low), GPIO25 LED D1. SW1 BOOTSEL acts on flash CS, SW3 RUN reset, JP4 SWD. Dedicated QSPI flash: schematic specifies W25Q16 (2 MiB); actual owner SWD probe on 2026-12-11 detected W25Q64FV/JV (JEDEC EF 40 17, 8 MiB). Two independent complete 8,388,608-byte reads matched SHA-256 `8aec8f07bfc3d9482c2dd90df6e0a66cafbcc6261e3235cfd2f8b07bb07c10bb`. Original flash remains preserved; restoration has not been tested. The native SDK board definition uses the detected 8 MiB capacity. USB_DP/DM go to J4, not FPGA.
 
 ## Phase 7 first-fit transport
 

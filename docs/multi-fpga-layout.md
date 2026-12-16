@@ -2,6 +2,8 @@
 
 Source baseline: apple_cpld_emulator cyclonev-main at 1477f776b8614d87bc676ce3c2a64f4080543b5b. Owner direction 2026-12-11: prepare a separate multi-project repository, keep all embedded RP2040/RP2350 firmware in timaos_v45, separate machine-local hosted tools and applications from shared host components and actual RTL. The name emulators is retained for now even though the directory includes compilers, images and target firmware. The owner will create the new repository. Do not merge this staging branch into the original product branches automatically.
 
+**2026-12-11 — owner plan update:** The permanent repository is `keroblabs/retro-fpga`. The initial requirement to put all embedded firmware under `timaos_v45` is superseded: native Pico SDK firmware lives under `rp2040/` and proceeds independently of TimaOS v4.5. TimaOS remains a parallel development track. Keep FPGA protocols independent of the operating system. The initial firmware branch is `multi-fpga-rp2040-work`; no changes to the concurrent `multi-fpga-tima-0001` work. See [standalone firmware build](../rp2040/README.md).
+
 ## Directory ownership
 
 | Former path | New path |
@@ -15,7 +17,8 @@ Source baseline: apple_cpld_emulator cyclonev-main at 1477f776b8614d87bc676ce3c2
 | cpld, emulator, source, images, firmware, xa_embedded | emulators/apple_iie/(same basenames) |
 | system, framework, drivers, graphics, sdl_library | host_common/(same basenames) |
 | new production RTL | rtl/apple_fpga/rtl_fpga (reserved) |
-| embedded firmware | timaos_v45 (reserved) |
+| portable embedded OS development | timaos_v45 |
+| standalone native RP2040 firmware | rp2040 |
 | Apple applications | emulators/apple_iie/applications (reserved) |
 
 Keep original RTL module content unchanged. The imported FPGA code is archival reference, not the new production top. Existing split IOU/MMU verification remains adjacent to its legacy RTL; only the previously root-level hardware tests move to the consolidated verification folder. Emulator integration verification remains in emulator/onboard/verification within the Apple machine directory. Build infrastructure mocks and ticket-provenance checks remain in root tests. Historical documentation and reports remain byte-for-byte except living build guides and the explicitly appended migration note; historical paths describe their original baseline and may not resolve in this tree.

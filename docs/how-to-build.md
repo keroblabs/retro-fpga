@@ -26,3 +26,8 @@ Clean generated files only if necessary:
     rm -rf rtl/build/apple_fpga/rtl_single/obj_dir cmake/build
 
 The standalone RTL regression scripts live in rtl/apple_fpga/verification; emulator integration and mutation tests live in emulators/apple_iie. See the [migration guide](multi-fpga-layout.md) for acceptance commands. Remote MAX II and Cyclone V flows remain separate from the host build; see [MAX II](remote-maxii-build.md) and [Cyclone V](remote-cyclonev-build.md).
+
+## Physical hardware workflows
+
+- [Cyclone V workflow](cyclone-v-workflow.md): remote Quartus build, artifact approval, Tray JTAG configuration and flash preservation.
+- [RP2040 workflow](rp2040-workflow.md): standalone Pico SDK build, Tray SWD loading and timer bring-up.

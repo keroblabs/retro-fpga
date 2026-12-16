@@ -2,6 +2,8 @@
 
 Fedora Cups terminology: a Cup is a VM; the Tray is the physical Fedora host. The development Cup (devel) owns sources and functional verification. The synthesis Cup (devel-rtl) owns Quartus. The Tray owns the DAOKAI FT232H and physical tests. Tray initiates SSH/SCP to Cups using its existing keys; no Cup-to-Tray SSH, USB passthrough, IOMMU change or host-side Quartus is required. Existing MAX II scripts are unchanged.
 
+For the complete operator procedure, see [Cyclone V workflow](cyclone-v-workflow.md). The existing flash-mode documentation below describes experimental capability only; the owner has directed SRAM-only development until an approved working Apple IIe release.
+
 ## Build
 
 On devel: `bash scripts/build-cyclonev.sh led_test DEVICE`, replacing DEVICE with the confirmed Quartus device name (for example 5CEFA5F23I7 if that is the fitted grade). The A5 IDCODE does not identify the speed grade; board silk says A7, so verify chip marking and Quartus device selector before building. QSF pins M9, V19 and T20 are from the existing schematic-derived pin map; confirm board revision/pins and I/O standards before programming.
