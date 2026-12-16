@@ -277,3 +277,8 @@ set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {SD_CARD_CLK}
 # The SPI slave is point-to-point. CS must be high before a transaction.
 # Weak pull-up is a fallback; firmware must explicitly drive idle states.
 set_instance_assignment -name WEAK_PULL_UP_RESISTOR ON -to spi_cs
+# Place SDRAM read capture registers at the I/O periphery.
+for {set bit 0} {$bit < 32} {incr bit} {
+    set_instance_assignment -name FAST_INPUT_REGISTER ON \
+        -to [format {SD_data[%d]} $bit]
+}
