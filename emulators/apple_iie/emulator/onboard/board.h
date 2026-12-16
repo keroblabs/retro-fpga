@@ -8,6 +8,7 @@ extern "C" {
 //////////////////////////////////////////////////////////////////////////////////////
 
 #include "types.h"
+#include "../rtl_cpu_65816/rtl_cpu_control_816.h"
 #include "rtl_model.h"
 
 //////////////////////////////////////////////////////////////////////////////////////
@@ -39,22 +40,8 @@ extern "C" {
 #define STATUS_NMI        2
 #define STATUS_BRK        3
 
-#define IRQ_STATE_NONE                  0
-#define IRQ_STATE_PENDING               1
-#define IRQ_STATE_SERVING               2
-
 #define IRQ_MASK_IRQ                    0x08000000
 #define IRQ_MASK_NMI                    0x10000000
-
-enum
-{
-    CPU_HALT_NONE,
-    CPU_HALT_BREAK,
-    CPU_HALT_STEP,
-    CPU_HALT_SYNC,
-    CPU_HALT_SWI,
-    CPU_HALT_INVALID
-};
 
 enum
 {

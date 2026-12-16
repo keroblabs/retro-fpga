@@ -1,4 +1,3 @@
-#include "board.h"
 #include "disasm_816.h"
 
 #define CPU_REG_X_16            ( 0 )

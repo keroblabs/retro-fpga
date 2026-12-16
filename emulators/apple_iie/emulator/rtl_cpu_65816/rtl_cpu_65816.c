@@ -1,7 +1,7 @@
 #include "timer.h"
 
 #include "rtl_cpu_65816.h"
-#include "rtl_cpu_defs_816.h"
+#include "rtl_cpu_ops_816.h"
 #include "disasm_816.h"
 #include "system_timer.h"
 #include "t_threads.h"

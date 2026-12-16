@@ -5,6 +5,7 @@
 extern "C" {
 #endif
 
+#include "board.h"
 #include "rtl_cpu_65816.h"
 #include "rtl_model.h"
 #include "slot_bus.h"

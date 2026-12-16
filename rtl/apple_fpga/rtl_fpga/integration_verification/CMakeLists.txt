@@ -52,6 +52,7 @@ configure_file(harness/cpu_bus.h "${ADAPTER}/cpu_bus.h" COPYONLY)
 
 add_executable(integration_tests
     source/main.cpp
+    source/boot_api_headers.cpp
     "${VIDEO_REFERENCE}/video_reference.cpp"
     "${ADAPTER}/spi_controller.cpp"
     "${SYSTEM_REFERENCE}/mmu_reference.cpp"

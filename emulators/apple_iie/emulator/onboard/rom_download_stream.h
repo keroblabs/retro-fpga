@@ -5,7 +5,7 @@
 extern "C" {
 #endif
 
-#include "board.h"
+#include "types.h"
 #include "rom_backing.h"
 
 #define ROM_DOWNLOAD_OPCODE          0x10u
