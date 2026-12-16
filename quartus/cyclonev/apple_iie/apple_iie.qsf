@@ -1,0 +1,56 @@
+# QMTECH core V02 / DB V05, owner-confirmed 5CEFA5F23I7N (Quartus omits packing suffix N).
+set_global_assignment -name FAMILY "Cyclone V"
+set_global_assignment -name DEVICE 5CEFA5F23I7
+set_global_assignment -name TOP_LEVEL_ENTITY apple_iie_cyclonev_top
+set_global_assignment -name PROJECT_OUTPUT_DIRECTORY output_files
+set_global_assignment -name ON_CHIP_BITSTREAM_DECOMPRESSION OFF
+set_global_assignment -name RESERVE_ALL_UNUSED_PINS "AS INPUT TRI-STATED"
+
+# Initial physical fit: 50.35 MHz. For the second profile change only
+# this top parameter to 100700000; PLL and Apple timing follow together.
+set_parameter -name CLOCK_HZ 50350000
+
+# Explicit Phase 6D source manifest (no test harnesses or emulator macros).
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/board/apple_iie_cyclonev_top.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/apple_fpga_cpu_top.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/apple_fpga_cpu_adapter.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/apple_fpga_core.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/apple_system/apple_system.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/apple_system/apple_system_mmu.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/apple_system/apple_system_memory_map.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/apple_system/apple_system_io.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/apple_system/apple_system_mem_exp16.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/apple_system/apple_system_iomem.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/apple_system/apple_system_spi.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/apple_system/apple_system_dma.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/apple_system/apple_system_paddle.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/apple_vga/apple_vga_memory.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/apple_vga/apple_vga.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/apple_vga/apple_vga_artifact.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/apple_vga/apple_vga_clock_enables.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/apple_vga/apple_vga_fetch.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/apple_vga/apple_vga_line_buffer.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/apple_vga/apple_vga_lores.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/apple_vga/apple_vga_mmu_adapter.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/apple_vga/apple_vga_palette.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/apple_vga/apple_vga_timing.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/apple_vga/apple_vga_unpack.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/apple_vga/video_addr_gen.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/apple_vga/video_data.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/sdram/mmu_addr_shuffle.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/sdram/sdram_block.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/sdram/sdram_mmu_bridge.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/cache/direct_mapped_cache.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/p_memory/pram.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/p_memory/prom.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_verilog_dev/65C816/P65C816.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_verilog_dev/65C816/mcode.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_verilog_dev/65C816/AddrGen.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_verilog_dev/65C816/ALU.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_verilog_dev/65C816/AddSubBCD.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_verilog_dev/65C816/BCDAdder.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_verilog_dev/65C816/adder4.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_verilog_dev/65C816/bit_adder.v
+set_global_assignment -name SEARCH_PATH ../../../rtl/apple_fpga/rtl_verilog_dev/65C816
+set_global_assignment -name SDC_FILE apple_iie.sdc
+source pin_assignments.tcl

@@ -1,6 +1,6 @@
-# FPGA pin mapping — schematic-derived, not released QSF
+# FPGA pin mapping — schematic-derived, mating confirmed
 
-Core sheet 2 U5/U6 and daughter sheet 1 J2/J3. Each header uses identical numbered positions for power/ground and I/O: IO7 is **pin 7**, not pin 5; IO60 is pin 60. Ground: 1,2,5,6,61,62. 3.3 V: 3,4. Core VIN: 63,64; daughter NC: 63,64. The two columns below are exact core-header candidate package balls. The documents do not establish which of J2/J3 mates U5/U6 or physical orientation. Confirm against assembled board and imported Apple FPGA QSF before selecting one. Do not connect outputs to a candidate map until verified.
+Core sheet 2 U5/U6 and daughter sheet 1 J2/J3. Each header uses identical numbered positions for power/ground and I/O: IO7 is **pin 7**, not pin 5; IO60 is pin 60. Ground: 1,2,5,6,61,62. 3.3 V: 3,4. Core VIN: 63,64; daughter NC: 63,64. Owner confirmed 2026-12-16: **U5 mates J3; U6 mates J2; pin 1 matches pin 1 on both connectors.** The package balls below therefore resolve J3 via U5 and J2 via U6. Device marking: `5CEFA5F23I7N` (Quartus device `5CEFA5F23I7`). The initial fit assignments are in [pin_assignments.tcl](../../../quartus/cyclonev/apple_iie/pin_assignments.tcl); they are not yet electrically qualified.
 
 | Header pin | U5 FPGA ball | U6 FPGA ball | J2 use | J3 use |
 | ---: | --- | --- | --- | --- |
@@ -61,8 +61,8 @@ Core sheet 2 U5/U6 and daughter sheet 1 J2/J3. Each header uses identical number
 
 ## Independent core signals
 
-50 MHz oscillator M9; LED_D1 V19, LED_D2 T20 (active low per core sheet 4); verify KEY1/KEY2 package assignments against sheet 3 and imported QSF. SDRAM not carried on headers; see [SDRAM](sdram-interface.md). JTAG/configuration dedicated circuitry on sheet 4.
+50 MHz oscillator M9; LED_D1 V19, LED_D2 T20 (active low per core sheet 4); KEY1 J17, KEY2 E16 (active low; core sheets 3–4). SDRAM not carried on headers; see [SDRAM](sdram-interface.md). JTAG/configuration dedicated circuitry on sheet 4.
 
 ## Release gate
 
-Record actual full device marking, continuity/orientation or proven existing QSF, verify unique balls/no collisions against SDRAM/configuration, apply 3.3 V compatible I/O standard and appropriate drive strengths, preserve unused inputs safely. Run independent walking-bit/loopback and colour ramp, SD identification, MDIO reads. Only then publish canonical machine-readable pin map and production QSF. No guessed U5/J2 pairing is normative.
+Device marking and physical mating are confirmed by the owner. The first-fit QSF pins have been assigned directly from the two schematic drawings. Review the effective Quartus pin report and I/O standards, then run independent walking-bit/loopback and colour ramp, SD identification and MDIO reads. Unused pins remain input tri-stated. Physical timing and peripheral qualification remain open.

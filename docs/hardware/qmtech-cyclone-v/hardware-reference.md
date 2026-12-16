@@ -4,7 +4,7 @@ Sources: [core](schematics/core-board-v02.pdf) sheets 1–4; [daughterboard](sch
 
 | Item | As drawn | Proposed use |
 | --- | --- | --- |
-| Core FPGA | 5CEFA5F23 (verify installed full speed/temperature suffix) | Internal 65C02-compatible CPU, MMU/IOU, memory/video and services |
+| Core FPGA | 5CEFA5F23I7N (owner confirmed 2026-12-16) | Internal 65C02-compatible CPU, MMU/IOU, memory/video and services |
 | Oscillator | 50 MHz at M9 (core sheet 2) | PLL reference |
 | SDRAM | MN1/MN2 W9825G6KH-6, parallel x16, shared command, 4 DQM | 64 MiB total, 32-bit bus |
 | Configuration | N25Q128A (16 MiB), JTAG and AS/PS | Bitstream; optional resources only after flash map qualification |
@@ -18,4 +18,4 @@ Sources: [core](schematics/core-board-v02.pdf) sheets 1–4; [daughterboard](sch
 
 Core sheet 1: regulated 5 V ONLY at JP1/VIN; TPS563201 converters for 3.3, 2.5 and 1.1 V. 3.3 V is FPGA I/O, SDRAM and daughter peripheral rail; 2.5 V auxiliary/PLL, 1.1 V core. Both core headers have VIN at 63/64, ground at 1/2,5/6,61/62, 3.3 V at 3/4. Daughter 63/64 NC. Do not connect 5 V to a 3.3 V signal. Actual current budget, thermal conditions and supply transients remain unmeasured.
 
-Core and daughter schematics establish electrical topology but not the physical mating orientation, PCB trace lengths, or fitted speed suffix. Confirm actual board assembly and QSF before programming. No external Apple II card support required for proposed FPGA target; retain virtual slot semantics. MAX II reference remains unchanged.
+Owner confirmed U5→J3 and U6→J2, pin 1 to pin 1 on both, and the full fitted device marking. PCB trace lengths remain unknown. Review actual pin/fitter/timing reports before programming. No external Apple II card support required for proposed FPGA target; retain virtual slot semantics. MAX II reference remains unchanged.

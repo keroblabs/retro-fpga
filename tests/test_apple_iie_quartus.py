@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+"""Static Phase 7 project preflight; not a substitute for Quartus or STA."""
+from pathlib import Path
+import re
+import subprocess
+
+ROOT = Path(__file__).resolve().parents[1]
+PROJECT = ROOT / "quartus/cyclonev/apple_iie"
+RTL = ROOT / "rtl/apple_fpga/rtl_fpga"
+CPU = ROOT / "rtl/apple_fpga/rtl_verilog_dev/65C816"
+
+def check(condition, message):
+    if not condition:
+        raise AssertionError(message)
+
+def read(path):
+    return path.read_text()
+
+qsf = read(PROJECT / "apple_iie.qsf")
+top = read(RTL / "board/apple_iie_cyclonev_top.v")
+pin_tcl = read(PROJECT / "pin_assignments.tcl")
+pairs = re.findall(r"^set_location_assignment PIN_(\w+) -to \{([^}]+)\}$", pin_tcl, re.M)
+pins = {name: ball for ball, name in pairs}
+check(len(pairs) == len(pins) == len(set(pins.values())), "duplicate pin or signal")
+standards = re.findall(r'^set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to \{([^}]+)\}$', pin_tcl, re.M)
+check(set(standards) == set(pins) and len(standards) == len(pins), "I/O standard coverage")
+
+# Every external port bit must be assigned exactly once; no accidental
+# pinning of internal debugger observations. Parse the board top's ANSI
+# pin declarations (not the second module or instance connection list).
+header = top.split(") (", 1)[1].split(");", 1)[0]
+ports = {}
+for entry in re.split(r",\s*(?=(?:input|output|inout)\b)", header.strip()):
+    m = re.fullmatch(r"(input|output|inout)\s+wire\s+(?:\[(\d+):(\d+)\]\s*)?([\w,\s]+)", entry.strip().rstrip(","))
+    check(m is not None, f"cannot parse port declaration: {entry}")
+    direction, hi, lo, names = m.groups()
+    for name in map(str.strip, names.split(",")):
+        if hi is None:
+            ports[name] = direction
+        else:
+            for bit in range(int(lo), int(hi)+1):
+                ports[f"{name}[{bit}]"] = direction
+check(set(ports) == set(pins), f"unassigned or unknown ports: {set(ports)^set(pins)}")
+
+# Directly transcribed from core V02 sheets 2 and 3, not inferred
+# from header pin order. Capture the exact data/bank/command ordering.
+buses = {
+    "SD_data": "AA22 AB22 Y22 Y21 W22 W21 V21 U22 M21 M22 T22 R21 R22 P22 N20 N21 K22 K21 J22 J21 H21 G22 G21 F22 E22 E20 D22 D21 C21 B22 A22 B21",
+    "SD_addr": "M18 M20 M16 L17 L19 L18 K16 K17 J18 J19 N19 H18 H20",
+    "SD_dqm": "U21 L22 K20 E21",
+    "SD_ba": "P16 P17",
+}
+for bus, balls in buses.items():
+    for bit, ball in enumerate(balls.split()):
+        name = f"{bus}[{bit}]"
+        check(pins[name] == ball, f"{name}: schematic mismatch")
+        check(ports[name] == ("inout" if bus == "SD_data" else "output"), f"{name}: incorrect direction")
+for name, ball in {
+    "CLK_50M": "M9", "KEY1_N": "J17", "SD_cs": "R20", "SD_we": "U20",
+    "SD_ras": "P18", "SD_cas": "T19", "SD_cke": "G17", "SD_clk": "G18",
+}.items():
+    check(pins[name] == ball, f"{name}: direct core net mismatch")
+
+# Independently resolve the daughterboard nets through the owner-confirmed
+# U5/J3 and U6/J2 mapping in the hardware reference.
+mapping = {}
+for row in (ROOT / "docs/hardware/qmtech-cyclone-v/fpga-pin-mapping.md").read_text().splitlines():
+    m = re.match(r"\|\s*(\d+)\s*\|\s*(\w+)\s*\|\s*(\w+)\s*\|", row)
+    if m:
+        number, u5, u6 = m.groups()
+        mapping["J3", int(number)] = u5
+        mapping["J2", int(number)] = u6
+for bus, nums in {
+    "VGA_R": [60, 58, 59, 56, 57],
+    "VGA_G": [55, 54, 52, 53, 50, 51],
+    "VGA_B": [49, 47, 48, 45, 46],
+}.items():
+    for bit, number in enumerate(nums):
+        check(pins[f"{bus}[{bit}]"] == mapping["J3", number], f"{bus}[{bit}]: DB DAC mismatch")
+for name, header_name, number in (
+    ("VGA_HSYNC_N", "J3", 44), ("VGA_VSYNC_N", "J3", 43),
+    ("spi_miso", "J2", 42), ("spi_cs", "J2", 41),
+    ("spi_clk", "J2", 40), ("spi_mosi", "J2", 39),
+    ("CAS_IN", "J2", 60), ("CAS_OUT", "J2", 58),
+    ("SPK_OUT", "J2", 57), ("AN0", "J2", 56), ("AN1", "J2", 55),
+    ("AN2", "J2", 54), ("AN3", "J2", 53),
+    ("PHY_RESET_N", "J3", 26), ("SD_CARD_CLK", "J3", 11),
+):
+    check(pins[name] == mapping[header_name, number], f"{name}: DB connector mismatch")
+check(mapping["J2", 59] not in pins.values(), "JP1 pin 4 must remain free")
+print(f"PASS board pin map: {len(pins)} unique explicit pins, complete port coverage")
+
+# QSF explicitly mirrors the hardware CPU test source list, without
+# injecting simulation model defines; the only extra source is the board.
+assert "set_global_assignment -name DEVICE 5CEFA5F23I7" in qsf
+assert "set_parameter -name CLOCK_HZ 50350000" in qsf
+assert "set_global_assignment -name TOP_LEVEL_ENTITY apple_iie_cyclonev_top" in qsf
+assert 'RESERVE_ALL_UNUSED_PINS "AS INPUT TRI-STATED"' in qsf
+assert "source pin_assignments.tcl" in qsf
+assert "VERILATOR_RUN" not in qsf and "EXTERNAL_MEMORY" not in qsf
+manifest = [(PROJECT / p).resolve() for p in re.findall(r"^set_global_assignment -name VERILOG_FILE (\S+)$", qsf, re.M)]
+cmake = read(RTL / "integration_verification/CMakeLists.txt")
+core_list = re.search(r"set\(RTL_SOURCES(.*?)\)\nverilate", cmake, re.S).group(1)
+cpu_list = re.search(r"set\(CPU_SOURCES(.*?)\)\n    foreach", cmake, re.S).group(1)
+expected = {RTL / s for s in re.findall(r"\$\{RTL_ROOT\}/([^\s)]+)", core_list)}
+expected |= {CPU / s for s in re.findall(r"\$\{CPU_RTL\}/([^\s\"]+)", cpu_list)}
+expected |= {RTL / "apple_fpga_cpu_adapter.v", RTL / "apple_fpga_cpu_top.v", RTL / "board/apple_iie_cyclonev_top.v"}
+check(set(manifest) == expected and len(manifest) == len(expected), "manifest differs from verified CPU top")
+for source in manifest:
+    check(source.is_file(), f"missing source: {source}")
+for rom_name, size in (("BOOT_ROM_FILE", 256), ("CHAR_ROM_FILE", 4096)):
+    path = re.search(rf'\.{rom_name}\("([^"]+)"\)', top).group(1)
+    values = (PROJECT / path).read_text().split()
+    check(len(values) == size and all(0 <= int(v, 16) <= 255 for v in values), f"bad {rom_name}")
+for int_name in ("irq_n", "nmi_n", "abort_n"):
+    check(f".{int_name}(1'b1)" in top, f"{int_name} must be inactive")
+check(".datain_h(1'b1), .datain_l(1'b0)" in top, "SDRAM clock is not same-phase")
+check(".CLOCK_HZ(CLOCK_HZ)" in top, "PLL/core frequency contract mismatch")
+check('roots+=(rtl/apple_fpga/rtl_verilog_dev/65C816)' in read(ROOT / "scripts/build-cyclonev.sh"), "CPU missing from transfer")
+print(f"PASS source manifest: {len(manifest)} RTL files, both ROMs and CPU transfer")
+
+# Source the real project QSF through Tcl (mock only the Quartus API).
+qsf_mock = r"""
+proc set_global_assignment {args} {}
+proc set_parameter {args} {set ::parameter $args}
+proc set_location_assignment {args} {lappend ::locations $args}
+proc set_instance_assignment {args} {}
+set locations {}
+if {[catch {source apple_iie.qsf} reason]} {puts stderr $reason; exit 1}
+if {[llength $locations] != 90 || $parameter ne {-name CLOCK_HZ 50350000}} {exit 1}
+puts "PASS QSF Tcl: source pin definitions and default parameter"
+"""
+subprocess.run(["tclsh"], input=qsf_mock, text=True, cwd=PROJECT, check=True)
+
+# Exercise the SDC in a mock TimeQuest environment. This checks Tcl
+# control flow, both frequencies and the inherited I/O delay equations,
+# not actual netlist object names or timing reports.
+mock = r"""
+proc get_ports {names} {return $names}
+proc create_clock {args} {lappend ::base_clocks $args}
+proc derive_pll_clocks {} {}
+proc get_clocks {names} {
+    if {$names eq "*"} {return $::clocks}
+    return $names
+}
+proc foreach_in_collection {var objects body} {
+    uplevel 1 [list foreach $var $objects $body]
+}
+proc get_clock_info {opt id} {
+    switch -- $opt {
+        -name {return $id}
+        -period {return $::period}
+        -targets {return PLL_OUT_PIN}
+        default {error "unexpected clock query $opt"}
+    }
+}
+proc get_collection_size {objects} {llength $objects}
+proc create_generated_clock {args} {set ::forwarded $args}
+proc set_clock_uncertainty {args} {}
+proc derive_clock_uncertainty {} {}
+proc set_input_delay {args} {dict set ::inputs [lindex $args 2] [lindex $args 3]}
+proc set_output_delay {args} {dict set ::outputs [list [lindex $args 2] [lindex $args 4]] [lindex $args 3]}
+proc set_false_path {args} {lappend ::cuts $args}
+proc set_max_delay {args} {}
+proc verify {freq} {
+    set ::period [expr {1000.0/$freq}]
+    set ::clocks {clk_50m pll_clock}
+    set ::base_clocks {}; set ::cuts {}
+    source apple_iie.sdc
+    if {[llength $::base_clocks] != 1} {error "unrelated SDRAM base clock"}
+    if {$::forwarded ne {-name sdram_forwarded -source PLL_OUT_PIN -master_clock pll_clock -divide_by 1 SD_clk}} {
+        error "incorrect forwarded clock: $::forwarded"
+    }
+    if {[dict get $::inputs -max] != 10.0 || [dict get $::inputs -min] != 3.0} {
+        error "bad input delays"
+    }
+    if {[dict get $::outputs [list -max {SD_data[*]}]] != 3.5 ||
+        [dict get $::outputs [list -min {SD_data[*]}]] != -2.8} {
+        error "bad output delays"
+    }
+    if {$::cuts ne {{-from {spi_cs spi_clk spi_mosi CAS_IN KEY1_N}}}} {error "unexpected cut path"}
+}
+verify 50.35
+verify 100.7
+set ::period 16
+if {![catch {source apple_iie.sdc}]} {error "unsupported PLL period accepted"}
+set ::clocks {clk_50m}
+if {![catch {source apple_iie.sdc}]} {error "missing PLL not detected"}
+puts "PASS board SDC: both PLL profiles, clock relationship and delay equations"
+"""
+# tclsh stdin can return success after an error, so wrap in catch/exit.
+script = "if {[catch {\n" + mock + "\n} reason]} {puts stderr $reason; exit 1}\n"
+subprocess.run(["tclsh"], input=script, text=True, cwd=PROJECT, check=True)
+subprocess.run(["tclsh", str(RTL / "sdram/tests/sdram_timing_test.tcl")], check=True)

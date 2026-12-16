@@ -37,4 +37,11 @@ if MOCK_CONVERSION_FAIL=1 bash "$root/scripts/remote-fit-cyclonev.sh" "$tmp/bad"
     echo "Conversion failure incorrectly accepted" >&2; exit 1
 fi
 [[ ! -e "$tmp/bad/artifacts/BUILD_SUCCESS" && -e "$tmp/bad/artifacts/conversion.log" ]]
-echo "Mock remote Cyclone V build tests passed"
+# First-fit project uses an explicit device instead of the LED test placeholder.
+mkdir -p "$tmp/apple/input/quartus/cyclonev"
+cp -r "$root/quartus/cyclonev/apple_iie" "$tmp/apple/input/quartus/cyclonev/"
+bash "$root/scripts/remote-fit-cyclonev.sh" "$tmp/apple" apple_iie 5CEFA5F23I7
+[[ -s "$tmp/apple/artifacts/BUILD_SUCCESS" && -s "$tmp/apple/artifacts/apple_iie.sof" ]]
+grep -Fxq 'device=5CEFA5F23I7' "$tmp/apple/artifacts/BUILD_SUCCESS"
+grep -Fxq 'project=apple_iie' "$tmp/apple/artifacts/BUILD_SUCCESS"
+echo "Mock remote Cyclone V build tests passed (LED and Apple IIe)"

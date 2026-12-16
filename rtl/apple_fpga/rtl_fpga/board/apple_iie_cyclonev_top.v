@@ -1,0 +1,139 @@
+// QMTECH 5CEFA5F23 core V02 + daughterboard V05.
+// Board layer only; keep the Phase 6D Apple core unchanged.
+module apple_iie_cyclonev_top #(
+    parameter integer CLOCK_HZ = 50_350_000
+) (
+    input  wire        CLK_50M,
+    input  wire        KEY1_N,
+    input  wire        spi_cs,
+    input  wire        spi_clk,
+    input  wire        spi_mosi,
+    output wire        spi_miso,
+    input  wire        CAS_IN,
+    output wire        CAS_OUT,
+    output wire        SPK_OUT,
+    output wire        AN0, AN1, AN2, AN3,
+    output wire [4:0]  VGA_R,
+    output wire [5:0]  VGA_G,
+    output wire [4:0]  VGA_B,
+    output wire        VGA_HSYNC_N,
+    output wire        VGA_VSYNC_N,
+    inout  wire [31:0] SD_data,
+    output wire [12:0] SD_addr,
+    output wire [3:0]  SD_dqm,
+    output wire [1:0]  SD_ba,
+    output wire        SD_cs, SD_we, SD_ras, SD_cas, SD_cke, SD_clk,
+    output wire        PHY_RESET_N,
+    output wire        SD_CARD_CLK
+);
+    wire clk, pll_locked;
+    // Separate constant string parameters avoid truncating/padding a PLL
+    // frequency string in older Quartus Verilog elaborators.
+    generate
+        if (CLOCK_HZ == 50_350_000) begin : g_slow
+            apple_iie_system_pll #(.OUTPUT_FREQ("50.350000 MHz")) u_pll (
+                .refclk(CLK_50M), .clk(clk), .locked(pll_locked));
+        end else if (CLOCK_HZ == 100_700_000) begin : g_fast
+            apple_iie_system_pll #(.OUTPUT_FREQ("100.700000 MHz")) u_pll (
+                .refclk(CLK_50M), .clk(clk), .locked(pll_locked));
+        end else begin : g_invalid_clock
+            // A deliberately undefined entity rejects unsupported builds.
+            unsupported_apple_iie_master_clock invalid();
+        end
+    endgenerate
+
+    // KEY1 resets the Apple subsystem, not the PLL. Loss of lock asserts
+    // reset even if the master stops; release requires four stable edges.
+    wire async_reset_n = KEY1_N & pll_locked;
+    (* altera_attribute = "-name SYNCHRONIZER_IDENTIFICATION FORCED_IF_ASYNCHRONOUS" *)
+    reg [3:0] reset_release = 4'b0000;
+    always @(posedge clk or negedge async_reset_n) begin
+        if (!async_reset_n) reset_release <= 4'b0000;
+        else                reset_release <= {reset_release[2:0], 1'b1};
+    end
+    wire reset_n = reset_release[3];
+
+    // Cassette input is asynchronous and much slower than the master.
+    // JP1 pin 3 has an external 4.7 kohm pull-up.
+    (* altera_attribute = "-name SYNCHRONIZER_IDENTIFICATION FORCED_IF_ASYNCHRONOUS" *)
+    reg [1:0] cas_sync;
+    always @(posedge clk or negedge reset_n) begin
+        if (!reset_n) cas_sync <= 2'b11;
+        else          cas_sync <= {cas_sync[0], CAS_IN};
+    end
+
+    wire [3:0] rgb_r, rgb_g, rgb_b;
+    wire video_de, hsync_n, vsync_n;
+    // Bit replication retains the exact internal RGB444 palette and uses
+    // all of the daughterboard DAC's RGB565 bits. Blank outside active video.
+    assign VGA_R = (reset_n && video_de) ? {rgb_r, rgb_r[3]} : 5'b0;
+    assign VGA_G = (reset_n && video_de) ? {rgb_g, rgb_g[3:2]} : 6'b0;
+    assign VGA_B = (reset_n && video_de) ? {rgb_b, rgb_b[3]} : 5'b0;
+    assign VGA_HSYNC_N = reset_n ? hsync_n : 1'b1;
+    assign VGA_VSYNC_N = reset_n ? vsync_n : 1'b1;
+
+    // The PHY and SD controller are not part of this initial board fit.
+    // Leave all other unused pins tri-stated (QSF), hold PHY in reset and
+    // keep the card clock low. Card CMD/DAT pins have board pull-ups.
+    assign PHY_RESET_N = 1'b0;
+    assign SD_CARD_CLK = 1'b0;
+
+    wire sdram_controller_clk;
+    // Match the verified same-phase SDRAM contract. Do not create a
+    // different PLL phase or invert this clock: the controller's capture
+    // and SDRAM timing equations depend on rising-edge alignment.
+    altddio_out #(
+        .intended_device_family("Cyclone V"), .width(1),
+        .power_up_high("OFF"), .oe_reg("UNREGISTERED")
+    ) u_sd_clock (
+        .outclock(sdram_controller_clk), .outclocken(1'b1),
+        .datain_h(1'b1), .datain_l(1'b0), .oe(1'b1),
+        .aclr(1'b0), .aset(1'b0), .dataout(SD_clk)
+    );
+
+    apple_fpga_cpu_top #(
+        .CLOCK_HZ(CLOCK_HZ),
+        .CAS_LATENCY(2), .T_REFI_NS(7812), .SPEED_GRADE(6),
+        .BOOT_ROM_FILE("../../../rtl/apple_fpga/rtl_fpga/apple_system/boot_rom.hex"),
+        .CHAR_ROM_FILE("../../../rtl/apple_fpga/rtl_fpga/apple_vga/charmap.hex")
+    ) u_apple (
+        .clk(clk), .reset_n(reset_n),
+        // Active-low interrupts kept deasserted until the RP2040 ABI exists.
+        .irq_n(1'b1), .nmi_n(1'b1), .abort_n(1'b1),
+        .spi_cs(spi_cs), .spi_clk(spi_clk), .spi_mosi(spi_mosi), .spi_miso(spi_miso),
+        .CAS_IN(cas_sync[1]), .CAS_OUT(CAS_OUT), .SPK_OUT(SPK_OUT),
+        .AN0(AN0), .AN1(AN1), .AN2(AN2), .AN3(AN3),
+        .vga_r(rgb_r), .vga_g(rgb_g), .vga_b(rgb_b),
+        .vga_hsync_n(hsync_n), .vga_vsync_n(vsync_n), .vga_de(video_de),
+        .SD_data(SD_data), .SD_addr(SD_addr), .SD_dqm(SD_dqm),
+        .SD_ba(SD_ba), .SD_cs(SD_cs), .SD_we(SD_we), .SD_ras(SD_ras),
+        .SD_cas(SD_cas), .SD_cke(SD_cke), .SD_clk(sdram_controller_clk)
+        // Core observation ports intentionally left internal/unconnected.
+        // Debug routing and LED ownership are a subsequent step.
+    );
+endmodule
+
+// Quartus-native Altera PLL IP megafunction. Fractional-N is necessary
+// for the nominal 50.35/100.7 MHz profiles from a 50 MHz reference.
+// The fitter must confirm the achieved frequency and actual PLL settings.
+module apple_iie_system_pll #(
+    parameter OUTPUT_FREQ = "50.350000 MHz"
+) (
+    input wire refclk,
+    output wire clk, locked
+);
+    wire [0:0] outclk;
+    altera_pll #(
+        .fractional_vco_multiplier("true"),
+        .reference_clock_frequency("50.000000 MHz"),
+        .operation_mode("normal"),
+        .number_of_clocks(1),
+        .output_clock_frequency0(OUTPUT_FREQ),
+        .phase_shift0("0 ps"), .duty_cycle0(50),
+        .pll_type("General"), .pll_subtype("General")
+    ) u_ip (
+        .refclk(refclk), .rst(1'b0), .fbclk(1'b0),
+        .outclk(outclk), .locked(locked), .fboutclk()
+    );
+    assign clk = outclk[0];
+endmodule

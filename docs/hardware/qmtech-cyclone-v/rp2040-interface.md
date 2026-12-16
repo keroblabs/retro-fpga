@@ -1,6 +1,6 @@
 # RP2040 interface
 
-Source: daughter sheet 1, U2/J2/J3. 24 GPIO signals reach core headers; 4 JTAG, one key, one LED are separate. Confirm core mating first.
+Source: daughter sheet 1, U2/J2/J3. 24 GPIO signals reach core headers; 4 JTAG, one key, one LED are separate. Core mating confirmed: J3→U5, J2→U6, pin 1→pin 1.
 
 | RP2040 pin | Daughterboard net |
 | --- | --- |
@@ -31,8 +31,21 @@ Source: daughter sheet 1, U2/J2/J3. 24 GPIO signals reach core headers; 4 JTAG, 
 
 GPIO16 TMS, 17 TDI, 18 TDO, 19 TCK at J1; GPIO24 user key SW2 (active low), GPIO25 LED D1. SW1 BOOTSEL acts on flash CS, SW3 RUN reset, JP4 SWD. W25Q16 2 MiB dedicated QSPI flash. USB_DP/DM go to J4, not FPGA.
 
-## Proposed transport (not assigned)
+## Phase 7 first-fit transport
 
-Preserve existing Apple IOMEM SPI mailbox ABI at first. RP2040 master, FPGA slave; assign a legal SPI pin group after SDK function-mux validation; IRQ and reset/ready as required, directions explicit. Existing UART GPIO28 TX/GPIO29 RX convention is a firmware choice, not dedicated hardware. Reserve another SPI peripheral or PIO for SD routing and optional parallel/PIO Ethernet FIFO bus. No need to consume JTAG pins. Use documented CDC, synchronized reset, safe output enables, transaction framing and flow control. FPGA and RP2040 clocks independent; no combinational cross-domain multi-bit capture.
+RP2040 SPI0 master, FPGA SPI slave. GPIO4–GPIO7 are a valid SPI0 mux group (RP2040 datasheet GPIO function table). The following assignment is selected for the first fit; it does not change the existing mailbox ABI. Firmware should drive GPIO5 CS manually as SIO if hardware CS framing cannot hold it over the complete legacy 13/14-edge transaction.
+
+| RP GPIO | Function | DB net | FPGA ball | Direction (FPGA) |
+| --- | --- | --- | --- | --- |
+| 4 | SPI0 RX / MISO | J2_IO42 | U11 | Output |
+| 5 | SPI0 CSn | J2_IO41 | U12 | Input |
+| 6 | SPI0 SCK | J2_IO40 | V9 | Input |
+| 7 | SPI0 TX / MOSI | J2_IO39 | V10 | Input |
+
+The FPGA SPI input CS has a weak pull-up; RP firmware must explicitly establish CS high, SCK low and MOSI defined before opening a frame. The initial FPGA can run without firmware; `irq_n`, `nmi_n` and `abort_n` are held high (inactive). Debug/IRQ/reset wiring, RP2040 LED GPIO, SD routing and Ethernet remain deferred. The other twenty connected GPIOs are unassigned/tri-stated for this fit.
+
+## Further transport work
+
+Preserve existing Apple IOMEM SPI mailbox ABI at first. RP2040 master, FPGA slave; use the assigned SPI0 group above; agree IRQ and reset/ready as required, with explicit directions. Existing UART GPIO28 TX/GPIO29 RX convention is a firmware choice, not dedicated hardware. Reserve another SPI peripheral or PIO for SD routing and optional parallel/PIO Ethernet FIFO bus. No need to consume JTAG pins. Use documented CDC, synchronized reset, safe output enables, transaction framing and flow control. FPGA and RP2040 clocks independent; no combinational cross-domain multi-bit capture.
 
 RP2040 firmware bring-up: UART/timer, communication loopback, keyboard/mouse USB host with powered adapter, SD, then Ethernet. No assumed protocol performance; benchmark. RTC software/network synchronization loses time on power loss unless external retained clock supplied.

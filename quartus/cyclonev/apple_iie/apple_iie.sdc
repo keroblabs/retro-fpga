@@ -1,0 +1,44 @@
+# Initial fit constraints, not a physical timing sign-off.
+# The input oscillator is 50 MHz; derive the actual output of the
+# fractional PLL. Do not invent a second primary system clock.
+create_clock -name clk_50m -period 20.000 [get_ports CLK_50M]
+derive_pll_clocks
+
+# This board has one generated system clock. Fail rather than silently
+# timing the SDRAM interface against an unrelated or missing clock.
+set system_count 0
+foreach_in_collection candidate [get_clocks *] {
+    if {[get_clock_info -name $candidate] ne "clk_50m"} {
+        incr system_count
+        set system_clk $candidate
+    }
+}
+if {$system_count != 1} {
+    error "Expected one derived Apple system PLL clock, found $system_count"
+}
+set period_ns [get_clock_info -period $system_clk]
+# Require an achieved clock very close to a supported profile. The same
+# CLOCK_HZ parameter configures every internal timer and the PLL itself.
+set slow_period [expr {1000.0 / 50.35}]
+set fast_period [expr {1000.0 / 100.7}]
+if {abs($period_ns-$slow_period) > 0.01 && abs($period_ns-$fast_period) > 0.01} {
+    error "Unsupported achieved master period: $period_ns ns"
+}
+
+# First-fit assumptions ONLY (ns): 0..2 ns one-way PCB delay for each
+# signal group and 0.5 ns uncertainty. No PCB stackup/length measurements
+# have yet been supplied. Replace these bounds before physical sign-off.
+# Reuse the qualified controller's delay equations, not a duplicate.
+source ../../../rtl/apple_fpga/rtl_fpga/sdram/sdram_timing.sdc
+constrain_sdram_block $period_ns 0.0 2.0 0.0 2.0 0.0 2.0 0.5 2 6 $system_clk
+derive_clock_uncertainty
+puts "WARNING: SDRAM board flight-time/uncertainty bounds are provisional (first fit only)"
+
+# These four board inputs enter explicit two-stage synchronizers only.
+# KEY1_N only asserts the PLL-lock/reset-release synchronizer.
+# No SPI internal clock-domain cuts, no SDRAM DQ false paths.
+set_false_path -from [get_ports {spi_cs spi_clk spi_mosi CAS_IN KEY1_N}]
+# VGA/cassette/annunciator and MISO outputs do not have an external
+# synchronous sampling clock in this build. Bound their internal output
+# propagation by a master period; final SPI electrical timing is deferred.
+set_max_delay $period_ns -to [get_ports {VGA_R[*] VGA_G[*] VGA_B[*] VGA_HSYNC_N VGA_VSYNC_N spi_miso CAS_OUT SPK_OUT AN0 AN1 AN2 AN3}]

@@ -1,6 +1,6 @@
 # QMTECH Cyclone V hardware library
 
-**Status:** schematic-derived working reference, 2026-12-11. Primary FPGA development platform within apple_cpld_emulator. Not an electrically qualified pinout or approved implementation specification.
+**Status:** schematic-derived working reference, mating and fitted part confirmed 2026-12-16. Primary FPGA development platform within apple_cpld_emulator. Not an electrically qualified pinout or approved implementation specification.
 
 Two original vendor PDFs are retained byte-for-byte; see [source register](schematics/README.md). All hardware facts below refer to these revisions, not other QMTECH variants.
 
@@ -17,4 +17,4 @@ Two original vendor PDFs are retained byte-for-byte; see [source register](schem
 | [Configuration and boot](configuration-and-boot.md) | FPGA/RP2040 nonvolatile resources |
 | [Migration and bring-up](migration-and-bringup.md) | Staged integration and verification |
 
-Do not generate a production QSF from candidate header mappings until actual mating and imported RTL constraints are reconciled. No RTL or tickets are modified by this documentation commit.
+Owner confirmed U5→J3, U6→J2, pin 1 to pin 1 and fitted `5CEFA5F23I7N`. See the [Phase 7 first-fit project](../../../quartus/cyclonev/apple_iie/README.md). Physical timing qualification and board programming remain separate gates.

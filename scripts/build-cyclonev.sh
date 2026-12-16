@@ -15,7 +15,13 @@ list=$(mktemp)
 trap 'rm -f -- "$list"' EXIT
 # Only tracked paths, but use the current working-tree contents, like the MAX II flow.
 # New RTL must first be git-added. No ignored Quartus databases or build outputs.
-git -C "$root" ls-files -z -- "$project_dir" rtl/board_tests rtl/apple_fpga/rtl_fpga rtl/apple_fpga/rtl_single > "$list"
+# The Apple hardware CPU still lives in the reference 65C816 directory.
+# Include it for the new production project, not the unrelated archive.
+roots=("$project_dir" rtl/board_tests rtl/apple_fpga/rtl_fpga rtl/apple_fpga/rtl_single)
+if [[ "$project" == apple_iie ]]; then
+    roots+=(rtl/apple_fpga/rtl_verilog_dev/65C816)
+fi
+git -C "$root" ls-files -z -- "${roots[@]}" > "$list"
 for ext in qpf qsf sdc; do
     grep -Fzxq "$project_dir/$project.$ext" "$list" || { echo "Project input is not tracked: $project.$ext" >&2; exit 2; }
 done
