@@ -3,6 +3,7 @@
 from pathlib import Path
 import re
 import subprocess
+from verilog_net_check import check_structural_nets
 
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT = ROOT / "quartus/cyclonev/apple_iie"
@@ -134,6 +135,8 @@ check(re.search(r"\breg\s*\[51:0\]\s*M_TAB\s*\[0:2047\]\s*;", microcode),
 check(re.search(r"\bwire\s*\[3:0\]\s*temp_state\s*;", microcode),
       "continuously assigned microcode index must be a net")
 print(f"PASS Verilog manifest language scan: {len(manifest)} sources")
+module_count, instance_count = check_structural_nets(manifest)
+print(f"PASS structural nets: {module_count} modules, {instance_count} user-module instances")
 for rom_name, size in (("BOOT_ROM_FILE", 256), ("CHAR_ROM_FILE", 4096)):
     path = re.search(rf'\.{rom_name}\("([^"]+)"\)', top).group(1)
     values = (PROJECT / path).read_text().split()

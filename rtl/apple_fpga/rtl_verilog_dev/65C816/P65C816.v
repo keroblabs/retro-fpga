@@ -49,8 +49,8 @@ module P65C816(
    wire [15:0]   SB;
    wire [15:0]   DB;
    wire          EN;    // enable
-   reg [51:0]    MC_Instr;    // micro code
-   reg [7:0]     MC_ALU;
+   wire [51:0]   MC_Instr;    // micro code
+   wire [7:0]    MC_ALU;
    reg [7:0]     IR;    // instruction
    wire [7:0]    NextIR;
    reg [3:0]     STATE /*X synthesis syn_keep=1 */;
