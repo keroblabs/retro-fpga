@@ -129,7 +129,7 @@ BootResult execute(Driver& d,const std::vector<uint8_t>& stream,Stop stop,
     cpu.cpu_real_time=FALSE;
     const auto* image=rom_backing_data();
     const uint16_t entry=uint16_t(image[0xfffc] | unsigned(image[0xfffd])<<8);
-    const uint16_t fail_pc=uint16_t(d.boot_rom[250] | unsigned(d.boot_rom[251])<<8);
+    const uint16_t fail_pc=boot_prom::word_at(d.boot_rom,boot_prom::nmi_vector);
     unsigned fail_fetches=0, last_progress=0;
     bool reset_lo=false,reset_hi=false,first_boot_fetch=false;
     bool handoff_fetch=false,vector_lo=false,vector_hi=false;
@@ -169,13 +169,13 @@ BootResult execute(Driver& d,const std::vector<uint8_t>& stream,Stop stop,
                 if(read) cpu.data_xfer=value;
                 if(read && address==0xfffc) {
                     if(result.releases) {require(value==image[0xfffc],"downloaded vector low");vector_lo=true;}
-                    else if(!first_boot_fetch) {require(value==0,"PROM reset vector low");reset_lo=true;}
+                    else if(!first_boot_fetch) {require(value==uint8_t(boot_prom::base),"PROM reset vector low");reset_lo=true;}
                 }
                 if(read && address==0xfffd) {
                     if(result.releases) {require(value==image[0xfffd],"downloaded vector high");vector_hi=true;}
-                    else if(!first_boot_fetch) {require(value==0xff,"PROM reset vector high");reset_hi=true;}
+                    else if(!first_boot_fetch) {require(value==(boot_prom::base>>8),"PROM reset vector high");reset_hi=true;}
                 }
-                if(fetch && address==0xff00 && !first_boot_fetch) {
+                if(fetch && address==boot_prom::base && !first_boot_fetch) {
                     require(reset_lo && reset_hi,"boot did not execute reset vector");
                     first_boot_fetch=true;
                 }
@@ -222,22 +222,24 @@ BootResult execute(Driver& d,const std::vector<uint8_t>& stream,Stop stop,
         }
         d.observe_memory={};
     } catch(...) {d.observe_memory={};throw;}
-    require(first_boot_fetch,"CPU never fetched reset entry $FF00");
+    require(first_boot_fetch,"CPU never fetched PROM reset entry");
     require(result.requests==1,"CPU BOOT_DOWNLOAD request count="+std::to_string(result.requests));
     require(service.requests==1,"SPI BOOT_DOWNLOAD request count="+std::to_string(service.requests));
     require(result.steps<max_cycles,"boot exceeded CPU-cycle budget");
+    const auto& bytes=d.memory.bytes();
+    const std::string msg="1ST BOOT - WAIT";
+    for(unsigned i=0;i<msg.size();++i)
+        require(bytes[0x400+i]==uint8_t(msg[i]|0x80),"boot screen text mismatch");
+    require(std::all_of(bytes.begin()+0x400+msg.size(),bytes.begin()+0x800,
+                        [](uint8_t v){return v==0xa0;}),"boot did not clear text page 1");
     if(stop==Stop::Complete) {
         require(result.entered && !result.failed && result.releases==1,"boot did not enter downloaded ROM");
         require(result.received==stream && result.image_writes==57344,"incomplete production image");
-        const auto& bytes=d.memory.bytes();
         for(auto r:ranges) for(unsigned i=r.first;i<r.first+r.second;++i)
             require(bytes[rom_base+i]==image[i] && result.writes[i]==1,
                     "final ROM mismatch at "+std::to_string(i));
         for(unsigned i=0x3000;i<0x4000;++i)
             require(bytes[rom_base+i]==initial_byte(rom_base+i),"reserved slot 3 modified");
-        const std::string msg="1ST BOOT - WAIT";
-        for(unsigned i=0;i<msg.size();++i)
-            require(bytes[0x400 + i]==uint8_t(msg[i]|0x80),"boot screen text mismatch");
         require(d.reference.aux==0 && !d.reference.altzp && !d.reference.ramrd &&
                 !d.reference.ramwr && !d.reference.lc_write && !d.reference.lc_read,
                 "handoff mapping not restored");
@@ -253,7 +255,7 @@ BootResult execute(Driver& d,const std::vector<uint8_t>& stream,Stop stop,
             require(result.received.size()==partial,"partial stop count");
             require(result.image_writes==partial-7,"partial image write count");
         }
-        require(d.read(0xff00,true)==d.boot_rom[0],"overlay lost on failure/partial boot");
+        require(d.read(boot_prom::base,true)==d.boot_rom.front(),"overlay lost on failure/partial boot");
     }
     d.verify_memory();
     std::cout<<"Boot: CPU cycles="<<result.steps<<" SPI frames="<<service.frames

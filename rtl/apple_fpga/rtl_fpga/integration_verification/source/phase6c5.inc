@@ -28,7 +28,7 @@ BootResult execute(Harness& d,const std::vector<uint8_t>& stream,Stop stop,
     cpu.cpu_real_time=FALSE;
     const auto* image=rom_backing_data();
     const uint16_t entry=uint16_t(image[0xfffc] | unsigned(image[0xfffd])<<8);
-    const uint16_t fail_pc=uint16_t(d.boot_rom[250] | unsigned(d.boot_rom[251])<<8);
+    const uint16_t fail_pc=boot_prom::word_at(d.boot_rom,boot_prom::nmi_vector);
     unsigned fail_fetches=0, last_progress=0;
     bool reset_lo=false,reset_hi=false,first_boot_fetch=false;
     bool handoff_fetch=false,vector_lo=false,vector_hi=false;
@@ -74,13 +74,13 @@ BootResult execute(Harness& d,const std::vector<uint8_t>& stream,Stop stop,
                     for(const auto& w:d.memory.byte_writes) observe_write(w);
                 if(read && address==0xfffc) {
                     if(result.releases) {require(value==image[0xfffc],"downloaded vector low");vector_lo=true;}
-                    else if(!first_boot_fetch) {require(value==0,"PROM reset vector low");reset_lo=true;}
+                    else if(!first_boot_fetch) {require(value==uint8_t(boot_prom::base),"PROM reset vector low");reset_lo=true;}
                 }
                 if(read && address==0xfffd) {
                     if(result.releases) {require(value==image[0xfffd],"downloaded vector high");vector_hi=true;}
-                    else if(!first_boot_fetch) {require(value==0xff,"PROM reset vector high");reset_hi=true;}
+                    else if(!first_boot_fetch) {require(value==(boot_prom::base>>8),"PROM reset vector high");reset_hi=true;}
                 }
-                if(fetch && address==0xff00 && !first_boot_fetch) {
+                if(fetch && address==boot_prom::base && !first_boot_fetch) {
                     require(reset_lo && reset_hi,"boot did not execute reset vector");
                     first_boot_fetch=true;
                 }
@@ -126,7 +126,7 @@ BootResult execute(Harness& d,const std::vector<uint8_t>& stream,Stop stop,
                step-last_progress>=2000) break;
         }
     }
-    require(first_boot_fetch,"CPU never fetched reset entry $FF00");
+    require(first_boot_fetch,"CPU never fetched PROM reset entry");
     require(result.requests==1,"CPU BOOT_DOWNLOAD request count="+std::to_string(result.requests));
     require(service.requests==1,"SPI BOOT_DOWNLOAD request count="+std::to_string(service.requests));
     require(result.steps<max_cycles,"boot exceeded CPU-cycle budget");
@@ -157,7 +157,7 @@ BootResult execute(Harness& d,const std::vector<uint8_t>& stream,Stop stop,
             require(result.received.size()==partial,"partial stop count");
             require(result.image_writes==partial-7,"partial image write count");
         }
-        require(d.rd(0xff00,true,0)==d.boot_rom[0],"overlay lost on failure/partial boot");
+        require(d.rd(boot_prom::base,true,0)==d.boot_rom.front(),"overlay lost on failure/partial boot");
     }
     service.spi.hold(true,false); // cancel only external service schedule
     d.p.spi_cs=1; d.p.spi_clk=0; d.p.spi_mosi=0; d.p.eval();
@@ -169,10 +169,9 @@ BootResult execute(Harness& d,const std::vector<uint8_t>& stream,Stop stop,
 }
 
 void screen(Harness& h) {
-    // Bootstrap writes the message but does not clear the screen. Initial
-    // SDRAM is A0 and both glyph classes here are non-flashing. Check the
-    // complete settled 640x480 output, including border, against the
-    // independent character ROM layout from video_reference.cpp.
+    // Bootstrap fills text page 1 with A0 before writing the message.
+    // Check the complete settled 640x480 output, including border,
+    // against the independent character ROM layout from video_reference.cpp.
     const std::string message="1ST BOOT - WAIT";
     const auto font=load_font(h);
     require(h.iou.text && !h.iou.col80 && !h.iou.altchar && !h.iou.mixed &&
@@ -258,7 +257,8 @@ void run(Harness& h,const std::string& name) {
                     "truncated physical prefix/tail");
         }
         a.resume();
-        require(h.rd(0xfffc,true,0)==0 && h.rd(0xfffd,true,0)==0xff,
+                require(h.rd(boot_prom::reset_vector,true,0)==uint8_t(boot_prom::base) &&
+                    h.rd(boot_prom::reset_vector+1,true,0)==(boot_prom::base>>8),
                 "truncated boot lost PROM vector");
     } else if(name=="boot_reset_retry") {
         constexpr unsigned partial_data=512;

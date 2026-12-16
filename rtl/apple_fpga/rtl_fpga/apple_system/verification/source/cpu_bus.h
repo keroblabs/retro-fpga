@@ -18,7 +18,7 @@ public:
     void verify_io_outputs() const;
     MemoryModel memory;
     std::vector<uint8_t> expected_memory;
-    std::array<uint8_t,256> boot_rom{};
+    boot_prom::Image boot_rom{};
     uint64_t cycles=0, transactions=0, memory_reads=0, memory_writes=0,
              local_cycles=0, boot_reads=0;
     // Optional external pin scheduler, executed immediately before each master edge.

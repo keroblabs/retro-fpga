@@ -79,7 +79,7 @@ Review harness edge ordering and pin adapters independently.
 Boot power-up and SDRAM init, ready stays false until real controller
 ready; first partial phase has no Apple side effects. Verify real
 96/48 master clocks per CPU period, high/low windows, no fabricated
-CPU enables. Run idle, local C0xx, PROM FF00/FFFC/FFFD and one cold
+CPU enables. Run idle, local C0xx, PROM FEE0/FFFC/FFFD and one cold
 read/write/hot read via normal CPU pins. Assert exactly one completion
 per issued CPU cycle, read validity through fall, no bridge dummy
 completion overriding local/PROM response, no write in deselected slot.
@@ -140,7 +140,7 @@ Keep profile builds separate and record exact results.
 
 ### 6C-5 — actual bootstrap through real SDRAM
 
-Use the existing software CPU, execute actual 256-byte bootstrap
+Use the existing software CPU, execute actual 288-byte bootstrap
 and real ROM-download stream over SPI, no ROM/RAM preload or CPU-PC
 shortcuts in service. Verify real backing writes, expected 57,344
 image bytes, C046 handoff, FFFC/FFFD and first downloaded ROM opcode.

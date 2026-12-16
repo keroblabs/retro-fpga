@@ -1,10 +1,10 @@
 #include "mmu_reference.h"
 
 Mapping MmuReference::predict(const Request& r,
-                              const std::array<uint8_t,256>& rom) const {
+                              const boot_prom::Image& rom) const {
     const unsigned a=r.address;
-    if (boot && r.read && a>=0xff00)
-        return {Owner::Boot,0,rom[a-0xff00]};
+    if (boot && r.read && a>=boot_prom::base)
+        return {Owner::Boot,0,rom[a-boot_prom::base]};
     const unsigned bank=(!boot && aux==15) ? 1 : aux+1;
     if (a<0xc000) {
         bool use_aux=r.read ? ramrd : ramwr;

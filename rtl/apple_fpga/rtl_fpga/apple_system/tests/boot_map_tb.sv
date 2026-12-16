@@ -19,6 +19,7 @@ module boot_map_tb;
     wire SW_TEXT,SW_MIXED,SW_PAGE2,SW_HIRES,SW_ALTCHAR,SW_80COL;
     wire dhires_enable,color_enable,spi_miso,CAS_OUT,SPK_OUT,AN0,AN1,AN2,AN3;
     reg v_blanking=0,spi_cs=1,spi_clk=0,spi_mosi=0,CAS_IN=0;
+    reg [7:0] boot_image [0:287];
     apple_system #(.CLOCK_HZ(CLOCK_HZ)) dut (.*);
 
     // Standalone public-interface test. SDRAM response is a fixed dummy
@@ -100,6 +101,7 @@ module boot_map_tb;
     endtask
 
     initial begin
+        $readmemh("boot_rom.hex", boot_image);
         reset_system();
         idle_cpu(16'hc046,0);
         idle_cpu(16'hc030,1);
@@ -109,10 +111,11 @@ module boot_map_tb;
         idle_cpu(16'hfffc,1);
         if (SPK_OUT || CAS_OUT) $fatal(1,"invalid cycle toggled IO");
         access_cpu(16'h0200,1,0,1,24'h000200,8'h42);
-        access_cpu(16'hff00,1,0,0,0,8'h78,1);
-        access_cpu(16'hff27,1,0,0,0,8'h0f,1);
-        access_cpu(16'hfffc,1,0,0,0,8'h00,1);
-        access_cpu(16'hfffd,1,0,0,0,8'hff,1);
+        access_cpu(16'hfedf,1,0,1,24'h10fedf,8'h42);
+        for (int i=0;i<288;i++)
+            access_cpu(16'hfee0+16'(i),1,0,0,0,boot_image[i],1);
+        access_cpu(16'hfffc,1,0,0,0,8'he0,1);
+        access_cpu(16'hfffd,1,0,0,0,8'hfe,1);
         // MAIN and every AUX bank, including bank 15 while boot is active.
         access_cpu(16'h0800,0,8'h11,1,24'h000800,0);
         sw(16'hc003); sw(16'hc005); sw(16'hc009);
@@ -128,7 +131,10 @@ module boot_map_tb;
         access_cpu(16'hc089,1,0,0,0,0);
         access_cpu(16'hc089,1,0,0,0,0);
         access_cpu(16'hd000,0,8'h5b,1,24'h10c000,0);
+        access_cpu(16'hfee0,0,8'h5c,1,24'h10fee0,0);
         // Leave C073 at 15 intentionally to prove immediate protection.
+        access_cpu(16'hc046,1,0,0,0,0);
+        access_cpu(16'hfee0,1,0,0,0,boot_image[0],1);
         sw(16'hc046);
         access_cpu(16'h0200,0,8'hbb,1,24'h010200,0);
         access_cpu(16'h0000,1,0,1,24'h010000,8'h12);
@@ -139,6 +145,7 @@ module boot_map_tb;
         access_cpu(16'h0200,0,8'hcc,1,24'h070200,0);
         // Normal ROM reads remain available; writes with LC disabled do not.
         access_cpu(16'hc082,1,0,0,0,0);
+        access_cpu(16'hfee0,1,0,1,24'h10fee0,8'h5c);
         access_cpu(16'hfffc,1,0,1,24'h10fffc,8'h34);
         access_cpu(16'hfffd,1,0,1,24'h10fffd,8'h12);
         access_cpu(16'hd000,0,8'h00,0,0,0);
@@ -148,7 +155,7 @@ module boot_map_tb;
         access_cpu(16'hc800,1,0,0,0,0);
         access_cpu(16'hc300,1,0,1,24'h10c300,8'h04);
         reset_system();
-        access_cpu(16'hff00,1,0,0,0,8'h78,1);
+        access_cpu(16'hfee0,1,0,0,0,boot_image[0],1);
         sw(16'hc005); sw(16'hc073,8'h0f);
         access_cpu(16'h0200,0,8'h01,1,24'h100200,0);
         $display("PASS FPGA bootstrap map and PROM ownership %0d Hz",CLOCK_HZ);

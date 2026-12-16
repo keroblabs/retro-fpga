@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
-"""Assemble the FPGA-only 256-byte boot ROM without changing CPLD artifacts."""
+"""Assemble the FPGA-only boot ROM without changing CPLD artifacts."""
 import argparse
 import os
 import shlex
+import struct
 from pathlib import Path
 import subprocess
 import tempfile
+
+ROM_START = 0xFEE0
+ROM_END = 0xFFFF
+ROM_SIZE = ROM_END - ROM_START + 1
+VECTORS_START = 0xFFFA
 
 root = Path(__file__).resolve().parent
 parser = argparse.ArgumentParser(description=__doc__)
@@ -32,8 +38,13 @@ with tempfile.TemporaryDirectory() as tmp:
         subprocess.run([str(exe), str(root / "boot_rom.asm"), str(binary)],
                        check=True, cwd=root)
     data = binary.read_bytes()
-if len(data) != 256 or data[252:254] != bytes([0, 255]):
-    raise SystemExit("Expected 256 bytes with reset vector FF00")
+if len(data) != ROM_SIZE:
+    raise SystemExit(f"Expected {ROM_SIZE} bytes for ${ROM_START:04X}-${ROM_END:04X}, got {len(data)}")
+nmi, reset, irq = struct.unpack_from("<HHH", data, VECTORS_START - ROM_START)
+if reset != ROM_START:
+    raise SystemExit(f"Expected reset vector ${ROM_START:04X}, got ${reset:04X}")
+if not all(ROM_START <= vector < VECTORS_START for vector in (nmi, irq)):
+    raise SystemExit("NMI and IRQ vectors must point inside the boot ROM before the vector table")
 if data.count(bytes([0xA9, 0x0F, 0x8D, 0x73, 0xC0])) != 1:
     raise SystemExit("Expected exactly one AUX15 selection")
 out = "".join(f"{b:02x}\n" for b in data)
@@ -43,4 +54,4 @@ if args.check:
         raise SystemExit("boot_rom.hex is stale")
 else:
     path.write_text(out)
-print("PASS FPGA boot ROM: 256 bytes, reset vector FF00, AUX15")
+print(f"PASS FPGA boot ROM: {ROM_SIZE} bytes, reset vector {reset:04X}, AUX15")

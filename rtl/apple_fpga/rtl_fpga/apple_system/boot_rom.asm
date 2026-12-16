@@ -1,12 +1,12 @@
 ; Production W65C02 receiver for the fixed BOOT_DOWNLOAD v1 image.
-; FPGA single-stage boot ROM, $FF00-$FFFF. Derived from the archived
+; FPGA single-stage boot ROM, $FEE0-$FFFF. Derived from the archived
 ; production direct receiver; scratch is in reserved AUX15.
 
 #define DEST_LO     $00
 #define DEST_HI     $01
 #define PAGE_COUNT  $02
 
-        * = $FF00
+        * = $FEE0
 
 boot_entry_point:
         SEI
@@ -15,6 +15,16 @@ boot_entry_point:
         BIT $C051          ; text mode
         BIT $C054          ; page 1
         STZ $C00C          ; 40 columns
+
+        LDA #$A0
+        LDX #$00
+clear_screen:
+        STA $0400,X
+        STA $0500,X
+        STA $0600,X
+        STA $0700,X
+        INX
+        BNE clear_screen
 
         LDX #$00
 print_message:
@@ -135,8 +145,8 @@ record_headers:
 handoff_bytes:
         .byt $9C,$46,$C0,$6C,$FC,$FF
 
-rom_end:
-        .dsb $FFFA-rom_end,$00
-        .word boot_failed
-        .word boot_entry_point
-        .word boot_failed
+        .dsb $FFFA-*,$00   ; pad to the fixed CPU vector table
+        .word boot_failed       ; $FFFA NMI
+        .word boot_entry_point  ; $FFFC RESET
+        .word boot_failed       ; $FFFE IRQ/BRK
+rom_end = * - 1            ; last byte of the image ($FFFF)

@@ -45,7 +45,7 @@ struct Hardware {
     MemoryMonitor memory;
     MmuReference mmu;
     IouReference iou;
-    std::array<uint8_t,256> boot{};
+    boot_prom::Image boot{};
     std::vector<uint8_t> expected=std::vector<uint8_t>(0x110000,0xa0);
     const std::vector<uint8_t>* stream=nullptr;
     std::array<unsigned,65536> image_counts{};
@@ -138,14 +138,14 @@ struct Hardware {
         const auto* image=rom_backing_data();
         if(req.read && addr==0xfffc) {
             if(releases) {check(value==image[0xfffc],"downloaded reset vector low");vector_lo=true;}
-            else if(!first_fetch) {check(value==0,"PROM vector low");reset_lo=true;}
+            else if(!first_fetch) {check(value==uint8_t(boot_prom::base),"PROM vector low");reset_lo=true;}
         }
         if(req.read && addr==0xfffd) {
             if(releases) {check(value==image[0xfffd],"downloaded reset vector high");vector_hi=true;}
-            else if(!first_fetch) {check(value==0xff,"PROM vector high");reset_hi=true;}
+            else if(!first_fetch) {check(value==(boot_prom::base>>8),"PROM vector high");reset_hi=true;}
         }
-        if(req.read && req.instruction && addr==0xff00 && !first_fetch) {
-            check(reset_lo&&reset_hi&&value==boot[0],"reset did not fetch PROM entry");
+        if(req.read && req.instruction && addr==boot_prom::base && !first_fetch) {
+            check(reset_lo&&reset_hi&&value==boot.front(),"reset did not fetch PROM entry");
             first_fetch=true;
         }
         if(!req.read && addr==0xc0f1)
@@ -169,7 +169,7 @@ struct Hardware {
             check(vector_lo&&vector_hi&&value==image[addr],"wrong downloaded ROM entry");
             entered=true;
         }
-        const auto fail_pc=uint16_t(boot[250]|unsigned(boot[251])<<8);
+        const auto fail_pc=boot_prom::word_at(boot,boot_prom::nmi_vector);
         if(req.read && req.instruction && addr==fail_pc && !releases)
             check(++fail_fetches<8,"CPU entered boot failure loop");
     }

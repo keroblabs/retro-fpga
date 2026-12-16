@@ -299,7 +299,7 @@ void ownership(Dma& a) {
 
 void mapped(Dma& a) {
     a.halt();
-    for (unsigned address:{0xff00u,0xff27u,0xfffcu,0xfffdu})
+    for (unsigned address:{boot_prom::base-1,boot_prom::base,0xfeffu,0xff00u,0xfffcu,0xfffdu})
         a.rd(uint16_t(address));
     // Exercise IOU controls and every stable status byte (C010 keyboard
     // strobe is tested separately with live peripherals).

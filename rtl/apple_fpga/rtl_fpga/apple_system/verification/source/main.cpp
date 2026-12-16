@@ -139,8 +139,9 @@ void slot_rom(Driver& d) {
     }
 }
 void boot_protection(Driver& d) {
-    for(unsigned a=0xff00;a<=0xffff;++a)
-        require(d.read(uint16_t(a),true)==d.boot_rom[a-0xff00],"PROM byte mismatch");
+    d.read(boot_prom::base-1,true); // below the overlay: still backing ROM
+    for(unsigned i=0;i<d.boot_rom.size();++i)
+        require(d.read(uint16_t(boot_prom::base+i),true)==d.boot_rom[i],"PROM byte mismatch");
     mode(d,7); d.write(0xc073,15);
     // Exercise actual boot-write paths, including both D-page halves.
     for(unsigned a=0;a<0xc000;++a) d.write(uint16_t(a),uint8_t(a^(a>>8)));
@@ -153,7 +154,7 @@ void boot_protection(Driver& d) {
     const auto& bytes=d.memory.bytes();
     const std::vector<uint8_t> snapshot(bytes.begin()+0x100000,bytes.end());
     d.read(0xc046); // read must not disable overlay
-    require(d.read(0xff00)==d.boot_rom[0],"C046 read disabled boot");
+    require(d.read(boot_prom::base)==d.boot_rom.front(),"C046 read disabled boot");
     d.write(0xc046); // deliberately leave C073=15, RAMWR and ALTZP enabled
     for(unsigned a=0;a<0xc000;++a) d.write(uint16_t(a),0x5a);
     for(auto sw:{0xc081,0xc089}) {

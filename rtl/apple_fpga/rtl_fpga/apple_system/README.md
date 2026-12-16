@@ -50,12 +50,14 @@ C019 exposes VBLBAR (the inverse of the VGA block's active-high v_blanking).
 
 ### Bootstrap compatibility
 
-The single-stage 256-byte FPGA boot ROM at $FF00–$FFFF uses the existing
-`../p_memory/prom.v` synchronous ROM. Source `boot_rom.asm` derives from
-the archived production direct-download receiver. The only binary change
-is the C073 selector immediate (06 -> 0F). It requests existing BOOT_DOWNLOAD
-command $10 directly, validates the ACK/status, E013 payload length, all
-six headers and END, then installs the six-byte handoff at MAIN $0800.
+The single-stage 288-byte FPGA boot ROM overlays reads at $FEE0–$FFFF
+using the existing `../p_memory/prom.v` synchronous ROM. HEX byte 0 maps
+to $FEE0. The vector table stays at $FFFA–$FFFF, with the reset vector at
+$FFFC–$FFFD pointing to $FEE0. Source `boot_rom.asm` derives from the
+archived production direct-download receiver. It clears text page 1,
+prints the boot prompt, and selects AUX15 before requesting the existing
+BOOT_DOWNLOAD command $10. It validates the ACK/status, E013 payload length,
+all six headers and END, then installs the six-byte handoff at MAIN $0800.
 The handoff writes C046 and jumps through the downloaded reset vector.
 No Stage 1 download ($11) is required; the controller protocol is unchanged.
 
@@ -85,8 +87,9 @@ python3 generate_boot_rom.py --check
 
 A directed standalone public-interface test is available with
 `bash test_boot_map.sh` (or set `APPLE_VERILATOR` as below). It checks the
-PROM latency, vectors, every AUX bank during boot, language-card writes,
-post-handoff AUX15 alias, slot/system ROM reads and reset reopening boot.
+PROM latency, all 288 bytes and the lower boundary, vectors, every AUX
+bank during boot, language-card writes, post-handoff AUX15 alias,
+slot/system ROM reads and reset reopening boot.
 It uses a dummy SDRAM response, not the memory subsystem. It does not
 execute firmware; full boot acceptance requires real CPU execution.
 

@@ -152,7 +152,7 @@ check(re.search(r"\bwire\s*\[3:0\]\s*temp_state\s*;", microcode),
 print(f"PASS Verilog manifest language scan: {len(manifest)} sources")
 module_count, instance_count = check_structural_nets(manifest)
 print(f"PASS structural nets: {module_count} modules, {instance_count} user-module instances")
-for rom_name, size in (("BOOT_ROM_FILE", 256), ("CHAR_ROM_FILE", 4096)):
+for rom_name, size in (("BOOT_ROM_FILE", 288), ("CHAR_ROM_FILE", 4096)):
     path = re.search(rf'\.{rom_name}\("([^"]+)"\)', top).group(1)
     values = (PROJECT / path).read_text().split()
     check(len(values) == size and all(0 <= int(v, 16) <= 255 for v in values), f"bad {rom_name}")

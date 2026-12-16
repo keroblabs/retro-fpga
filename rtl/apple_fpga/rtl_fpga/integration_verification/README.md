@@ -68,7 +68,7 @@ logical expectations never drive the DUT or the canonical pin model.
 
 | Case | Scope |
 | --- | --- |
-| startup_prom | All 256 PROM bytes, FF00 reset vector, C046 read/write handoff to cold/hot real backing ROM |
+| startup_prom | All 288 PROM bytes, FEDF outside the overlay, FEE0 reset target, C046 read/write handoff to cold/hot real backing ROM |
 | local_io | Speaker/cassette/annunciators, MMU/IOU status, C019 at real rise, complete raster during local accesses |
 | memory_bus | Cold/hot cache fills, MAIN/AUX0 lanes and neighbours, physical writes, CPU data/instruction coherence and index conflict |
 

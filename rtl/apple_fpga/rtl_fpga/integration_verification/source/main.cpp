@@ -97,7 +97,7 @@ struct Harness {
     bool neutral_smoke = true;
     MmuReference mmu;
     IouReference iou;
-    std::array<uint8_t,256> boot_rom{};
+    boot_prom::Image boot_rom{};
     // The canonical SDRAM model starts all bytes at A0. Expectations are
     // independent logical bytes, never read from or written into that model.
     std::vector<uint8_t> expected = std::vector<uint8_t>(0x110000, 0xa0);
@@ -522,18 +522,21 @@ struct Harness {
 
     void startup_prom() {
         begin_transactions();
+        rd(boot_prom::base-1,true,1); // last address below the overlay
         // Every byte of the synthesized PROM, including reset vector.
-        for (unsigned address = 0xff00; address <= 0xffff; ++address)
-            rd(uint16_t(address), true, 0);
-        check(rd(0xfffc,true,0) == 0 && rd(0xfffd,true,0) == 0xff,
-              "reset vector is not FF00");
+        for (unsigned i=0; i<boot_rom.size(); ++i)
+            rd(uint16_t(boot_prom::base+i), true, 0);
+        const auto reset_lo=rd(boot_prom::reset_vector,true,0);
+        const auto reset_hi=rd(boot_prom::reset_vector+1,true,0);
+        check((unsigned(reset_lo) | unsigned(reset_hi)<<8)==boot_prom::base,
+              "reset vector does not point to PROM entry");
         // C046 read must not disable overlay; writing it must hand off
         // to actual SDRAM-backed ROM, not a host-preloaded ROM image.
         rd(0xc046);
-        rd(0xff00,true,0);
+        rd(boot_prom::base,true,0);
         wr(0xc046);
-        rd(0xff00,true,1);
-        rd(0xff00,true,0);
+        rd(boot_prom::base,true,1);
+        rd(boot_prom::base,true,0);
     }
 
     void local_io() {
@@ -891,7 +894,8 @@ void dma_mapped(Harness& h) {
     a.reject(READ); a.reject(HALT|MEMORY|READ); a.clear();
     a.idle(8);
     a.equal(a.frame(5).status,0,"stale halted CPU mailbox");
-    for(unsigned address:{0xff00u,0xff27u,0xfffcu,0xfffdu}) a.rd(uint16_t(address));
+    for(unsigned address:{boot_prom::base-1,boot_prom::base,0xfeffu,0xff00u,0xfffcu,0xfffdu})
+        a.rd(uint16_t(address));
     a.rd(0xc030); a.wr(0xc021);
     for(unsigned sw=0xc050;sw<=0xc05f;++sw) a.rd(uint16_t(sw));
     for(unsigned sw=0xc000;sw<=0xc00f;++sw) a.wr(uint16_t(sw));

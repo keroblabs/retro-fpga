@@ -51,7 +51,7 @@ Unscored local I/O data still has its bus ownership and completion checked.
 | aux_banks | All 256 C073 data values in both boot states; high nibble ignored, reads do not select bank; boundary and independent sentinels |
 | language_card | 32x32 ordered pairs of all mirrored switch addresses/directions, prewrite/read/write state, status, both D banks and full D000-FFFF address sweeps in MAIN/AUX |
 | slot_rom | All INTCXROM/SLOTC3ROM combinations, full Cn00-CnFF and C800-CFFF windows for all 7 slots, write qualification and read/write release at CFFF |
-| boot_protection | All 256 PROM bytes, boot write paths, C046 read/write distinction, selector left at 15, all post-boot normal/LC/slot writes, byte-exact ROM snapshot, reset reopens loading |
+| boot_protection | All 288 PROM bytes and the lower boundary, boot write paths, C046 read/write distinction, selector left at 15, all post-boot normal/LC/slot writes, byte-exact ROM snapshot, reset reopens loading |
 | bus_timing | Real 96/48 master cycles per CPU period, every legal memory response edge in high phase, premature invalid response, local/boot ownership, retention, reset of pending transaction and initial partial phase |
 
 Large sweeps use four master edges per CPU half-phase to accelerate

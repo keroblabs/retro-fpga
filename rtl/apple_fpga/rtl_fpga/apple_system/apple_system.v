@@ -128,13 +128,19 @@ module apple_system #(
         .dma_rdata       (dma_memory_sel ? cpu_rdata : sys_rdata)
     );
 
-    wire boot_rom_select=boot_active & sys_rw & (&sys_addr[15:8]);
+    localparam [15:0] BOOT_ROM_BASE = 16'hfee0;
+    localparam integer BOOT_ROM_DEPTH = 65536 - {16'b0, BOOT_ROM_BASE};
+    localparam integer BOOT_ROM_ADDR_WIDTH = $clog2(BOOT_ROM_DEPTH);
+    wire boot_rom_select=boot_active & sys_rw & (sys_addr >= BOOT_ROM_BASE);
     wire boot_exit_select=boot_active & ~sys_rw & (sys_addr==16'hc046);
+    // The selected range fits in the low 9 bits of the base-relative offset.
+    wire [BOOT_ROM_ADDR_WIDTH-1:0] boot_rom_offset =
+        sys_addr[BOOT_ROM_ADDR_WIDTH-1:0] - BOOT_ROM_BASE[BOOT_ROM_ADDR_WIDTH-1:0];
     wire [7:0] boot_instruction;
     // Synchronous FPGA ROM: capture address at rise, consume q one
     // master edge later. The CPU has the rest of its high phase to sample.
-    prom #(.DATA_WIDTH(8),.DEPTH(256),.INIT_FILE(BOOT_ROM_FILE)) u_boot (
-        .clock(clk),.rdaddress(sys_addr[7:0]),
+    prom #(.DATA_WIDTH(8),.DEPTH(BOOT_ROM_DEPTH),.INIT_FILE(BOOT_ROM_FILE)) u_boot (
+        .clock(clk),.rdaddress(boot_rom_offset),
         .rden(rise & boot_rom_select),.q(boot_instruction)
     );
     always @(posedge clk) begin
