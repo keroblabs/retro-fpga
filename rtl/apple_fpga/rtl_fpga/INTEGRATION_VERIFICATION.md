@@ -596,3 +596,19 @@ full ISA, interrupts, WAI/STP, interrupted download and physical
 board operation require later gates. Default suite/extended matrix
 counts unchanged while this target is opt-in. Compilation and
 simulation on devel are pending; do not infer a PASS from implementation.
+
+### Phase 6D first directed result — font fixture correction
+
+Owner supplied the first hardware cpu_reset trace after c5e920a.
+The CPU reached the real PROM mailbox wait loop at FFC8--FFCD,
+with 50,712 retired phases and no sticky bus_error, phase_overrun,
+fetch_error or underrun at master edge 4,934,536. Reset vector/entry,
+BOOT_DOWNLOAD request, internal-cycle and physical message-write
+checks had already passed by the time the screen checker ran.
+The test failed on extra character ROM bytes, before pixel comparison:
+the hardware checker allocated 2 KiB while the accepted reference
+video::Font and actual charmap.hex both contain exactly 4 KiB.
+Use the canonical type and retain the exact-length and pixel checks;
+print the first eight mismatches if any. No production RTL change.
+Re-run cpu_reset before cpu_dma and cpu_boot. Pixel acceptance is
+still pending after this test-fixture correction.

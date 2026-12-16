@@ -288,7 +288,8 @@ struct Hardware {
         for(unsigned n=0;n<msg.size();++n)
             check(expected[0x400+n]==uint8_t(msg[n]|0x80),"boot message physical RAM");
         std::ifstream font_stream(INTEGRATION_CHAR_ROM);
-        std::array<uint8_t,2048> font{};
+        // Use the canonical 4 KiB character ROM type, including ALTCHAR.
+        video::Font font{};
         unsigned byte;
         for(auto& glyph:font) {
             check(bool(font_stream>>std::hex>>byte)&&byte<=255,"character ROM");
@@ -305,8 +306,14 @@ struct Hardware {
                 const unsigned glyph=(c>=0xc0?3:2)*512+(c&63)*8+line%8;
                 if(font[glyph]&(1u<<(((x-video::left)/2)%7))) want=0xf79e;
             }
-            for(unsigned dy=0;dy<2;++dy) for(unsigned dx=0;dx<2;++dx)
-                errors+=captured[(2*y+dy)*SDL_SCREEN_WIDTH+2*x+dx]!=want;
+            for(unsigned dy=0;dy<2;++dy) for(unsigned dx=0;dx<2;++dx) {
+                const auto got=captured[(2*y+dy)*SDL_SCREEN_WIDTH+2*x+dx];
+                if(got!=want) {
+                    if(errors<8) std::cerr<<"Boot VGA "<<x<<","<<y<<" expected="
+                        <<std::hex<<want<<" actual="<<got<<std::dec<<"\n";
+                    ++errors;
+                }
+            }
         }
         check(!errors,"boot VGA pixel mismatches="+std::to_string(errors));
     }
