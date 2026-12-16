@@ -1,4 +1,4 @@
-# Apple FPGA integrated verification — Phase 6C
+# Apple FPGA integrated verification — Phases 6C–6D
 
 See [the approved integration plan](../INTEGRATION_VERIFICATION.md).
 This first gate (6C-0) elaborates one production apple_fpga_core model
@@ -204,7 +204,7 @@ The harness uses only physical SPI, SDRAM and VGA pins and passive CPU
 observations, with the same independent MMU/IOU, pin and ROM checks.
 No software CPU execution, raw memory preloading or PC forcing.
 
-Until accepted, build the separate target explicitly from rtl_fpga:
+The accepted hardware CPU target remains opt-in; build it explicitly from rtl_fpga:
 
 ```sh
 B=integration_verification/build-hardware-100700000-cl2-refi7812
@@ -250,3 +250,13 @@ each hardware profile on the first failing test.
 Use `bash integration_verification/run_phase6d.sh --hardware-only`
 to repeat just the 36 hardware-CPU executions. This is integration
 qualification, not full 65C816 ISA or physical board sign-off.
+
+### Phase 6D acceptance
+
+Complete owner-supplied `phase6d-regression.log` at afde86c was
+reviewed: 653/653 CTest executions passed (36 hardware, 193 default,
+424 extended), both standalone boot-map clocks and all standalone
+SDRAM timing/core/MMU checks passed, one legacy C++ model check
+skipped because its sources are absent. The full runner reached its
+final PASS marker. See the [acceptance record](../INTEGRATION_VERIFICATION.md)
+for the exact evidence and remaining board-level qualification.

@@ -1,7 +1,8 @@
-# Phase 6C — Apple system and VGA/memory integration verification
+# Phases 6C–6D — Apple FPGA integration verification
 
-Status: Phase 6C-4 accepted by owner at 7ac4c82 (standalone SDRAM/MMU, default regression and extended matrix all green).
-Next gate: 6C-5 actual bootstrap through real SDRAM.
+Status: Phase 6D simulation accepted at afde86c: 653/653 CTest executions,
+all applicable standalone checks passed; one legacy C++ model test skipped.
+Next gate: board-specific Quartus synthesis, timing closure and physical bring-up.
 Do not modify either accepted subsystem until an integration failure
 has been isolated and a targeted correction reviewed.
 
@@ -630,3 +631,52 @@ raw logs are required for any numerical timing/coverage claims beyond
 the configured count. `--hardware-only` permits directed requalification
 without the previous suites. Hardware builds remain opt-in and use
 separate directories. No production RTL changes in this runner update.
+
+### Phase 6D simulation acceptance (2026-12-16)
+
+Owner supplied the complete `phase6d-regression.log` from devel after
+`afde86cd1651b61719f69f70f8fc4adb5930c4eb`.
+Evidence: 3439 lines, 235510 bytes, SHA-256
+`f9617def8749f8bbf0821b6816f94d92e14712f972c647efa2a965c4a561654f`.
+All 33 CTest summaries and all 653 individual Passed lines were
+reconciled; no failed tests. Final runner marker:
+`PASS Phase 6D hardware matrix and requested regressions`.
+
+| Group | Observed passed / executed |
+| --- | ---: |
+| Autonomous hardware CPU, 12 timing profiles | 36/36 |
+| Phase 6C default (120 system + 33 VGA + 40 integration) | 193/193 |
+| Phase 6C extended (8 × [33 VGA + 20 integration]) | 424/424 |
+| Total (overlapping profiles; 116 distinct CTest names) | 653/653 |
+
+Hardware CPU reset, DMA and full production-ROM boot each passed
+12/12 (100.7 and 50.35 MHz × CAS 2/3 × tREFI 7812/3906/1953 ns).
+The same passed boot assertion checks the 57367-byte wire transfer,
+57344 physical ROM image byte writes once each, protected slot-3
+hole, handoff bytes, overlay release, downloaded reset vector and
+first opcode, final mapping, and boot display pixels. Across the
+12 successful boot checks this corresponds to 688128 verified image
+byte writes. These are derived from the passed test's assertions,
+not separate per-test counter lines in the non-verbose log.
+
+Standalone bootstrap map passed at both clocks, including invalid
+CPU bus cycles. SDRAM timing/rating checks, all 11 core profiles
+(13409 completions), and all six MMU profiles (10848 phase
+completions, 2743 early reads at capture+2, zero stretched phases)
+passed. Refresh limits respected in the reported profiles.
+The legacy C++ SDRAM model check was explicitly skipped because
+rtl_interface/co-simulation sources are absent, as before.
+
+Sum of CTest-reported test times: 3832.74 s (1 h 3 min 52.74 s);
+hardware matrix 1467.96 s, default 532.62 s, extended 1832.16 s.
+This excludes builds and standalone scripts; times are simulation
+wall-clock measurements, not FPGA operating timing.
+
+**Phase 6D accepted for the simulated integration scope.** The
+hardware-CPU target is still separate/opt-in. No production RTL
+change is needed for this acceptance. Next: select and implement
+the physical board integration boundary, Quartus fit and timing
+constraints, and real-board bring-up. Full CPU ISA, interrupts,
+WAI/STP/native-bank execution, hardware-CPU interrupted download,
+physical SDRAM timings/retention, RP2040 firmware communication and
+full operating-system boot remain separate qualifications.
