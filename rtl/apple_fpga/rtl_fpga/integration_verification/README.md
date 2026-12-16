@@ -225,3 +225,28 @@ repeat hardware tests at both clocks/CAS/refresh profiles. The first
 hardware gate ends at the first downloaded ROM opcode; it does not
 certify arbitrary program execution or real-board timing. IRQ/NMI/ABORT
 are held inactive and WAI/STP/native-bank execution are not qualified.
+
+### Complete Phase 6D regression
+
+After the initial directed hardware cases are green, run from rtl_fpga:
+
+```sh
+bash integration_verification/run_phase6d.sh
+```
+
+The new runner first builds/runs the three autonomous CPU cases at
+both master clocks (100.7 and 50.35 MHz), CAS 2 and 3, and refresh
+intervals 7812, 3906 and 1953 ns: 12 profiles / 36 CTest executions.
+It uses separate build-hardware-* directories and one build/test job.
+Then it runs the standalone boot-map (including invalid CPU cycles)
+and SDRAM timing checks, the 193-execution default Phase 6C regression
+and the 424-execution extended Phase 6C matrix. The total configured
+CTest count is 653; these are executions, not unique test cases, and
+exclude the additional standalone script checks. The existing default
+and extended Phase 6C suites overlap by design. The runner exits
+nonzero on a failing build or test group, and stops immediately within
+each hardware profile on the first failing test.
+
+Use `bash integration_verification/run_phase6d.sh --hardware-only`
+to repeat just the 36 hardware-CPU executions. This is integration
+qualification, not full 65C816 ISA or physical board sign-off.

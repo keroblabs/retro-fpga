@@ -612,3 +612,21 @@ Use the canonical type and retain the exact-length and pixel checks;
 print the first eight mismatches if any. No production RTL change.
 Re-run cpu_reset before cpu_dma and cpu_boot. Pixel acceptance is
 still pending after this test-fixture correction.
+
+### Phase 6D initial tests and full regression gate
+
+Owner reported the initial directed tests green following font fixture
+fix `4c2ba5b5ede8cc0aa8e46ad4168e6fc25346ffff`. Individual test
+logs/counts were not supplied in that report. Proceed to full
+qualification, not yet final acceptance.
+
+New `integration_verification/run_phase6d.sh` runs all three hardware
+CPU cases across both master clocks, both CAS latencies and all three
+supported refresh intervals (7812, 3906, 1953 ns): 36 configured
+executions. Then the standalone boot map and SDRAM timing verification,
+193 default and 424 extended Phase 6C executions. Total 653 configured
+CTest executions plus standalone checks; the suites overlap, and
+raw logs are required for any numerical timing/coverage claims beyond
+the configured count. `--hardware-only` permits directed requalification
+without the previous suites. Hardware builds remain opt-in and use
+separate directories. No production RTL changes in this runner update.
