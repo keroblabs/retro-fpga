@@ -163,3 +163,14 @@ clock, because the bridge enables CPU slots only at ready handoff.
 The corrected observer separately checks the first physical video word,
 rejects pre-ready writes, and retains the zero CPU reads/writes during
 reset startup requirement. No production RTL changed. Re-test pending.
+
+## Phase 6C-4 accepted
+
+Owner confirmed all remaining regression and matrix tests green at
+7ac4c82 after the early CPU read response correction. Default runner:
+187 configured executions; extended matrix: 400 configured executions
+across eight profiles, including overlapping default-profile cases.
+Standalone SDRAM core/MMU: 11/11 and 6/6, with 2,743 early reads and
+zero stretched phases. Legacy C++ model skipped (sources absent).
+See [the acceptance record](../INTEGRATION_VERIFICATION.md#phase-6c-4-acceptance)
+for scope and evidence. Next gate: 6C-5 actual bootstrap.

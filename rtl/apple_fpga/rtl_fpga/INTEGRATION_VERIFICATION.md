@@ -1,7 +1,7 @@
 # Phase 6C — Apple system and VGA/memory integration verification
 
-Status: Phase 6C-3 integration accepted by owner on 2026-12-15 at 0565bb1 (5/5 directed plus 14/14 at both clocks).
-Next gate: 6C-4 sustained mixed traffic and reset recovery, including full regression.
+Status: Phase 6C-4 accepted by owner at 7ac4c82 (standalone SDRAM/MMU, default regression and extended matrix all green).
+Next gate: 6C-5 actual bootstrap through real SDRAM.
 Do not modify either accepted subsystem until an integration failure
 has been isolated and a targeted correction reviewed.
 
@@ -465,3 +465,38 @@ not yet measured. Core and MMU benches now score early read data
 and physical close independently. Re-run failing integration cases,
 both CAS profiles, core/MMU pin-timing suite, default 187 executions
 and remaining matrix before acceptance. No local Verilator run.
+
+## Phase 6C-4 acceptance
+
+Owner reported all remaining tests passed on devel after corrective
+implementation commit `7ac4c82d0be19d34f0678c490baf28532b71e105`.
+The standalone SDRAM run was supplied in full; subsequent acceptance
+of the directed reproduction, default regression and extended matrix
+was reported collectively by the owner, not as individual raw logs.
+
+- Standalone SDRAM: SDC checks, 11/11 core configurations (13,409
+  completions), speed/CAS rejection, 6/6 MMU configurations (10,848
+  phase completions), 2,743 early CPU read responses at capture+2,
+  zero stretched phases in all six configurations. Refresh limits
+  respected; legacy C++ co-simulation model test skipped because its
+  source directories are absent.
+- Original 50.35 MHz/CAS2/1953 ns cpu_banks and stress_mixed:
+  owner-confirmed pass after the production RTL correction.
+- Default regression: owner-confirmed all green; configured 187
+  executions (120 system, 33 VGA, 34 integration).
+- Extended matrix: owner-confirmed all green; configured 400
+  executions (33 VGA and 17 integration per each of eight profiles:
+  100.7/50.35 MHz, CAS 2/3, tREFI 7812/1953 ns). These runs overlap
+  the default regression and are not a count of unique test cases.
+
+Phase 6C-4 accepted. The early read response correction preserves
+physical SDRAM closure/refresh timing and the fixed CPU phase
+deadline; the regression includes sustained mixed traffic, pixels,
+cache coherence, reset recovery and the previously failing profile.
+No numerical integrated worst-case response margin is claimed
+without the corresponding measured trace. Physical timing/retention
+qualification and hardware CPU execution remain outstanding.
+
+Next gate: 6C-5, actual bootstrap through real SDRAM using the existing
+software CPU and SPI ROM-download stream; no direct memory preload
+or artificial PC handoff.

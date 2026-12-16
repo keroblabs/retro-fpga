@@ -600,3 +600,13 @@ instead of +24, CAS3 +21. Analytical, not measured. Physical
 phase-ready still waits for closure. Core and MMU benches independently
 score capture, response and physical close. Re-run those benches and
 all integration/standalone regressions before acceptance.
+
+### Verification acceptance at 7ac4c82
+
+Owner supplied passing standalone results: 11 core configurations,
+6 MMU configurations, 2,743 early reads at capture+2, no stretched
+phases, all refresh limits respected. Original failing integrated
+profile and full default/extended matrix subsequently reported green.
+The predicted +20/+21 response offsets above remain analytical, not
+measured worst-case margins. See INTEGRATION_VERIFICATION.md for the
+acceptance record. Board timing/STA remains a separate gate.
