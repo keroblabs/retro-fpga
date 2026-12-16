@@ -191,11 +191,14 @@ proc get_clocks {names} {
 proc foreach_in_collection {var objects body} {
     uplevel 1 [list foreach $var $objects $body]
 }
+# Use independent clock IDs, names, periods and physical target collections.
+# These names model Quartus's actual Fitter 25.1 fractional PLL hierarchy,
+# including escaped dots/tilde and literal square brackets.
 proc get_clock_info {opt id} {
     switch -- $opt {
-        -name {return $id}
-        -period {return $::period}
-        -targets {return PLL_OUT_PIN}
+        -name {return [dict get $::clock_names $id]}
+        -period {return [dict get $::clock_periods $id]}
+        -targets {return [dict get $::clock_targets $id]}
         default {error "unexpected clock query $opt"}
     }
 }
@@ -207,13 +210,32 @@ proc set_input_delay {args} {dict set ::inputs [lindex $args 2] [lindex $args 3]
 proc set_output_delay {args} {dict set ::outputs [list [lindex $args 2] [lindex $args 4]] [lindex $args 3]}
 proc set_false_path {args} {lappend ::cuts $args}
 proc set_max_delay {args} {}
-proc verify {freq} {
-    set ::period [expr {1000.0/$freq}]
-    set ::clocks {clk_50m pll_clock}
+# Set up the actual reported slow PLL ratio 4125/512, /8. For the fast
+# case use the same VCO and /4; the actual fast fit has not yet been run.
+proc fixture {profile divide} {
+    set cell [format {g_%s\.u_pll|u_ip|general[0].gpll\~} $profile]
+    set output [format {%sPLL_OUTPUT_COUNTER|divclk} $cell]
+    set vco [format {%sFRACTIONAL_PLL|vcoph[0]} $cell]
+    set vco_period [expr {20.0*512/4125}]
+    set system_period [expr {$vco_period*$divide}]
+    set ::clock_names [dict create ref clk_50m vco $vco out $output \
+        other {other_pll|PLL_OUTPUT_COUNTER|divclk} second [format {%sPLL_OUTPUT_COUNTER_COPY|divclk} $cell] \
+        duplicate [format {%sx|PLL_OUTPUT_COUNTER|divclk} $cell]]
+    set ::clock_periods [dict create ref 20.0 vco $vco_period out $system_period \
+        other $system_period second $system_period duplicate $system_period]
+    set ::clock_targets [dict create ref REF_PIN vco VCO_PIN out [list $output] \
+        other OTHER_PIN second SECOND_PIN duplicate DUPLICATE_PIN]
+    set ::clocks {ref vco out}
     set ::base_clocks {}; set ::cuts {}
+}
+proc verify {profile divide order} {
+    fixture $profile $divide
+    set ::clocks $order
     source apple_iie.sdc
     if {[llength $::base_clocks] != 1} {error "unrelated SDRAM base clock"}
-    if {$::forwarded ne {-name sdram_forwarded -source PLL_OUT_PIN -master_clock pll_clock -divide_by 1 SD_clk}} {
+    set out_name [dict get $::clock_names out]
+    set out_target [dict get $::clock_targets out]
+    if {$::forwarded ne [list -name sdram_forwarded -source $out_target -master_clock $out_name -divide_by 1 SD_clk]} {
         error "incorrect forwarded clock: $::forwarded"
     }
     if {[dict get $::inputs -max] != 10.0 || [dict get $::inputs -min] != 3.0} {
@@ -225,13 +247,31 @@ proc verify {freq} {
     }
     if {$::cuts ne {{-from {spi_cs spi_clk spi_mosi CAS_IN KEY1_N}}}} {error "unexpected cut path"}
 }
-verify 50.35
-verify 100.7
-set ::period 16
-if {![catch {source apple_iie.sdc}]} {error "unsupported PLL period accepted"}
-set ::clocks {clk_50m}
-if {![catch {source apple_iie.sdc}]} {error "missing PLL not detected"}
-puts "PASS board SDC: both PLL profiles, clock relationship and delay equations"
+proc reject {expected} {
+    if {![catch {source apple_iie.sdc} reason] || [string first $expected $reason] < 0} {
+        error "expected '$expected' rejection, got '$reason'"
+    }
+}
+verify slow 8 {ref vco out}
+verify slow 8 {out other vco ref second}
+verify fast 4 {ref vco out}
+verify fast 4 {vco out other ref}
+fixture slow 8
+dict set ::clock_periods out 16.0
+reject "Unsupported achieved master period"
+fixture slow 8
+set ::clocks {ref vco other second}
+reject "Expected one Apple PLL divided output clock, found 0"
+fixture slow 8
+set ::clocks {ref vco out duplicate}
+reject "Expected one Apple PLL divided output clock, found 2"
+fixture slow 8
+dict set ::clock_targets out {}
+reject "Expected exactly one physical PLL output"
+fixture fast 4
+dict set ::clock_targets out {OUT_PIN OTHER_PIN}
+reject "Expected exactly one physical PLL output"
+puts "PASS board SDC: both PLL profiles with fractional VCO/divided clocks, rejection cases and SDRAM delay equations"
 """
 # tclsh stdin can return success after an error, so wrap in catch/exit.
 script = "if {[catch {\n" + mock + "\n} reason]} {puts stderr $reason; exit 1}\n"

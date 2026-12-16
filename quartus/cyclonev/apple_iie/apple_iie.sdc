@@ -4,17 +4,25 @@
 create_clock -name clk_50m -period 20.000 [get_ports CLK_50M]
 derive_pll_clocks
 
-# This board has one generated system clock. Fail rather than silently
-# timing the SDRAM interface against an unrelated or missing clock.
+# Cyclone V fractional-N PLL derivation creates BOTH a VCO clock
+# (FRACTIONAL_PLL|vcoph[0]) and the divided user clock
+# (PLL_OUTPUT_COUNTER|divclk). Select the latter in the board PLL
+# instance, regardless of enumeration order; never use the VCO or the
+# input reference as the SDRAM master. Fail on absent/ambiguous output.
 set system_count 0
+set derived_names {}
 foreach_in_collection candidate [get_clocks *] {
-    if {[get_clock_info -name $candidate] ne "clk_50m"} {
+    set candidate_name [get_clock_info -name $candidate]
+    if {$candidate_name ne "clk_50m"} {
+        lappend derived_names $candidate_name
+    }
+    if {[string match {*u_pll|u_ip|*PLL_OUTPUT_COUNTER|divclk} $candidate_name]} {
         incr system_count
         set system_clk $candidate
     }
 }
 if {$system_count != 1} {
-    error "Expected one derived Apple system PLL clock, found $system_count"
+    error "Expected one Apple PLL divided output clock, found $system_count (derived clocks: $derived_names)"
 }
 set period_ns [get_clock_info -period $system_clk]
 # Require an achieved clock very close to a supported profile. The same
@@ -24,6 +32,7 @@ set fast_period [expr {1000.0 / 100.7}]
 if {abs($period_ns-$slow_period) > 0.01 && abs($period_ns-$fast_period) > 0.01} {
     error "Unsupported achieved master period: $period_ns ns"
 }
+puts "INFO: Apple system PLL output [get_clock_info -name $system_clk], period $period_ns ns"
 
 # First-fit assumptions ONLY (ns): 0..2 ns one-way PCB delay for each
 # signal group and 0.5 ns uncertainty. No PCB stackup/length measurements
