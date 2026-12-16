@@ -16,7 +16,7 @@ systemd-run --user --scope -p MemoryMax=2G -p TasksMax=64 \
 ```
 
 Default run: 60 apple_system cases per frequency, 33 current VGA cases
-at 100.7 MHz/CAS 2, then all integrated cases per frequency (currently seventeen).
+at 100.7 MHz/CAS 2, then all integrated cases per frequency (currently twenty).
 Use --integration-only for the integrated cases once the
 standalone baselines are recorded. Each profile has its own build tree.
 One build job; no SDL or external CPU RTL.
@@ -174,3 +174,23 @@ Standalone SDRAM core/MMU: 11/11 and 6/6, with 2,743 early reads and
 zero stretched phases. Legacy C++ model skipped (sources absent).
 See [the acceptance record](../INTEGRATION_VERIFICATION.md#phase-6c-4-acceptance)
 for scope and evidence. Next gate: 6C-5 actual bootstrap.
+
+## Phase 6C-5 — production bootstrap through SDRAM
+
+Three cases: boot_download, boot_truncated, boot_reset_retry. Reuse
+production software CPU, embedded XA and ROM backing/stream sources,
+the accepted pin-level SPI transport, integrated bus harness and
+physical SDRAM/VGA models. Verify every physical image write and
+read back the full image + reserved slot-3 region through real DMA.
+No memory preload or PC shortcut; stop at first downloaded opcode.
+See the integration plan for the complete acceptance scope.
+
+```sh
+B=integration_verification/build-100700000-cl2-refi7812
+cmake --build "$B" --parallel 1
+ctest --test-dir "$B" -L phase6c5 --output-on-failure -j1
+```
+
+Default regression: 193 executions. Extended matrix: 424 executions.
+Both scripts automatically include the three new cases. Long boot
+tests have a 3600 s watchdog. Results pending on devel.

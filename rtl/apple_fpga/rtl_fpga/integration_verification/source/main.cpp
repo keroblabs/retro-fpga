@@ -18,6 +18,14 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <iterator>
+#include <utility>
+
+extern "C" {
+#include "rtl_cpu_65816.h"
+#include "rom_download_stream.h"
+char debug_temp_string[4096]={};
+}
 
 namespace {
 
@@ -1797,6 +1805,8 @@ void reset_dma(Harness& h) {
     settled(h,font,screen,"screen-retained-after-dma-resets");
 }
 
+#include "phase6c5.inc"
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1828,6 +1838,8 @@ int main(int argc, char** argv) {
             else if (name == "stress_mixed") stress_mixed(harness);
             else if (name == "reset_cpu") reset_cpu(harness);
             else if (name == "reset_dma") reset_dma(harness);
+            else if (name == "boot_download" || name == "boot_truncated" ||
+                     name == "boot_reset_retry") boot_integration::run(harness,name);
             else throw std::runtime_error("unknown integration case");
             harness.report(name);
         }

@@ -500,3 +500,36 @@ qualification and hardware CPU execution remain outstanding.
 Next gate: 6C-5, actual bootstrap through real SDRAM using the existing
 software CPU and SPI ROM-download stream; no direct memory preload
 or artificial PC handoff.
+
+## Phase 6C-5 implementation checkpoint
+
+Three integrated boot cases use the existing software CPU and production
+ROM backing/stream generator, assembling the production slot 7 fixture
+with embedded XA. The Phase 5 mailbox service is adapted unchanged in
+protocol: it schedules SPI frames using only observed MISO flags and
+BOOT_DOWNLOAD opcode. The CPU receives only actual integrated pin
+responses and runs from PROM reset vector to first downloaded opcode.
+Internal software CPU cycles use the established benign $0200 read.
+
+- boot_download: exact 57,367 envelope/record/END bytes, 57,344 physical
+  image writes once each, MAIN $0800 handoff bytes, C046 release once,
+  downloaded FFFC/FFFD vector and first opcode, reset register contract,
+  complete boot-message VGA pixels, protected post-handoff CPU and DMA
+  writes, 61,440-byte direct DMA readback including reserved slot 3.
+- boot_truncated: 256 data bytes, bounded wait without handoff, PROM
+  remains selected, actual prefix/untouched tail readback and VGA.
+- boot_reset_retry: interrupt after 512 committed bytes, real reset
+  retaining SDRAM, physical prefix readback, fresh software CPU and
+  full production transfer, handoff, VGA and protection/readback.
+
+No production RTL changes, no direct storage access or preload.
+Physical writes are scored from sampled SDRAM command/DQM/data;
+readback uses normal SPI DMA, not the assertion scoreboard alone.
+The independent byte scoreboard never drives pins. No ROM execution
+beyond its first opcode is claimed. The existing standalone Phase 5
+malformed envelope/header/END tests remain in the regression.
+Default suite now 193 configured executions (120+33+20+20).
+Extended matrix now 424 executions (33+20 per profile).
+Full boot cases are long, with bounded 3600 s CTest timeout and one
+build job; run directed default clock first, then both defaults,
+then extended profile signoff. Compile/run pending on devel.
