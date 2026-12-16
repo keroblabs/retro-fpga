@@ -1,18 +1,14 @@
 # Check the device profile and delay equations without an FPGA timing netlist.
 source [file join [file dirname [info script]] .. sdram_timing.sdc]
+source [file join [file dirname [info script]] timequest_constraint_mock.tcl]
 proc get_ports {ports} {return $ports}
-proc get_clocks {clocks} {return $clocks}
-proc create_clock {args} {}
-proc create_generated_clock {args} {}
-proc set_clock_uncertainty {args} {}
-proc set_input_delay {args} {
-    global input_delays
-    dict set input_delays [lindex $args 2] [lindex $args 3]
+proc get_clocks {clocks} {
+    set result {}
+    if {[llength $::base_clocks] && "sdram_system" in $clocks} {lappend result sdram_system}
+    if {[llength $::forwarded] && "sdram_forwarded" in $clocks} {lappend result sdram_forwarded}
+    return $result
 }
-proc set_output_delay {args} {
-    global output_delays
-    dict set output_delays [list [lindex $args 2] [lindex $args 4]] [lindex $args 3]
-}
+proc get_collection_size {clocks} {llength $clocks}
 proc near {actual expected} {
     if {abs($actual - $expected) > 0.000001} {
         error "Expected $expected ns, got $actual ns"
@@ -26,15 +22,22 @@ foreach {grade cas minimum tac hold} {
     6 3 6.0 5.0 0.8
     75 3 7.5 5.4 1.0
 } {
+    mock_reset_constraints
     constrain_sdram_block $minimum 0.2 0.4 0.8 1.6 0.3 0.6 0.1 $cas $grade
-    near [dict get $input_delays -max] [expr {0.4 + $tac + 0.6}]
-    near [dict get $input_delays -min] 3.5
-    near [dict get $output_delays [list -max {SD_data[*]}]] 1.9
-    near [dict get $output_delays [list -min {SD_data[*]}]] [expr {-0.1 - $hold}]
+    if {$::base_clocks ne [list [list -name sdram_system -period $minimum clk]] ||
+        $::forwarded ne {-name sdram_forwarded -source clk -divide_by 1 SD_clk} ||
+        $::uncertainty ne {{-add -from {sdram_system sdram_forwarded} -to {sdram_system sdram_forwarded} 0.1}}} {
+        error "incorrect standalone clock/uncertainty constraints"
+    }
+    near [dict get $::inputs [list -max {SD_data[*]}]] [expr {0.4 + $tac + 0.6}]
+    near [dict get $::inputs [list -min {SD_data[*]}]] 3.5
+    near [dict get $::outputs [list -max {SD_data[*]}]] 1.9
+    near [dict get $::outputs [list -min {SD_data[*]}]] [expr {-0.1 - $hold}]
     if {![catch {
         constrain_sdram_block [expr {$minimum - 0.001}] 0.2 0.4 0.8 1.6 0.3 0.6 0.1 $cas $grade
     }]} {error "Overclocked grade $grade CAS $cas was accepted"}
 }
+mock_reset_constraints
 constrain_sdram_block [expr {1000.0/100.7}] 0.2 0.4 0.8 1.6 0.3 0.6 0.1
 if {![catch {
     constrain_sdram_block [expr {1000.0/100.7}] 0.2 0.4 0.8 1.6 0.3 0.6 0.1 2 75

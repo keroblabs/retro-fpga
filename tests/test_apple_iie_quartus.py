@@ -178,15 +178,25 @@ puts "PASS QSF Tcl: source pin definitions and default parameter"
 subprocess.run(["tclsh"], input=qsf_mock, text=True, cwd=PROJECT, check=True)
 
 # Exercise the SDC in a mock TimeQuest environment. This checks Tcl
-# control flow, both frequencies and the inherited I/O delay equations,
-# not actual netlist object names or timing reports.
+# command signatures, clock selection, both profiles and timing equations.
+# This remains a mock, not a Quartus netlist or timing sign-off.
 mock = r"""
+source ../../../rtl/apple_fpga/rtl_fpga/sdram/tests/timequest_constraint_mock.tcl
 proc get_ports {names} {return $names}
-proc create_clock {args} {lappend ::base_clocks $args}
 proc derive_pll_clocks {} {}
+# Return clock IDs, not arbitrary query text. Include the forwarded clock
+# only after create_generated_clock ran.
 proc get_clocks {names} {
     if {$names eq "*"} {return $::clocks}
-    return $names
+    set result {}
+    foreach id $::clocks {
+        if {[dict get $::clock_names $id] in $names} {lappend result $id}
+    }
+    if {[llength $::forwarded] && "sdram_forwarded" in $names &&
+        !$::omit_forwarded} {
+        lappend result forwarded
+    }
+    return $result
 }
 proc foreach_in_collection {var objects body} {
     uplevel 1 [list foreach $var $objects $body]
@@ -203,13 +213,6 @@ proc get_clock_info {opt id} {
     }
 }
 proc get_collection_size {objects} {llength $objects}
-proc create_generated_clock {args} {set ::forwarded $args}
-proc set_clock_uncertainty {args} {}
-proc derive_clock_uncertainty {} {}
-proc set_input_delay {args} {dict set ::inputs [lindex $args 2] [lindex $args 3]}
-proc set_output_delay {args} {dict set ::outputs [list [lindex $args 2] [lindex $args 4]] [lindex $args 3]}
-proc set_false_path {args} {lappend ::cuts $args}
-proc set_max_delay {args} {}
 # Set up the actual reported slow PLL ratio 4125/512, /8. For the fast
 # case use the same VCO and /4; the actual fast fit has not yet been run.
 proc fixture {profile divide} {
@@ -226,7 +229,8 @@ proc fixture {profile divide} {
     set ::clock_targets [dict create ref REF_PIN vco VCO_PIN out [list $output] \
         other OTHER_PIN second SECOND_PIN duplicate DUPLICATE_PIN]
     set ::clocks {ref vco out}
-    set ::base_clocks {}; set ::cuts {}
+    set ::omit_forwarded 0
+    mock_reset_constraints
 }
 proc verify {profile divide order} {
     fixture $profile $divide
@@ -238,14 +242,29 @@ proc verify {profile divide order} {
     if {$::forwarded ne [list -name sdram_forwarded -source $out_target -master_clock $out_name -divide_by 1 SD_clk]} {
         error "incorrect forwarded clock: $::forwarded"
     }
-    if {[dict get $::inputs -max] != 10.0 || [dict get $::inputs -min] != 3.0} {
+    if {$::uncertainty ne {{-add -from {out forwarded} -to {out forwarded} 0.5}} ||
+        $::derive_uncertainty_count != 1} {
+        error "missing or incorrect additive clock uncertainty: $::uncertainty"
+    }
+    set dq {SD_data[*]}
+    set command {SD_addr[*] SD_ba[*] SD_dqm[*] SD_cs SD_we SD_ras SD_cas SD_cke}
+    if {[dict size $::inputs] != 2 ||
+        [dict get $::inputs [list -max $dq]] != 10.0 ||
+        [dict get $::inputs [list -min $dq]] != 3.0} {
         error "bad input delays"
     }
-    if {[dict get $::outputs [list -max {SD_data[*]}]] != 3.5 ||
-        [dict get $::outputs [list -min {SD_data[*]}]] != -2.8} {
-        error "bad output delays"
+    if {[dict size $::outputs] != 4} {error "missing or extra output delays"}
+    foreach ports [list $command $dq] {
+        if {[dict get $::outputs [list -max $ports]] != 3.5 ||
+            [dict get $::outputs [list -min $ports]] != -2.8} {
+            error "bad output delays: $ports"
+        }
     }
     if {$::cuts ne {{-from {spi_cs spi_clk spi_mosi CAS_IN KEY1_N}}}} {error "unexpected cut path"}
+    set outputs {VGA_R[*] VGA_G[*] VGA_B[*] VGA_HSYNC_N VGA_VSYNC_N spi_miso CAS_OUT SPK_OUT AN0 AN1 AN2 AN3}
+    if {$::max_delays ne [list [list -to $outputs [dict get $::clock_periods out]]]} {
+        error "missing or incorrect peripheral max-delay constraint"
+    }
 }
 proc reject {expected} {
     if {![catch {source apple_iie.sdc} reason] || [string first $expected $reason] < 0} {
@@ -271,7 +290,10 @@ reject "Expected exactly one physical PLL output"
 fixture fast 4
 dict set ::clock_targets out {OUT_PIN OTHER_PIN}
 reject "Expected exactly one physical PLL output"
-puts "PASS board SDC: both PLL profiles with fractional VCO/divided clocks, rejection cases and SDRAM delay equations"
+fixture slow 8
+set ::omit_forwarded 1
+reject "Expected both system and forwarded SDRAM clocks for uncertainty"
+puts "PASS board SDC: both PLL profiles, strict TimeQuest command forms, clock pairs, rejection cases and SDRAM delay equations"
 """
 # tclsh stdin can return success after an error, so wrap in catch/exit.
 script = "if {[catch {\n" + mock + "\n} reason]} {puts stderr $reason; exit 1}\n"

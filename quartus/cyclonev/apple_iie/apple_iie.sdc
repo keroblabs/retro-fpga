@@ -35,7 +35,7 @@ if {abs($period_ns-$slow_period) > 0.01 && abs($period_ns-$fast_period) > 0.01} 
 puts "INFO: Apple system PLL output [get_clock_info -name $system_clk], period $period_ns ns"
 
 # First-fit assumptions ONLY (ns): 0..2 ns one-way PCB delay for each
-# signal group and 0.5 ns uncertainty. No PCB stackup/length measurements
+# signal group and 0.5 ns additional clock uncertainty. No PCB stackup/length measurements
 # have yet been supplied. Replace these bounds before physical sign-off.
 # Reuse the qualified controller's delay equations, not a duplicate.
 source ../../../rtl/apple_fpga/rtl_fpga/sdram/sdram_timing.sdc
@@ -50,4 +50,4 @@ set_false_path -from [get_ports {spi_cs spi_clk spi_mosi CAS_IN KEY1_N}]
 # VGA/cassette/annunciator and MISO outputs do not have an external
 # synchronous sampling clock in this build. Bound their internal output
 # propagation by a master period; final SPI electrical timing is deferred.
-set_max_delay $period_ns -to [get_ports {VGA_R[*] VGA_G[*] VGA_B[*] VGA_HSYNC_N VGA_VSYNC_N spi_miso CAS_OUT SPK_OUT AN0 AN1 AN2 AN3}]
+set_max_delay -to [get_ports {VGA_R[*] VGA_G[*] VGA_B[*] VGA_HSYNC_N VGA_VSYNC_N spi_miso CAS_OUT SPK_OUT AN0 AN1 AN2 AN3}] $period_ns
