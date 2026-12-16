@@ -12,7 +12,7 @@ module mcode(
    output [51:0]    MicroInstr_out
 );
 
-   logic [51:0] M_TAB [0:2047];
+   reg [51:0] M_TAB [0:2047];
    initial begin
 // 00 BRK
 M_TAB[0]={3'b111, 3'b000, 2'b00, 3'b000, 2'b00, 2'b00, 8'b00000000, 3'b001, 3'b000, 3'b000, 2'b00, 6'b000000, 5'b00000, 2'b00, 3'b000, 2'b01}; // ['PC++']
@@ -2324,7 +2324,7 @@ M_TAB[2047]={3'b000, 3'b000, 2'b00, 3'b000, 2'b00, 2'b00, 8'b00000000, 3'b001, 3
 
    reg[51:0]         MicroInstr;
    reg[7:0]          ALUFlags;
-   reg [3:0]         temp_state;
+   wire [3:0]        temp_state;
 
    assign temp_state = InstrState - 4'd1;
 

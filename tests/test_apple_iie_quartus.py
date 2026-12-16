@@ -108,6 +108,32 @@ expected |= {RTL / "apple_fpga_cpu_adapter.v", RTL / "apple_fpga_cpu_top.v", RTL
 check(set(manifest) == expected and len(manifest) == len(expected), "manifest differs from verified CPU top")
 for source in manifest:
     check(source.is_file(), f"missing source: {source}")
+# Quartus treats the VERILOG_FILE manifest as Verilog, not SystemVerilog.
+# Guard against known language-mode mistakes; this is a conservative static
+# scan, not a full Verilog parser or a substitute for the actual fitter.
+sv_construct = re.compile(
+    r"\b(?:logic|always_ff|always_comb|always_latch|typedef|struct|enum)\b"
+    r"|\b(?:\w+)\s*'\s*\("
+    r"|'\s*\{"
+    r"|(?<![\w'])'[01xzXZ]\b"
+)
+for source in manifest:
+    # Ignore comments and strings while retaining their line numbers.
+    uncommented = re.sub(
+        r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"',
+        lambda m: re.sub(r"[^\n]", " ", m.group(0)), read(source)
+    )
+    hit = sv_construct.search(uncommented)
+    check(hit is None,
+          f"{source.relative_to(ROOT)} contains SystemVerilog-only syntax"
+          + (f" at line {uncommented.count(chr(10), 0, hit.start()) + 1}: {hit.group(0)}" if hit else ""))
+# The CPU ROM is procedurally initialized; its state index is continuously driven.
+microcode = read(CPU / "mcode.v")
+check(re.search(r"\breg\s*\[51:0\]\s*M_TAB\s*\[0:2047\]\s*;", microcode),
+      "microcode ROM must use a Verilog reg array")
+check(re.search(r"\bwire\s*\[3:0\]\s*temp_state\s*;", microcode),
+      "continuously assigned microcode index must be a net")
+print(f"PASS Verilog manifest language scan: {len(manifest)} sources")
 for rom_name, size in (("BOOT_ROM_FILE", 256), ("CHAR_ROM_FILE", 4096)):
     path = re.search(rf'\.{rom_name}\("([^"]+)"\)', top).group(1)
     values = (PROJECT / path).read_text().split()
