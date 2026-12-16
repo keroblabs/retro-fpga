@@ -42,7 +42,7 @@ JP1 pin 4 (J2_IO59, AB5) also has a 4.7 kΩ pull-up; reserve it for a future inp
 
 Interrupts IRQ/NMI/ABORT active low are tied inactive until future RP2040 firmware support. SPI CS has a fallback FPGA weak pull-up; RP firmware must establish its idle state; select manual GPIO5 CS when required to preserve the full legacy frame. All other unused pins are tri-stated. No Ethernet MAC, SD card bridge, LEDs, RP debug or other GPIO functions added. The PHY is held in reset and SD clock held low; pulled-up card CMD/DAT lines remain undriven.
 
-Reset asserts on KEY1 or loss of PLL lock and releases after four system edges; the verified core then performs its own SDRAM startup and CPU-ready sequencing. The SDRAM output clock uses ALTDDIO_OUT high on rising and low on falling, not an inverted clock. RGB444 bits replicate into RGB565; black during blanking/reset.
+KEY1 also asserts the PLL's active-high reset, so a button press can recover PLL lock. Core reset asserts on KEY1 or loss of PLL lock and releases after four system edges; the verified core then performs its own SDRAM startup and CPU-ready sequencing. The SDRAM output clock uses ALTDDIO_OUT high on rising and low on falling, not an inverted clock. RGB444 bits replicate into RGB565; black during blanking/reset.
 
 ## First-fit constraints and gates
 
@@ -56,4 +56,4 @@ Run static source/pin/QSF tests and existing SDC tests before first fit. On real
 
 First fit is not authorization to program. Retain real fit/STA reports and review pin assignments and justified SDRAM timing before JTAG SRAM bring-up. Test PLL/reset, SDRAM and VGA before persistent flash. Expected standalone cold boot with RP2040 inactive: VGA sync, boot text `1ST BOOT - WAIT` and polling the IOMEM boot interface; real SDRAM power-on background is not guaranteed to be blank.
 
-**Validation status:** static source/QSF/pin/SDC checks only until Quartus 25.1 on devel-rtl completes real fitting. The development workspace has no Quartus executable and cannot resolve the synthesis Cup alias; execute the remote build above. No physical board tests or timing closure claimed.
+**Validation status:** the owner reports that Quartus analysis and synthesis passed; the first fitter attempt rejected the erroneous R20 assignment. The command/bank pin group was corrected following a full independent pin audit (see [hardware reference](../../../docs/hardware/qmtech-cyclone-v/fpga-pin-mapping.md)). Corrected pinout, structural-net, package legality, and SDC preflight pass; real fitting is pending. The development workspace has no Quartus executable and cannot resolve the synthesis Cup alias; execute the remote build above. No physical board tests or timing closure claimed.

@@ -23,6 +23,21 @@ pin_tcl = read(PROJECT / "pin_assignments.tcl")
 pairs = re.findall(r"^set_location_assignment PIN_(\w+) -to \{([^}]+)\}$", pin_tcl, re.M)
 pins = {name: ball for ball, name in pairs}
 check(len(pairs) == len(pins) == len(set(pins.values())), "duplicate pin or signal")
+
+# Independent FPGA-package legality check: the device reference is not the
+# schematic or a copy of the QSF. It excludes dedicated VREF/power/JTAG pins.
+package_table = ROOT / "docs/hardware/qmtech-cyclone-v/5cefa5f23-io-pins.txt"
+package_io = []
+for row in package_table.read_text().splitlines():
+    if row and not row.startswith("#"):
+        bank, balls = row.split(":", 1)
+        check(bank in {"3A", "3B", "4A", "5A", "5B", "7A", "8A"}, "unknown package bank")
+        package_io.extend(balls.split())
+check(len(package_io) == len(set(package_io)) == 240, "incomplete or duplicated F23 package whitelist")
+check(set(pins.values()) <= set(package_io),
+      f"non-IO package assignment: {sorted(set(pins.values()) - set(package_io))}")
+check("R20" not in package_io, "R20 is the dedicated 5A VREF pin, not I/O")
+print(f"PASS F23 package legality: {len(pins)} assigned pins in {len(package_io)} I/O whitelist")
 standards = re.findall(r'^set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to \{([^}]+)\}$', pin_tcl, re.M)
 check(set(standards) == set(pins) and len(standards) == len(pins), "I/O standard coverage")
 
@@ -49,7 +64,7 @@ buses = {
     "SD_data": "AA22 AB22 Y22 Y21 W22 W21 V21 U22 M21 M22 T22 R21 R22 P22 N20 N21 K22 K21 J22 J21 H21 G22 G21 F22 E22 E20 D22 D21 C21 B22 A22 B21",
     "SD_addr": "M18 M20 M16 L17 L19 L18 K16 K17 J18 J19 N19 H18 H20",
     "SD_dqm": "U21 L22 K20 E21",
-    "SD_ba": "P16 P17",
+    "SD_ba": "P19 P18",
 }
 for bus, balls in buses.items():
     for bit, ball in enumerate(balls.split()):
@@ -57,8 +72,8 @@ for bus, balls in buses.items():
         check(pins[name] == ball, f"{name}: schematic mismatch")
         check(ports[name] == ("inout" if bus == "SD_data" else "output"), f"{name}: incorrect direction")
 for name, ball in {
-    "CLK_50M": "M9", "KEY1_N": "J17", "SD_cs": "R20", "SD_we": "U20",
-    "SD_ras": "P18", "SD_cas": "T19", "SD_cke": "G17", "SD_clk": "G18",
+    "CLK_50M": "M9", "KEY1_N": "J17", "SD_cs": "P17", "SD_we": "U20",
+    "SD_ras": "P16", "SD_cas": "T19", "SD_cke": "G17", "SD_clk": "G18",
 }.items():
     check(pins[name] == ball, f"{name}: direct core net mismatch")
 
@@ -145,6 +160,7 @@ for int_name in ("irq_n", "nmi_n", "abort_n"):
     check(f".{int_name}(1'b1)" in top, f"{int_name} must be inactive")
 check(".datain_h(1'b1), .datain_l(1'b0)" in top, "SDRAM clock is not same-phase")
 check(".CLOCK_HZ(CLOCK_HZ)" in top, "PLL/core frequency contract mismatch")
+check(top.count(".rst(!KEY1_N)") == 2 and ".rst(rst)" in top, "both PLL profiles need a manual reset")
 check('roots+=(rtl/apple_fpga/rtl_verilog_dev/65C816)' in read(ROOT / "scripts/build-cyclonev.sh"), "CPU missing from transfer")
 print(f"PASS source manifest: {len(manifest)} RTL files, both ROMs and CPU transfer")
 

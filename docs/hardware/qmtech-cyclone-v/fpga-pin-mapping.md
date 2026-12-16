@@ -66,3 +66,7 @@ Core sheet 2 U5/U6 and daughter sheet 1 J2/J3. Each header uses identical number
 ## Release gate
 
 Device marking and physical mating are confirmed by the owner. The first-fit QSF pins have been assigned directly from the two schematic drawings. Review the effective Quartus pin report and I/O standards, then run independent walking-bit/loopback and colour ramp, SD identification and MDIO reads. Unused pins remain input tri-stated. Physical timing and peripheral qualification remain open.
+
+## Fitter follow-up — 2026-12-16
+
+Analysis and synthesis completed; physical fitting then rejected R20. The official [5CEFA5 F23 package pin information](https://cdrdv2-public.intel.com/775393/5cefa5.pdf) identifies R20 as VREFB5AN0, not I/O. Re-examining the actual arrows and their horizontal wires in U1D resolves four shifted labels: BA0 P19, BA1 P18, RAS P16, SD_NCS0 P17. All 59 direct core signals (clock, reset and SDRAM) were rechecked against the symbol rows; the 108 U5/U6 I/O header entries were independently checked against the numbered connector rows and were unchanged. The daughterboard assignments remain unchanged. All 90 corrected assignments are members of the independent [F23 package I/O whitelist](5cefa5f23-io-pins.txt), which now gates the preflight. Dual-purpose configuration pins must still be checked against the effective Quartus configuration and pin report. No bitstream or physical timing approval is implied.

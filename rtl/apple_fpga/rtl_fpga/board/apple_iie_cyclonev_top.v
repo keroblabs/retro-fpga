@@ -32,18 +32,19 @@ module apple_iie_cyclonev_top #(
     generate
         if (CLOCK_HZ == 50_350_000) begin : g_slow
             apple_iie_system_pll #(.OUTPUT_FREQ("50.350000 MHz")) u_pll (
-                .refclk(CLK_50M), .clk(clk), .locked(pll_locked));
+                .refclk(CLK_50M), .rst(!KEY1_N), .clk(clk), .locked(pll_locked));
         end else if (CLOCK_HZ == 100_700_000) begin : g_fast
             apple_iie_system_pll #(.OUTPUT_FREQ("100.700000 MHz")) u_pll (
-                .refclk(CLK_50M), .clk(clk), .locked(pll_locked));
+                .refclk(CLK_50M), .rst(!KEY1_N), .clk(clk), .locked(pll_locked));
         end else begin : g_invalid_clock
             // A deliberately undefined entity rejects unsupported builds.
             unsupported_apple_iie_master_clock invalid();
         end
     endgenerate
 
-    // KEY1 resets the Apple subsystem, not the PLL. Loss of lock asserts
-    // reset even if the master stops; release requires four stable edges.
+    // KEY1 asserts both the PLL reset and the Apple reset. If the PLL loses
+    // lock, KEY1 also provides a manual way to re-acquire it. Loss of lock
+    // asserts reset even if the master stops; release requires four edges.
     wire async_reset_n = KEY1_N & pll_locked;
     (* altera_attribute = "-name SYNCHRONIZER_IDENTIFICATION FORCED_IF_ASYNCHRONOUS" *)
     reg [3:0] reset_release = 4'b0000;
@@ -119,7 +120,7 @@ endmodule
 module apple_iie_system_pll #(
     parameter OUTPUT_FREQ = "50.350000 MHz"
 ) (
-    input wire refclk,
+    input wire refclk, rst,
     output wire clk, locked
 );
     wire [0:0] outclk;
@@ -132,7 +133,7 @@ module apple_iie_system_pll #(
         .phase_shift0("0 ps"), .duty_cycle0(50),
         .pll_type("General"), .pll_subtype("General")
     ) u_ip (
-        .refclk(refclk), .rst(1'b0), .fbclk(1'b0),
+        .refclk(refclk), .rst(rst), .fbclk(1'b0),
         .outclk(outclk), .locked(locked), .fboutclk()
     );
     assign clk = outclk[0];

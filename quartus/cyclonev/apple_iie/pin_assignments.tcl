@@ -155,20 +155,22 @@ set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {SD_dqm[2]}
 # Core DQM3
 set_location_assignment PIN_E21 -to {SD_dqm[3]}
 set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {SD_dqm[3]}
+# Core U1D sheet 2: follow arrow wire, not arrow text baseline.
+# R20 is VREFB5AN0, grounded on this board; never assign it.
 # Core BA0
-set_location_assignment PIN_P16 -to {SD_ba[0]}
+set_location_assignment PIN_P19 -to {SD_ba[0]}
 set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {SD_ba[0]}
 # Core BA1
-set_location_assignment PIN_P17 -to {SD_ba[1]}
+set_location_assignment PIN_P18 -to {SD_ba[1]}
 set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {SD_ba[1]}
 # Core SD_NCS0
-set_location_assignment PIN_R20 -to {SD_cs}
+set_location_assignment PIN_P17 -to {SD_cs}
 set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {SD_cs}
 # Core SDWE
 set_location_assignment PIN_U20 -to {SD_we}
 set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {SD_we}
 # Core RAS
-set_location_assignment PIN_P18 -to {SD_ras}
+set_location_assignment PIN_P16 -to {SD_ras}
 set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {SD_ras}
 # Core CAS
 set_location_assignment PIN_T19 -to {SD_cas}
