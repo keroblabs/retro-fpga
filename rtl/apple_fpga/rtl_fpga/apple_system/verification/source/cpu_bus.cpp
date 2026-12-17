@@ -40,6 +40,7 @@ void Driver::reset(bool ready) {
     rtl.core_halted=0; rtl.core_valid=1;
     rtl.cpu_rdata=0; rtl.cpu_rdata_valid=0; rtl.cpu_done=0;
     rtl.v_blanking=0; rtl.spi_cs=1; rtl.spi_clk=0; rtl.spi_mosi=0; rtl.CAS_IN=0;
+    rtl.sd_card_detect_n=1; rtl.sd_spi_miso=1;
     for(int i=0;i<8;++i) tick();
     check(!rtl.core_done && !rtl.core_rdata_valid && rtl.cpu_sdram_n,
           "reset left a live transaction");

@@ -6,7 +6,7 @@ module apple_system_io (
     input wire KBD_PENDING_IN, VIDEO_VLB, CAS_IN, SW0, SW1, SW2,
     input wire PDL0,PDL1,PDL2,PDL3,
     output wire DHIRES_state_n, PDL_STROBE_n, KBDSEL_n,
-    output wire C01X_N,C06X_N,C0FX_N,D7_c01x,D7_c06x,
+    output wire C01X_N,C06X_N,IOMEM_N,D7_c01x,D7_c06x,
     output reg CAS_OUT,SPK_OUT,
     output wire EXP16_BANK,EXP16_RAM,EXP16_WRITE,
     output wire SW_RAMRD,SW_RAMWR,SW_SLOTXROM,SW_SLOT3ROM,
@@ -27,7 +27,9 @@ module apple_system_io (
     assign KBDSEL_n=~(reset_n & c00 & rw);
     assign C01X_N=~(reset_n & c01);
     assign C06X_N=~(reset_n & c06 & rw);
-    assign C0FX_N=~(reset_n & c0 & (address[7:4]==4'hf));
+    // Only the canonical mailbox ports. The old +4/+8/+12 mirrors
+    // overlap the SD controller in the rest of this I/O window.
+    assign IOMEM_N=~(reset_n & c0 & (address>=8'hf1) & (address<=8'hf3));
     assign DHIRES_state_n=~(reset_n & c0 & (address==8'h7f));
     assign PDL_STROBE_n=~(reset_n & c0 &
                          ((address==8'h70) | ((address==8'h73) & ~rw)));

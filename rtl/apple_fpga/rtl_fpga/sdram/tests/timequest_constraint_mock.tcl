@@ -62,8 +62,8 @@ proc set_false_path {from targets} {
     mock_require {$from eq "-from" && [llength $targets] > 0} "invalid set_false_path"
     lappend ::cuts [list $from $targets]
 }
-proc set_max_delay {to targets value} {
-    mock_require {$to eq "-to" && [llength $targets] > 0 &&
+proc set_max_delay {direction targets value} {
+    mock_require {$direction in {-from -to} && [llength $targets] > 0 &&
         [string is double -strict $value] && $value > 0} "invalid set_max_delay"
-    lappend ::max_delays [list $to $targets $value]
+    lappend ::max_delays [list $direction $targets $value]
 }

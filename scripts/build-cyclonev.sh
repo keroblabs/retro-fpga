@@ -13,8 +13,8 @@ for ext in qpf qsf sdc; do
 done
 list=$(mktemp)
 trap 'rm -f -- "$list"' EXIT
-# Only tracked paths, but use the current working-tree contents, like the MAX II flow.
-# New RTL must first be git-added. No ignored Quartus databases or build outputs.
+# Start with tracked paths, using their working-tree contents. New HDL files
+# explicitly declared by the QSF can also be uploaded; not an untracked sweep.
 # The Apple hardware CPU still lives in the reference 65C816 directory.
 # Include it for the new production project, not the unrelated archive.
 roots=("$project_dir" rtl/board_tests rtl/apple_fpga/rtl_fpga rtl/apple_fpga/rtl_single)
@@ -25,6 +25,45 @@ git -C "$root" ls-files -z -- "${roots[@]}" > "$list"
 for ext in qpf qsf sdc; do
     grep -Fzxq "$project_dir/$project.$ext" "$list" || { echo "Project input is not tracked: $project.$ext" >&2; exit 2; }
 done
+
+# Read the literal one-line HDL assignments in the maintained QSF manifests
+# without executing Tcl. Reject missing files before opening an SSH session.
+rtl_assignment='^[[:blank:]]*set_global_assignment[[:blank:]]+-name[[:blank:]]+(VERILOG_FILE|SYSTEMVERILOG_FILE|VHDL_FILE)([[:space:]]|$)'
+literal_path='^[[:space:]]*([[:alnum:]_./+-]+|"([[:alnum:]_./+ -]+)"|\{([[:alnum:]_./+ -]+)\})[[:space:]]*(;[[:blank:]]*#.*)?$'
+input_error() { printf '%s\n' "$1" >&2; exit 2; }
+while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ "$line" =~ $rtl_assignment ]] || continue
+    value=${line#"${BASH_REMATCH[0]}"}
+    [[ "$value" =~ $literal_path ]] || input_error "Expected a literal HDL path in $project_dir/$project.qsf: $line"
+    source=${BASH_REMATCH[2]:-${BASH_REMATCH[3]:-${BASH_REMATCH[1]}}}
+    [[ "$source" != /* ]] || input_error "Quartus RTL dependency must be relative to $project_dir: $source"
+    location="$root/$project_dir/$source"
+    normalized=$(realpath -ms -- "$location")
+    allowed=0
+    for tree in "${roots[@]}"; do
+        if [[ "$normalized" == "$root/$tree/"* ]]; then
+            allowed=1
+            break
+        fi
+    done
+    (( allowed )) || input_error "Quartus RTL dependency outside transfer roots: $source"
+    path=${normalized#"$root/"}
+    if ! resolved=$(realpath -e -- "$location" 2>/dev/null) || [[ ! -f "$resolved" || ! -r "$resolved" ]]; then
+        input_error "Missing Quartus RTL dependency: $path"
+    fi
+    [[ "$resolved" == "$normalized" ]] || input_error "Quartus RTL dependency uses a symbolic link: $path"
+    if ! grep -Fxzq -- "$path" "$list"; then
+        rc=0
+        git -C "$root" check-ignore -q -- "$path" || rc=$?
+        case "$rc" in
+            0) input_error "Quartus RTL dependency is ignored by Git: $path" ;;
+            1) printf '%s\0' "$path" >> "$list" ;;
+            *) exit "$rc" ;;
+        esac
+        printf 'Including untracked QSF HDL source: %s\n' "$path"
+    fi
+done < "$root/$project_dir/$project.qsf"
+
 remote=$(ssh -o BatchMode=yes "$host" 'mkdir -p "$HOME/rtl-build/src" && mktemp -d "$HOME/rtl-build/src/cyclonev.XXXXXXXX"')
 [[ "$remote" =~ ^/[a-zA-Z0-9_./-]+/rtl-build/src/cyclonev\.[a-zA-Z0-9]+$ ]] || { echo "Unexpected remote directory: $remote" >&2; exit 2; }
 ssh -o BatchMode=yes "$host" "mkdir -p '$remote/input' '$remote/artifacts'"

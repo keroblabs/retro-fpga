@@ -33,6 +33,8 @@ module apple_system #(
     input wire v_blanking,
     input wire spi_cs, spi_clk, spi_mosi,
     output wire spi_miso,
+    input wire sd_card_detect_n, sd_spi_miso,
+    output wire sd_spi_mosi, sd_spi_sclk, sd_spi_cs_n,
     input wire CAS_IN,
     output wire CAS_OUT, SPK_OUT, AN0, AN1, AN2, AN3
 );
@@ -181,7 +183,7 @@ module apple_system #(
     // Digital colour output is enabled; text is forced monochrome in VGA.
     assign color_enable = 1'b1;
 
-    wire DHIRES_state_n,PDL_STROBE_n,KBDSEL_n,C01X_N,C06X_N,C0FX_N;
+    wire DHIRES_state_n,PDL_STROBE_n,KBDSEL_n,C01X_N,C06X_N,IOMEM_N;
     wire D7_c01x,D7_c06x,PDL0,PDL1,PDL2,PDL3;
     wire [7:0] reg_wr_data,reg_rd_data,reg_paddle_0,reg_paddle_1,reg_paddle_2,reg_paddle_3;
     wire [6:0] reg_kbd_data;
@@ -197,7 +199,7 @@ module apple_system #(
         .SW0(reg_sw0),.SW1(reg_sw1),.SW2(reg_sw2),
         .PDL0(PDL0),.PDL1(PDL1),.PDL2(PDL2),.PDL3(PDL3),
         .DHIRES_state_n(DHIRES_state_n),.PDL_STROBE_n(PDL_STROBE_n),
-        .KBDSEL_n(KBDSEL_n),.C01X_N(C01X_N),.C06X_N(C06X_N),.C0FX_N(C0FX_N),
+        .KBDSEL_n(KBDSEL_n),.C01X_N(C01X_N),.C06X_N(C06X_N),.IOMEM_N(IOMEM_N),
         .D7_c01x(D7_c01x),.D7_c06x(D7_c06x),.CAS_OUT(CAS_OUT),.SPK_OUT(SPK_OUT),
         .EXP16_BANK(EXP16_BANK),.EXP16_RAM(EXP16_RAM),.EXP16_WRITE(EXP16_WRITE),
         .SW_RAMRD(SW_RAMRD),.SW_RAMWR(SW_RAMWR),.SW_SLOTXROM(SW_SLOTXROM),
@@ -208,7 +210,7 @@ module apple_system #(
     apple_system_iomem u_iomem (
         .RESET(reset_n),.clk(clk),.cpu_rise_ce(rise),.CPU_RW(sys_rw),
         .ADDR(sys_addr[1:0]),.D7_c01x(D7_c01x),.D7_c06x(D7_c06x),.AN3(AN3),
-        .C01X_N(C01X_N),.C06X_N(C06X_N),.C0FX_N(C0FX_N),.KBDSEL_n(KBDSEL_n),
+        .C01X_N(C01X_N),.C06X_N(C06X_N),.IOMEM_N(IOMEM_N),.KBDSEL_n(KBDSEL_n),
         .DHIRES_state_n(DHIRES_state_n),.dbus_in(sys_wdata),.dbus_out(io_rdata),
         .dbus_en(io_select_n),.reg_wr_data(reg_wr_data),.reg_kbd_data(reg_kbd_data),
         .reg_rd_data(reg_rd_data),.reg_wr_pending_set(reg_wr_pending_set),
@@ -234,6 +236,19 @@ module apple_system #(
         .dma_control_wr (dma_control_wr),
         .dma_data_out   (dma_data_out),
         .dma_status     (dma_status)
+    );
+
+    wire [7:0] sd_rdata;
+    wire sd_bus_cs;
+    // Separate wires from the RP2040 transport. Use the untranslated CPU
+    // map (also for CPU-mapped DMA), never the direct-memory DMA address.
+    // With divider >=3 the board has at least four master clocks per half bit.
+    spi_sdcard_block #(.CLOCK_HZ(CLOCK_HZ), .MIN_SPI_DIVIDER(16'd3)) u_sdcard (
+        .clk(clk),.reset_n(reset_n),.C0XX_N(C0XX_N | ~reset_n | ~sys_selected),
+        .cpu_phi(rise),.cpu_addr({8'd0,sys_addr}),.cpu_rw(sys_rw),.cpu_wdata(sys_wdata),
+        .cpu_rdata(sd_rdata),.spi_bus_cs(sd_bus_cs),.sd_card_detect_n(sd_card_detect_n),
+        .m_spi_miso(sd_spi_miso),.m_spi_mosi(sd_spi_mosi),
+        .m_spi_sclk(sd_spi_sclk),.m_spi_cs(sd_spi_cs_n)
     );
 
     // The paddle comparator runs on physical time, not executed cycles.
@@ -266,7 +281,8 @@ module apple_system #(
                 read_cycle <= sys_rw;
                 sys_rdata_valid <= 1'b0;
                 if (sys_sdram_n && !boot_rom_select) begin
-                    sys_rdata <= !io_select_n ? io_rdata : 8'h00;
+                    // Capture the SD buffer byte before this edge advances its pointer.
+                    sys_rdata <= sd_bus_cs ? sd_rdata : !io_select_n ? io_rdata : 8'h00;
                     sys_rdata_valid <= sys_rw;
                     sys_done <= 1'b1;
                 end

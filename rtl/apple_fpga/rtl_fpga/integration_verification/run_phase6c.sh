@@ -14,7 +14,7 @@ esac
 [[ $# -le 1 ]] || exit 2
 
 if (( baseline )); then
-    echo "Re-establish apple_system baseline (60 cases per clock)"
+    echo "Re-establish apple_system baseline (61 cases per clock)"
     bash ../apple_system/verification/run_phase6b.sh
 
     echo "Re-establish current apple_vga_memory baseline (33 cases)"

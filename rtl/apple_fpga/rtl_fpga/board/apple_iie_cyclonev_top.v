@@ -1,5 +1,5 @@
 // QMTECH 5CEFA5F23 core V02 + daughterboard V05.
-// Board layer only; keep the Phase 6D Apple core unchanged.
+// Board layer: clocks, electrical I/O, and daughterboard pin routing.
 module apple_iie_cyclonev_top #(
     parameter integer CLOCK_HZ = 50_350_000
 ) (
@@ -25,7 +25,10 @@ module apple_iie_cyclonev_top #(
     output wire [1:0]  SD_ba,
     output wire        SD_cs, SD_we, SD_ras, SD_cas, SD_cke, SD_clk,
     output wire        PHY_RESET_N,
-    output wire        SD_CARD_CLK
+    output wire        SD_CARD_CLK,
+    output wire        SD_CARD_CMD,
+    output wire        SD_CARD_DAT3,
+    input  wire        SD_CARD_DAT0
 );
     wire clk, pll_locked;
     wire board_reset_n = KEY1_N & KEY1_RP2040_N;
@@ -75,11 +78,9 @@ module apple_iie_cyclonev_top #(
     assign VGA_HSYNC_N = reset_n ? hsync_n : 1'b1;
     assign VGA_VSYNC_N = reset_n ? vsync_n : 1'b1;
 
-    // The PHY and SD controller are not part of this initial board fit.
-    // Leave all other unused pins tri-stated (QSF), hold PHY in reset and
-    // keep the card clock low. Card CMD/DAT pins have board pull-ups.
+    // The PHY is unused. SD DAT1/DAT2 remain unused/tri-stated, with
+    // their board pull-ups; DAT0/DAT3/CMD are routed for SPI mode only.
     assign PHY_RESET_N = 1'b0;
-    assign SD_CARD_CLK = 1'b0;
 
     wire sdram_controller_clk;
     // Match the verified same-phase SDRAM contract. Do not create a
@@ -104,6 +105,10 @@ module apple_iie_cyclonev_top #(
         // Active-low interrupts kept deasserted until the RP2040 ABI exists.
         .irq_n(1'b1), .nmi_n(1'b1), .abort_n(1'b1),
         .spi_cs(spi_cs), .spi_clk(spi_clk), .spi_mosi(spi_mosi), .spi_miso(spi_miso),
+        // J9 has no routed card-detect contact. A card that does not
+        // answer will be handled by the SD engine/driver timeouts.
+        .sd_card_detect_n(1'b0), .sd_spi_miso(SD_CARD_DAT0),
+        .sd_spi_mosi(SD_CARD_CMD), .sd_spi_sclk(SD_CARD_CLK), .sd_spi_cs_n(SD_CARD_DAT3),
         .CAS_IN(cas_sync[1]), .CAS_OUT(CAS_OUT), .SPK_OUT(SPK_OUT),
         .AN0(AN0), .AN1(AN1), .AN2(AN2), .AN3(AN3),
         .vga_r(rgb_r), .vga_g(rgb_g), .vga_b(rgb_b),

@@ -20,32 +20,29 @@ void status(SpiController& spi,unsigned expected,unsigned half=6) {
     equal(r.data,255,"status-only reply");
 }
 void tx_flag(Driver& d,bool pending) {
-    for(unsigned mirror=0;mirror<4;++mirror)
-        equal(d.read(uint16_t(0xc0f1 + 4*mirror)),pending?128:0,"CPU TX busy");
+    equal(d.read(0xc0f1),pending?128:0,"CPU TX busy");
 }
 void rx_flag(Driver& d,bool pending) {
-    for(unsigned mirror=0;mirror<4;++mirror)
-        equal(d.read(uint16_t(0xc0f3 + 4*mirror)),pending?128:0,"CPU RX ready");
+    equal(d.read(0xc0f3),pending?128:0,"CPU RX ready");
 }
 void kbd_flag(Driver& d,bool pending) {
     equal(d.read(0xc010),pending?128:0,"keyboard strobe");
 }
-void send_cpu(Driver& d,unsigned value,unsigned mirror=0) {
-    d.write(uint16_t(0xc0f1 + 4*mirror),uint8_t(value));
+void send_cpu(Driver& d,unsigned value) {
+    d.write(0xc0f1,uint8_t(value));
 }
-void consume_rx(Driver& d,unsigned value,unsigned mirror=0) {
-    equal(d.read(uint16_t(0xc0f2 + 4*mirror)),value,"CPU RX payload");
+void consume_rx(Driver& d,unsigned value) {
+    equal(d.read(0xc0f2),value,"CPU RX payload");
 }
 void idle_mailboxes(Driver& d,SpiController& spi) {
     tx_flag(d,false);rx_flag(d,false);kbd_flag(d,false);status(spi,0);
 }
 void tx_bytes(Driver& d,SpiController& spi) {
     for(unsigned v=0;v<256;++v) {
-        send_cpu(d,v,v%4);
+        send_cpu(d,v);
         tx_flag(d,true);
-        // Writes to an occupied mailbox, all four address mirrors,
-        // must not replace the byte promised to the controller.
-        for(unsigned m=0;m<4;++m) send_cpu(d,v^255,m);
+        // A write to an occupied mailbox must not replace its byte.
+        send_cpu(d,v^255);
         auto r=spi.exchange(0,0,uint8_t(4+v%13),14,bool(v&1));
         equal(r.status,1,"TX advertised");equal(r.data,v,"TX byte");
         tx_flag(d,false);
@@ -60,16 +57,75 @@ void rx_bytes(Driver& d,SpiController& spi) {
         rx_flag(d,true);
         r=spi.exchange(1,uint8_t(v^255),7);
         equal(r.status,2,"RX backpressure");
-        for(unsigned m=0;m<4;++m) {
-            d.write(uint16_t(0xc0f2 + 4*m),0x35);
-            d.write(uint16_t(0xc0f3 + 4*m),0x9a);
-            d.write(uint16_t(0xc0f0 + 4*m),0xff);
-            equal(d.read(uint16_t(0xc0f0 + 4*m)),0,"unclaimed F0 mirror");
-        }
-        rx_flag(d,true);consume_rx(d,v,v%4);rx_flag(d,false);
-        consume_rx(d,0,(v+1)%4);
+        d.write(0xc0f2,0x35); d.write(0xc0f3,0x9a);
+        rx_flag(d,true);consume_rx(d,v);rx_flag(d,false);
+        consume_rx(d,0);
         status(spi,0);
     }
+}
+void sd_iomem(Driver& d,SpiController& spi) {
+    d.rtl.sd_card_detect_n=0;
+    unsigned n=0;
+    while((d.read(0xc0f4)&0x40) && n++<20000) {}
+    equal(d.read(0xc0f4),0x10,"SD start-up finished with card present");
+    equal(d.read(0xc0f8),(SYSTEM_CLOCK_HZ+799999)/800000-1,"initial SD divider");
+
+    // Prepare the SD buffer while the Apple->RP2040 mailbox is empty.
+    // Test command/divider and reserved writes that used to alias IOMEM TX.
+    d.write(0xc0f4,0xa0); d.write(0xc0f5,0x11);
+    d.write(0xc0f4,0x20); d.write(0xc0f6,0x31); d.write(0xc0f6,0x62);
+    d.write(0xc0f8,0x35); d.write(0xc0f9,0x12);
+    for(auto a:{0xc0f0,0xc0fd,0xc0fe,0xc0ff}) {
+        d.write(uint16_t(a),0x60); equal(d.read(uint16_t(a)),0,"unclaimed Slot 7 offset");
+    }
+    tx_flag(d,false); status(spi,0);
+
+    spi.exchange(1,0xe7); // pending reply must survive SD buffer/length reads
+    d.write(0xc0f4,0x20);
+    equal(d.read(0xc0f6),0x31,"SD first buffered byte");
+    equal(d.read(0xc0fa),0,"SD length low");
+    equal(d.read(0xc0fb),0,"SD length high");
+    rx_flag(d,true); tx_flag(d,false); status(spi,2);
+    send_cpu(d,0xa0);
+    d.write(0xc0f2,0x88); d.write(0xc0f3,0x40);
+    tx_flag(d,true); rx_flag(d,true);
+    equal(spi.exchange(0).data,0xa0,"canonical IOMEM TX");
+    consume_rx(d,0xe7);
+    // An IOMEM cycle must not advance, reset, or write the SD buffer.
+    equal(d.read(0xc0f6),0x62,"SD buffer offset survives IOMEM access");
+    equal(d.read(0xc0f8),0x35,"SD divider low survives IOMEM access");
+    equal(d.read(0xc0f9),0x12,"SD divider high survives IOMEM access");
+    equal(d.read(0xc0f4),0x10,"IOMEM did not start an SD command");
+    equal(d.rtl.sd_spi_cs_n,1,"SD remains deselected");
+    idle_mailboxes(d,spi);
+
+    // An actual SPI transfer must not block the RP2040 transport. With no
+    // card response, CMD0 ends in the expected R1 timeout. Writing divider
+    // zero also confirms the integrated board's minimum half-period.
+    auto schedule=d.before_tick;
+    bool sck=d.rtl.sd_spi_sclk, concurrent=false;
+    unsigned edges=0;
+    uint64_t last=0;
+    d.before_tick=[&] {
+        schedule();
+        concurrent|=!d.rtl.sd_spi_cs_n && !d.rtl.spi_cs;
+        if(sck!=bool(d.rtl.sd_spi_sclk)) {
+            if(edges && d.cycles-last<4) throw std::runtime_error("SD SPI divider floor");
+            ++edges; last=d.cycles; sck=d.rtl.sd_spi_sclk;
+        }
+    };
+    d.write(0xc0f8,0); d.write(0xc0f9,0);
+    d.write(0xc0f4,0x80);
+    for(unsigned byte=0;byte<5;++byte) d.write(0xc0f5,0);
+    d.write(0xc0f4,0x40);
+    equal(d.read(0xc0f4),0x50,"CMD0 busy");
+    spi.exchange(1,0xa5);
+    d.read(0xc0f6); consume_rx(d,0xa5);
+    for(unsigned attempt=0;attempt<100 && (d.read(0xc0f4)&0x40);++attempt) {}
+    equal(d.read(0xc0f7),2,"CMD0 R1 timeout");
+    equal(concurrent&&edges>100,1,"independent SD and IOMEM wires in use together");
+    d.before_tick=schedule;
+    idle_mailboxes(d,spi);
 }
 void duplex(Driver& d,SpiController& spi) {
     // Independent pending bits: all eight combinations on the wire.
@@ -217,10 +273,10 @@ void mixed(Driver& d,SpiController& spi) {
     unsigned txdata=0,rxdata=0,kdata=0,last=0;
     for(unsigned i=0;i<4096;++i) {
         const auto v=next();
-        const unsigned byte=(v>>8)&255, mirror=(v>>16)&3;
+        const unsigned byte=(v>>8)&255;
         const unsigned mask=(tx?1:0)|(rx?2:0)|(kbd?4:0);
         switch(v%10) {
-        case 0: send_cpu(d,byte,mirror);if(!tx){tx=true;txdata=byte;}break;
+        case 0: send_cpu(d,byte);if(!tx){tx=true;txdata=byte;}break;
         case 1: {
             auto r=spi.exchange(0,0,4+v%17,14,true);
             equal(r.status,mask,"mixed TX status");
@@ -231,7 +287,7 @@ void mixed(Driver& d,SpiController& spi) {
             equal(r.status,mask,"mixed RX status");
             if(!rx){rx=true;rxdata=byte;}break;
         }
-        case 3: consume_rx(d,rx?rxdata:0,mirror);rx=false;break;
+        case 3: consume_rx(d,rx?rxdata:0);rx=false;break;
         case 4: {
             auto r=spi.exchange(2,uint8_t(byte),4+v%17,14,true);
             equal(r.status,mask,"mixed KBD status");
@@ -258,7 +314,7 @@ void mixed(Driver& d,SpiController& spi) {
 bool is_phase3(const std::string& name) {
     return name=="spi_tx_bytes" || name=="spi_rx_bytes" || name=="spi_duplex" ||
            name=="spi_framing" || name=="spi_publish_edges" ||
-           name=="spi_reset_frames" || name=="spi_mixed";
+           name=="spi_reset_frames" || name=="spi_mixed" || name=="sd_iomem";
 }
 void run_phase3(Driver& d,const std::string& name) {
     SpiController spi(d);
@@ -269,5 +325,6 @@ void run_phase3(Driver& d,const std::string& name) {
     else if(name=="spi_publish_edges") publish_edges(d,spi);
     else if(name=="spi_reset_frames") reset_frames(d,spi);
     else if(name=="spi_mixed") mixed(d,spi);
+    else if(name=="sd_iomem") sd_iomem(d,spi);
     else throw std::runtime_error("unknown Phase 3 scenario");
 }

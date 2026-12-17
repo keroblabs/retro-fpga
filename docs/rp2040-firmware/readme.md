@@ -4,6 +4,11 @@
 **Planning baseline:** `1062b80adef3b4ac860d8a0dd8146ae7217f2bb1`, 2026-12-16.
 **Status:** firmware implemented and host/simulation verified. On Tray, the owner confirmed boot, Hobbytronics keyboard input, `PRINT 2+3` and all four `PDL()` commands using the GPIO18 SRAM build. Exact physical paddle readings were not reported. See the [verification record](05-verification-bringup.md#acceptance-record) and [RP2040 build instructions](../../rp2040/README.md).
 
+**SD follow-up:** the no-slot gates below are the original baseline. The
+[optional slot-7 build](../../rp2040/README.md#direct-sd-boot) downloads a
+ProDOS ROM in the same envelope. The Apple CPU accesses SD directly through
+the FPGA; the RP2040 still does not serve disk requests.
+
 ## 1. Objective
 
 Make the QMTECH Cyclone V Apple IIe boot from its own FPGA bootstrap PROM, obtain the Apple IIe system ROM from the RP2040 via the existing SPI/IOMEM protocol, execute the downloaded Apple ROM, and reach an interactive Applesoft BASIC prompt on the VGA monitor. Marcio must be able to type BASIC commands on the physical USB keyboard attached to the Hobbytronics USB host and obtain the four paddle readings himself.

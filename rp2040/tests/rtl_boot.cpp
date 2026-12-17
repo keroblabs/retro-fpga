@@ -64,10 +64,11 @@ struct Hardware {
         require(!(boot >> value), "extra FPGA boot PROM bytes");
         std::ifstream canonical(INTEGRATION_ROM_BACKING, std::ios::binary);
         backing.assign(std::istreambuf_iterator<char>(canonical), {});
-        require(backing.size() == 0x20000, "missing canonical no-slot backing");
+        require(backing.size() == 0x20000, "missing canonical ROM backing");
         text.fill(0xa0);
         p.clk = 0; p.reset_n = 0; p.spi_cs = 1; p.spi_clk = p.spi_mosi = 0;
         p.irq_n = p.nmi_n = p.abort_n = 1; p.CAS_IN = 0;
+        p.sd_card_detect_n = 1; p.sd_spi_miso = 1;
         p.eval();
         rtl_sdram_bus_init(&pins, 0x1000000); // Default fill, never preloaded with a ROM or keyboard bytes.
         rtl_vga_bus_init(&pins, 0);
@@ -397,7 +398,7 @@ struct Hardware {
         check(app.diag.stage == APP_DOWNLOAD_COMPLETE && rom_entry && !fail_fetches &&
               received == reply_expected.size() && app.diag.boot_bytes_consumed == received &&
               reply_frames == received && rom_writes == 57344 && release_count == 1,
-              "autonomous no-slot boot download incomplete");
+              "autonomous boot download incomplete");
         for (unsigned n = 0x1000; n < written.size(); ++n)
             check(written[n] == (n < 0x3000 || n >= 0x4000), "physical ROM coverage or slot 3 hole");
         check(raster.frames > 2 && app.keyboard.suppressed && keys_cleared.empty(), "boot UART not suppressed");
@@ -511,6 +512,14 @@ int main(int argc, char** argv)
     try {
         if (test == "basic_keyboard_paddles") basic();
         else if (test == "boot_errors") boot_errors();
+        else if (test == "sd_rom_download") {
+            Hardware h;
+            h.check(h.backing[0x7001] == 0x20 && h.backing[0x70fe] == 0x9f,
+                "SD driver missing from production download");
+            h.bootstrap(false);
+            h.start_firmware();
+            h.download();
+        }
         else throw std::runtime_error("unknown real FPGA case");
         const auto wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
         std::cout << "PASS firmware " << test << ' ' << CLOCK_HZ << " Hz in " << wall << " wall seconds\n";

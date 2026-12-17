@@ -1,12 +1,13 @@
 # Standalone RP2040 firmware
 
 This is the native Raspberry Pi Pico SDK firmware track of retro-fpga.
-It must build without TimaOS v4.5, host_common, Verilator or Quartus.
+The target does not link TimaOS or the host emulator and does not need
+Verilator or Quartus to build.
 TimaOS remains an independent development track; it is not a dependency
 of the FPGA bring-up. `rp2040_bringup` keeps the GPIO25 heartbeat and
 serves the FPGA bootstrap over GPIO4–7. On a coordinated boot it sets
 the paddles to 128, 128, 200, 100, clears the buttons, and streams the
-pinned project Apple ROM with all external slots blank. It does not
+pinned project Apple ROM with all external slots blank by default. It does not
 configure USB or storage, use FPGA DMA, or send keyboard input during boot.
 
 See the [firmware design and bring-up guide](../docs/rp2040-firmware/readme.md)
@@ -48,11 +49,31 @@ actual detected 8 MiB flash. This target is linked using the SDK
 `no_flash` configuration: the ELF is intended to run entirely in SRAM.
 The build produces a linker map and generates its ROM artifacts under
 `build/generated` (ignored). It requires Python 3.8+ on the build host;
-no assembler or external ROM download is needed. The firmware keeps one
+no assembler or external ROM download is needed for that default. The firmware keeps one
 57,363-byte const payload in SRAM and uses a 64-byte keyboard queue and a
 2 KiB core-0 stack reservation. There are no dynamic allocations in the
 application. The map and `readelf` output describe the complete SDK and
 application memory footprint.
+
+## Direct SD boot
+
+To download the SD boot/ProDOS driver in slot 7, build a separate SRAM ELF
+from the repository root. This profile uses a native C compiler (`gcc` on
+Fedora) for the bundled XA assembler in addition to the Arm cross-toolchain.
+
+```sh
+cmake -S rp2040 -B rp2040/build/direct-sd -DCMAKE_BUILD_TYPE=Debug \
+    -DPICO_SDK_PATH="$PICO_SDK_PATH" -DRP2040_ENABLE_SDCARD_ROM=ON \
+    -DRP2040_ENABLE_KEYBOARD_UART=ON
+cmake --build rp2040/build/direct-sd --parallel 4
+```
+
+Confirm the generated manifest shows slot `7`, and use the matching FPGA
+bitstream and [Fedora-prepared card](../rtl/apple_fpga/rtl_fpga/sdcard/sdcard-fedora.md).
+Follow the regular SRAM ELF validation and loading procedure below. The boot
+download envelope, keyboard and paddle service are unchanged. Once the ROMs
+are loaded, the Apple CPU boots ProDOS directly from the FPGA's SD controller;
+the RP2040 has no SD relay, FAT driver, or disk command handler.
 
 ## Automatic FPGA reset and SPI clock
 
@@ -197,12 +218,12 @@ To exercise the assembled SPI and GPIO18 PIO programs in CTest, set
 `RP2040_TEST_SPI_PIO_HEADER` and `RP2040_TEST_KEYBOARD_PIO_HEADER` to the
 generated headers from the Pico build (the keyboard check needs the enabled ELF).
 For a non-writing ROM asset check use `prepare_rom.py --check` with the
-same `--out-dir` and inputs as generation. The optional host-only
-`with-slots` profile accepts `--slot N=BIN` for validated, zero-padded
-binary slot images; use an output directory separate from every firmware
-build. A future host XA path should assemble externally, then pass the
-assembled binary through that same option. The firmware build always
-requires `basic-no-slots`; it never calls XA or adds HDD services.
+same `--out-dir` and inputs as generation. The host-side `with-slots` profile
+accepts `--slot N=BIN` for validated, zero-padded binary slot images. The
+direct-SD build uses this input for its generated slot-7 ROM; the default
+build still uses `basic-no-slots`. To verify SD ROM packing against the
+C reference stream, set `RP2040_ENABLE_SDCARD_ROM=ON` on a separate host-test
+build as well. Neither profile adds any RP2040 HDD services.
 
 ## Hardware references
 

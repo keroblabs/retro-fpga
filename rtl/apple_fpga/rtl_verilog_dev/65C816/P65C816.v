@@ -315,7 +315,9 @@ module P65C816(
                3'b001 :
                   if (EF == 1'b0)
                      SP <= (SP + 16'd1);
-                  else
+                  // RTI's last emulation cycle pulls PCH. Do not step
+                  // past it to a nonexistent saved PBR (native mode only).
+                  else if (!(IR == 8'h40 && LAST_CYCLE))
                      SP[7:0] <= ((SP[7:0]) + 8'd1);
                3'b010 :
                   if (MC_Instr[6] == 1'b0 & w16 == 1'b1)

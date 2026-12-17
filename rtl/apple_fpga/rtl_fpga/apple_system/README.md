@@ -7,7 +7,7 @@ legacy CPLD modules. The existing CPLD and apple_vga_memory sources remain uncha
 ## Interface
 
 `apple_system` is the CPU-side MMU/IOU, local-read mux, boot overlay, IOMEM,
-SPI mailbox, paddle and Apple switch logic. It contains neither CPU RTL nor
+SPI mailbox, direct SD controller, paddle and Apple switch logic. It contains neither CPU RTL nor
 SDRAM/video RTL. Connect its `cpu_addr`, `cpu_rw`, `cpu_m1`, `cpu_wdata`,
 `cpu_sdram_n`, `cpu_rdata`, `cpu_rdata_valid`, `cpu_done`, video controls,
 `v_blanking`, `cpu_ready`, `cpu_rise_ce`, `cpu_fall_ce` directly to the
@@ -27,6 +27,12 @@ at the next rise enable. The first integration must
 verify startup alignment and CPU data/phase timing. No new divider, PH3,
 DMA gate, desktop selection, expansion strobes or bidirectional CPU data bus.
 Internal slot selection remains because onboard slot ROMs still require it.
+
+Slot 7 shares I/O between the canonical IOMEM mailbox at `$C0F1–$C0F3`
+and the direct SD master at `$C0F4–$C0FC`, with no mailbox mirrors. Reads
+are captured before side effects on the accepted CPU rise edge. The
+`sd_spi_*` pins are distinct from the RP2040 `spi_*` pins; see the
+[SD controller and ROM contract](../sdcard/spi_sdcard_implementation.md).
 
 ## Memory allocation
 

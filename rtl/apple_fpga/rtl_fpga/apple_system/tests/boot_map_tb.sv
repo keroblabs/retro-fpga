@@ -19,6 +19,8 @@ module boot_map_tb;
     wire SW_TEXT,SW_MIXED,SW_PAGE2,SW_HIRES,SW_ALTCHAR,SW_80COL;
     wire dhires_enable,color_enable,spi_miso,CAS_OUT,SPK_OUT,AN0,AN1,AN2,AN3;
     reg v_blanking=0,spi_cs=1,spi_clk=0,spi_mosi=0,CAS_IN=0;
+    wire sd_card_detect_n=1'b1, sd_spi_miso=1'b1;
+    wire sd_spi_mosi,sd_spi_sclk,sd_spi_cs_n;
     reg [7:0] boot_image [0:287];
     apple_system #(.CLOCK_HZ(CLOCK_HZ)) dut (.*);
 

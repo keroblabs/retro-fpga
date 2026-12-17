@@ -195,7 +195,7 @@ def main(argv=None):
     source.add_argument("--apple-header", type=Path)
     source.add_argument("--apple-bin", type=Path)
     parser.add_argument("--profile", default="basic-no-slots",
-                        help="basic-no-slots (RP2040) or with-slots (host only)")
+                        help="basic-no-slots (default) or with-slots (allow binary slot inputs)")
     parser.add_argument("--slot", action="append", default=[], metavar="SLOT=BIN")
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--check", action="store_true", help="compare every artifact without writing")

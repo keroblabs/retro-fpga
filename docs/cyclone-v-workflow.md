@@ -59,7 +59,7 @@ git pull --ff-only
 git log -1 --oneline
 ~~~
 
-Stop if pull fails. Do not overwrite active work or merge without owner approval. The build consumes git-tracked paths but reads current working-tree contents, including modifications; stage newly created source files with git add before building, and record any dirty state.
+Stop if pull fails. Do not overwrite active work or merge without owner approval. The build reads current working-tree contents, including modifications. New HDL explicitly listed in the QSF can be built before staging; keep other build inputs tracked. Add new sources to Git before sharing and record any dirty state.
 
 | Path | Purpose |
 | --- | --- |
@@ -80,7 +80,7 @@ The active hosted Apple emulator still uses the CPLD RTL; the Cyclone V port is 
 
 First known hardware diagnostic is led_test. Its 50 MHz input is PIN_M9, active-low LED1 PIN_V19, LED2 PIN_T20; all assigned 3.3-V LVTTL in the QSF. Unused pins input tri-stated. Counter bits 25 and 24 drive LEDs. Confirm board revision, I/O bank voltage, pin directions and all external interface ownership before loading other designs.
 
-Each project under quartus/cyclonev/PROJECT needs tracked PROJECT.qpf, PROJECT.qsf and PROJECT.sdc, explicit relative RTL dependencies, one DEVICE assignment (exact part or __DEVICE__), top-level entity and output_files directory. The existing driver ships tracked files under selected project directory, rtl/board_tests, rtl/apple_fpga/rtl_fpga and rtl/apple_fpga/rtl_single. New dependencies outside these paths need an explicit driver update, not an implicit assumption. Do not edit archived RTL to create production design.
+Each project under quartus/cyclonev/PROJECT needs tracked PROJECT.qpf, PROJECT.qsf and PROJECT.sdc, explicit relative RTL dependencies, one DEVICE assignment (exact part or __DEVICE__), top-level entity and output_files directory. The driver ships tracked files and explicitly declared HDL under the [allowed transfer roots](remote-cyclonev-build.md#build). New dependencies outside these paths need an explicit driver update, not an implicit assumption. Do not edit archived RTL to create production design.
 
 Run on devel:
 
@@ -91,7 +91,7 @@ bash scripts/build-cyclonev.sh led_test 5CEFA5F23I7
 For other approved projects replace led_test with project basename and specify the verified supported A5 F23 part. The script rejects unsupported part syntax. The build is isolated in a unique remote directory:
 
 1. Create `~/rtl-build/src/cyclonev.XXXXXXXX/{input,artifacts}` on devel-rtl.
-2. Transfer tracked current source contents via rsync; generate source hashes.
+2. Transfer tracked inputs and explicitly declared HDL from the working tree via rsync; generate source hashes.
 3. Substitute __DEVICE__ only in remote QSF copy, verify exact device.
 4. Run quartus_map, quartus_fit, quartus_asm and quartus_sta.
 5. Convert SOF using quartus_cpf --option=bitstream_compression=off -c input.sof output.rbf.
@@ -238,7 +238,7 @@ Mock tests do not prove Quartus timing, SSH setup or hardware success. Preserve 
 | Symptom | First check |
 | --- | --- |
 | SSH/rsync failure | Aliases, keys, BatchMode, devel-to-devel-rtl network, remote disk |
-| Missing RTL | git ls-files, explicit QSF dependencies, transfer roots |
+| Missing RTL | Check the local dependency error, explicit QSF paths and allowed transfer roots; check the transferred source hashes for older runs |
 | Missing Quartus tool/device | Correct installation and Cyclone V package |
 | Timing failure | STA reports/constraints, revise RTL; do not treat BUILD_SUCCESS as approval |
 | SCP failure | Exact current remote artifact path, Tray SSH, current script revision |

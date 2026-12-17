@@ -102,6 +102,8 @@ for name, header_name, number in (
     ("SPK_OUT", "J2", 57), ("AN0", "J2", 56), ("AN1", "J2", 55),
     ("AN2", "J2", 54), ("AN3", "J2", 53),
     ("PHY_RESET_N", "J3", 26), ("SD_CARD_CLK", "J3", 11),
+    ("SD_CARD_DAT0", "J3", 10), ("SD_CARD_CMD", "J3", 12),
+    ("SD_CARD_DAT3", "J3", 13),
 ):
     check(pins[name] == mapping[header_name, number], f"{name}: DB connector mismatch")
 board_header = read(ROOT / "rp2040/boards/qmtech_rp2040.h")
@@ -111,6 +113,14 @@ check(ports["KEY1_RP2040_N"] == "input" and
     "WEAK_PULL_UP_RESISTOR OFF -to KEY1_RP2040_N" in pin_tcl,
     "RP2040 reset must be input-only and must not oppose the RP2040 pull-down")
 check(mapping["J2", 59] not in pins.values(), "JP1 pin 4 must remain free")
+for name, direction in {"SD_CARD_DAT0": "input", "SD_CARD_CMD": "output",
+                        "SD_CARD_DAT3": "output", "SD_CARD_CLK": "output"}.items():
+    check(ports[name] == direction, f"{name}: incorrect SPI direction")
+check(all(mapping["J3", n] not in pins.values() for n in (9, 14)), "SD DAT1/2 must remain unassigned")
+for port, signal in {"sd_card_detect_n": "1'b0", "sd_spi_miso": "SD_CARD_DAT0",
+                     "sd_spi_mosi": "SD_CARD_CMD", "sd_spi_sclk": "SD_CARD_CLK",
+                     "sd_spi_cs_n": "SD_CARD_DAT3"}.items():
+    check(f".{port}({signal})" in top, f"missing board SD SPI connection: {port}")
 print(f"PASS board pin map: {len(pins)} unique explicit pins, complete port coverage")
 
 # QSF explicitly mirrors the hardware CPU test source list, without
@@ -182,7 +192,7 @@ proc set_location_assignment {args} {lappend ::locations $args}
 proc set_instance_assignment {args} {}
 set locations {}
 if {[catch {source apple_iie.qsf} reason]} {puts stderr $reason; exit 1}
-if {[llength $locations] != 91 || $parameter ne {-name CLOCK_HZ 50350000}} {exit 1}
+if {[llength $locations] != 94 || $parameter ne {-name CLOCK_HZ 50350000}} {exit 1}
 puts "PASS QSF Tcl: source pin definitions and default parameter"
 """
 subprocess.run(["tclsh"], input=qsf_mock, text=True, cwd=PROJECT, check=True)
@@ -272,7 +282,8 @@ proc verify {profile divide order} {
     }
     if {$::cuts ne {{-from {spi_cs spi_clk spi_mosi CAS_IN KEY1_N KEY1_RP2040_N}}}} {error "unexpected cut path"}
     set outputs {VGA_R[*] VGA_G[*] VGA_B[*] VGA_HSYNC_N VGA_VSYNC_N spi_miso CAS_OUT SPK_OUT AN0 AN1 AN2 AN3}
-    if {$::max_delays ne [list [list -to $outputs [dict get $::clock_periods out]]]} {
+        if {$::max_delays ne [list [list -to $outputs [dict get $::clock_periods out]] \
+            {-to {SD_CARD_CLK SD_CARD_CMD SD_CARD_DAT3} 10.0} {-from SD_CARD_DAT0 8.0}]} {
         error "missing or incorrect peripheral max-delay constraint"
     }
 }

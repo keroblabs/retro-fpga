@@ -251,6 +251,30 @@ Use `bash integration_verification/run_phase6d.sh --hardware-only`
 to repeat just the 36 hardware-CPU executions. This is integration
 qualification, not full 65C816 ISA or physical board sign-off.
 
+### Direct SD boot regressions
+
+The same `INTEGRATION_HARDWARE_CPU=ON` build assembles the FPGA SD ROM and
+diagnostic sector with native XA. Run `ctest --test-dir "$B" -L sdcard --output-on-failure`
+to select the new tests without repeating the legacy
+matrix. No SD device or special host permissions are required.
+
+| Case | Coverage |
+| --- | --- |
+| `hardware_cpu.sd_boot_sdhc` | Reset, normal firmware download and Apple slot scan, synthetic boot block, both ProDOS units, read/write with an unaligned RAM buffer, padding and invalid-MBR rejection, physical LBA/CRC checks |
+| `hardware_cpu.sd_boot_sdsc` | Same drive and layout checks, using byte addressing and CMD16 |
+| `hardware_cpu.sd_prodos_image` | Boots the repository's ProDOS image to its startup selector through the SD wires and checks that ProDOS installs both drive vectors |
+
+All three keep the production CPU, MMU, SDRAM and boot overlay. The two SPI
+links are independent; the SD model uses CS/SCK/MOSI/MISO only. These tests
+do not qualify physical SD timing or the socket. For the card layout and
+bring-up steps, see [the Fedora guide](../sdcard/sdcard-fedora.md).
+
+The unmodified ProDOS image exposed an emulation-mode `RTI` bug: its last
+cycle pulled the high PC byte and also advanced the stack as if a native-mode
+program-bank byte followed. The CPU now omits that final increment in
+emulation mode. The diagnostic sector checks the resulting stack pointer
+before testing the disk ABI.
+
 ### Phase 6D acceptance
 
 Complete owner-supplied `phase6d-regression.log` at afde86c was

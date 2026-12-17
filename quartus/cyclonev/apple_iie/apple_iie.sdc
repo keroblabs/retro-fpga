@@ -51,3 +51,12 @@ set_false_path -from [get_ports {spi_cs spi_clk spi_mosi CAS_IN KEY1_N KEY1_RP20
 # synchronous sampling clock in this build. Bound their internal output
 # propagation by a master period; final SPI electrical timing is deferred.
 set_max_delay -to [get_ports {VGA_R[*] VGA_G[*] VGA_B[*] VGA_HSYNC_N VGA_VSYNC_N spi_miso CAS_OUT SPK_OUT AN0 AN1 AN2 AN3}] $period_ns
+
+# SD mode 0: SCK is a registered output, not an internal clock. DAT0 is
+# sampled on the master edge that raises SCK, >=4 master periods after the
+# preceding falling edge. The output allowance includes PLL clock insertion
+# and FPGA pad delay. 10+8 ns leaves ~21.7 ns at 100.7 MHz for board round
+# trip, card output and margin (~17.7 ns after 2 ns in each PCB direction).
+# These budgets are provisional, not measured card setup/hold constraints.
+set_max_delay -to [get_ports {SD_CARD_CLK SD_CARD_CMD SD_CARD_DAT3}] 10.0
+set_max_delay -from [get_ports SD_CARD_DAT0] 8.0

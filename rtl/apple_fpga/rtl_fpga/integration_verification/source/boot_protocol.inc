@@ -12,12 +12,12 @@ bool image_offset(unsigned off) {
     for(auto r:ranges) if(off>=r.first && off<r.first+r.second) return true;
     return false;
 }
-void prepare_image() {
-    // Same production sources as the controller: fixed Apple ROM plus XA
-    // slot 7 image. No bytes go into the simulated backing memory here.
+void prepare_image(const char* slot_image=INTEGRATION_SLOT7_BIN) {
+    // Fixed Apple ROM plus the selected XA-built slot 7 image. No bytes
+    // go into the simulated backing memory here.
     auto* slot=rom_backing_slot_buffer(7);
     require(slot!=nullptr,"slot 7 buffer");
-    std::ifstream f(INTEGRATION_SLOT7_BIN,std::ios::binary);
+    std::ifstream f(slot_image,std::ios::binary);
     require(bool(f),"cannot open assembled slot 7 image");
     std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)),{});
     require(!bytes.empty() && bytes.size()<=ROM_SLOT_SIZE,"slot 7 image size");

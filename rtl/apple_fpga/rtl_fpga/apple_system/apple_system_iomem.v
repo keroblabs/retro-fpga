@@ -11,7 +11,7 @@ module apple_system_iomem(
 
     input           C01X_N,
     input           C06X_N,
-    input           C0FX_N,
+    input           IOMEM_N,
     input           KBDSEL_n,
     input           DHIRES_state_n,
 
@@ -69,7 +69,7 @@ always @(*) begin
     reg_rd_pending_clr      = 1'b1;
     reg_kbd_pending_clr     = 1'b1;
 
-    if (~C0FX_N) begin
+    if (~IOMEM_N) begin
         if (ADDR[1:0] == 2'b01) begin
             dbus_en_int             = 1'b0;
             if (~CPU_RW) begin

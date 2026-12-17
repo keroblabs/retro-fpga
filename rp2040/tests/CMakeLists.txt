@@ -22,7 +22,8 @@ target_include_directories(rom_parity PRIVATE "${ONBOARD}" "${RP2040_DIR}/../hos
 target_link_libraries(rom_parity PRIVATE rp2040_service)
 target_compile_options(rom_parity PRIVATE -Wall -Wextra -Wpedantic)
 add_test(NAME firmware.rom_parity COMMAND rom_parity
-    "${RP2040_GENERATED}/rom-backing.bin" "${RP2040_GENERATED}/boot-download-v1.bin")
+    "${RP2040_GENERATED}/rom-backing.bin" "${RP2040_GENERATED}/boot-download-v1.bin"
+    ${RP2040_SLOT_ROM_INPUTS})
 add_test(NAME firmware.rom_generator COMMAND "${Python3_EXECUTABLE}" -B -m unittest discover
     -s "${CMAKE_CURRENT_SOURCE_DIR}" -p test_prepare_rom.py)
 add_test(NAME firmware.keyboard_swd_probe COMMAND "${Python3_EXECUTABLE}" -B -m unittest discover

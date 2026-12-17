@@ -63,6 +63,11 @@ Note that selector 5 is **not** paddle 2. Slot command opcode 0x10 is an IOMEM b
 | $C000–$C00F | keyboard read decode, D7 strobe and seven-bit character per RTL |
 | $C010 | Apple clears keyboard strobe by write (current IOU clears via qualified C01X write); use ROM's real access pattern, not a firmware clear |
 
+The Cyclone V exposes only the canonical `$C0F1–$C0F3` mailbox registers. Its
+former mirrors at `+4`, `+8` and `+12` are no longer IOMEM: `$C0F4–$C0FC`
+belong to the [direct FPGA SD controller](../../rtl/apple_fpga/rtl_fpga/sdcard/spi_sdcard_implementation.md).
+This does not change the RP2040 transport or the MAX II/desktop address map.
+
 Mailbox is one byte, not a FIFO. FPGA rejects writes while the corresponding byte is pending. RP2040 is the only producer on controller-to-Apple and keyboard latches; CPU is the other producer on Apple-to-controller. Do not infer success from absence of an error return; enforce flow control.
 
 ### Receive from Apple

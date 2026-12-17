@@ -124,13 +124,14 @@ during active SPI, with explicit Phase 3 transport assertions instead.
 
 | Test | Coverage |
 | --- | --- |
-| spi_tx_bytes | All 256 CPU-to-controller bytes, four CPU mirrors, occupied mailbox overwrite rejection, empty frame reply |
-| spi_rx_bytes | All 256 controller-to-CPU bytes, occupied mailbox backpressure, all F0/F2/F3 mirrors and read-only consume |
+| spi_tx_bytes | All 256 CPU-to-controller bytes at C0F1, occupied mailbox overwrite rejection, empty frame reply |
+| spi_rx_bytes | All 256 controller-to-CPU bytes, occupied mailbox backpressure and read-only consume at C0F2 |
 | spi_duplex | All eight status combinations, independent TX/RX/KBD ownership, basic keyboard handshake |
 | spi_framing | Abort at every 0-12 payload edge count, 13th-edge commit, normal trailing edge, overlong frames, all 32 selector encodings |
 | spi_publish_edges | Payload completion positioned -4..+4 edges around CPU fall for RX and TX ACK; exact pending visibility including synchronizer delay; late TX after status snapshot deferred |
 | spi_reset_frames | Reset selected frame with SCLK frozen high/low, disarmed continuation, clean restart of all three mailboxes |
 | spi_mixed | 4096 reproducible mixed CPU/controller operations with independent mailbox state, varying pin timing, memory traffic and resets |
+| sd_iomem | Disjoint C0F1–F3 and C0F4–FC decodes, reserved reads, pending RX across SD buffer accesses, unchanged SD offsets across mailbox accesses, overlapping physical wire activity and divider floor |
 
 Half-SCLK durations vary from 4 to 20 master clocks in the bulk/mixed
 tests, with asymmetric deterministic jitter; this is digital synchronizer
@@ -146,8 +147,9 @@ From this directory:
 unset VERILATOR_BIN
 systemd-run --user --scope -p MemoryMax=2G -p TasksMax=64 bash run_phase3.sh
 ```
-Optional `--phase3-only` selects only the seven new tests.
-Expected complete regression: 28/28 at each clock.
+Optional `--phase3-only` selects the SPI/IOMEM tests including `sd_iomem`.
+The SD addition makes the complete Phase 3 regression 29 tests per clock;
+historical acceptance counts above describe the earlier baseline.
 
 ## Phase 4: onboard peripherals (10 additional cases, 38 total)
 

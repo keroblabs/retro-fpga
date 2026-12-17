@@ -50,8 +50,8 @@ std::optional<uint8_t> IouReference::read_value(const Request& r,bool blank,
     if(a==0xc01c || a==0xc01d) return {};
     // Paddles are time-dependent; their data is covered in Phase 4.
     if((a>=0xc064 && a<=0xc067) || (a>=0xc06c && a<=0xc06f)) return {};
-    // Mailbox status and payloads are covered with active SPI in Phase 3.
-    if(a>=0xc0f0 && a%4!=0) return {};
+    // Mailbox and SD registers are stateful and scored by their directed tests.
+    if(a>=0xc0f1 && a<=0xc0fc) return {};
     // The existing simplified IOU returns zero for idle keyboard/buttons
     // and all otherwise unclaimed local reads (not a floating bus model).
     return uint8_t(0);

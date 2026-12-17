@@ -275,9 +275,19 @@ set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {AN3}
 # J3_IO26 / U5 pin 26; park PHY in reset
 set_location_assignment PIN_F15 -to {PHY_RESET_N}
 set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {PHY_RESET_N}
-# J3_IO11 / U5 pin 11; park clock low
+# J9 SPI: J3 mates core U5. DAT1 and DAT2 stay unassigned.
+# J3_IO10 / U5 pin 10: DAT0/MISO
+set_location_assignment PIN_D19 -to {SD_CARD_DAT0}
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {SD_CARD_DAT0}
+# J3_IO11 / U5 pin 11: SCLK
 set_location_assignment PIN_C20 -to {SD_CARD_CLK}
 set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {SD_CARD_CLK}
+# J3_IO12 / U5 pin 12: CMD/MOSI
+set_location_assignment PIN_B20 -to {SD_CARD_CMD}
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {SD_CARD_CMD}
+# J3_IO13 / U5 pin 13: DAT3/CS_N
+set_location_assignment PIN_A20 -to {SD_CARD_DAT3}
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {SD_CARD_DAT3}
 # The SPI slave is point-to-point. CS must be high before a transaction.
 # Weak pull-up is a fallback; firmware must explicitly drive idle states.
 set_instance_assignment -name WEAK_PULL_UP_RESISTOR ON -to spi_cs

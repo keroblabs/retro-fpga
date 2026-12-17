@@ -5,6 +5,7 @@ set_global_assignment -name TOP_LEVEL_ENTITY apple_iie_cyclonev_top
 set_global_assignment -name PROJECT_OUTPUT_DIRECTORY output_files
 set_global_assignment -name ON_CHIP_BITSTREAM_DECOMPRESSION OFF
 set_global_assignment -name RESERVE_ALL_UNUSED_PINS "AS INPUT TRI-STATED"
+set_global_assignment -name SEED 2
 
 # Initial physical fit: 50.35 MHz. For the second profile change only
 # this top parameter to 100700000; PLL and Apple timing follow together.
@@ -24,6 +25,10 @@ set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/apple_
 set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/apple_system/apple_system_spi.v
 set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/apple_system/apple_system_dma.v
 set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/apple_system/apple_system_paddle.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/sdcard/spi_sdcard_block.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/sdcard/spi_sdcard_command.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/sdcard/spi_sdcard_engine.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/sdcard/spi_sdcard_byte.v
 set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/apple_vga/apple_vga_memory.v
 set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/apple_vga/apple_vga.v
 set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/apple_vga/apple_vga_artifact.v

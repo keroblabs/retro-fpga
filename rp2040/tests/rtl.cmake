@@ -21,6 +21,8 @@ set(FPGA_SOURCES
     "${RTL}/apple_system/apple_system_mem_exp16.v" "${RTL}/apple_system/apple_system_iomem.v"
     "${RTL}/apple_system/apple_system_spi.v" "${RTL}/apple_system/apple_system_dma.v"
     "${RTL}/apple_system/apple_system_paddle.v"
+    "${RTL}/sdcard/spi_sdcard_block.v" "${RTL}/sdcard/spi_sdcard_command.v"
+    "${RTL}/sdcard/spi_sdcard_engine.v" "${RTL}/sdcard/spi_sdcard_byte.v"
     "${RTL}/apple_vga/apple_vga_memory.v" "${RTL}/apple_vga/apple_vga.v"
     "${RTL}/apple_vga/apple_vga_artifact.v" "${RTL}/apple_vga/apple_vga_clock_enables.v"
     "${RTL}/apple_vga/apple_vga_fetch.v" "${RTL}/apple_vga/apple_vga_line_buffer.v"
@@ -72,8 +74,14 @@ foreach(hz IN LISTS RP2040_RTL_CLOCKS)
             "-GCHAR_ROM_FILE=\"${RTL}/apple_vga/charmap.hex\""
             "-GBOOT_ROM_FILE=\"${RTL}/apple_system/boot_rom.hex\""
             -GCLOCK_HZ=${hz} -GCAS_LATENCY=2 -GT_REFI_NS=7812)
-    add_test(NAME firmware.basic_keyboard_paddles.${hz} COMMAND ${boot} basic_keyboard_paddles)
+    if(RP2040_ENABLE_SDCARD_ROM)
+        add_test(NAME firmware.sd_rom_download.${hz} COMMAND ${boot} sd_rom_download)
+        set(startup_test firmware.sd_rom_download.${hz})
+    else()
+        add_test(NAME firmware.basic_keyboard_paddles.${hz} COMMAND ${boot} basic_keyboard_paddles)
+        set(startup_test firmware.basic_keyboard_paddles.${hz})
+    endif()
     add_test(NAME firmware.boot_errors.${hz} COMMAND ${boot} boot_errors)
-    set_tests_properties(firmware.basic_keyboard_paddles.${hz} firmware.boot_errors.${hz}
+    set_tests_properties(${startup_test} firmware.boot_errors.${hz}
         PROPERTIES LABELS "firmware_rtl" TIMEOUT 1800)
 endforeach()

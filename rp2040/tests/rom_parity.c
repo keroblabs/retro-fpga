@@ -13,13 +13,23 @@ static void check(int ok, const char *what)
 
 int main(int argc, char **argv)
 {
-    check(argc == 3, "expected backing and payload file names");
+    check(argc == 3 || argc == 4, "expected backing, payload and optional SD ROM");
+    // Do not call rom_firmware_init(), which builds the desktop IOMEM disk ROM.
     for (unsigned slot = 0; slot < 8; ++slot) {
-        // The reference starts with zero-initialized slot buffers. Do NOT
-        // call rom_firmware_init(), which assembles the desktop slot 7 ROM.
         const uint8_t *bytes = rom_backing_slot_buffer(slot);
         for (unsigned n = 0; bytes && n < ROM_SLOT_SIZE; ++n)
             check(bytes[n] == 0, "nonempty reference slot");
+    }
+    if (argc == 4) {
+        FILE *rom = fopen(argv[3], "rb");
+        check(rom != NULL, "cannot open assembled SD ROM");
+        uint8_t *slot = rom_backing_slot_buffer(7);
+        check(slot != NULL, "missing reference slot 7");
+        size_t length = fread(slot, 1, ROM_SLOT_SIZE, rom);
+        check(length == 0xf00 && fgetc(rom) == EOF && !ferror(rom), "invalid SD ROM length");
+        check(slot[1] == 0x20 && slot[3] == 0 && slot[5] == 3 && slot[0xfe] == 0x9f &&
+              slot[0xff] != 0 && slot[0xff] != 0xff, "invalid SD ROM disk signature or driver vector");
+        fclose(rom);
     }
     rom_backing_init();
     FILE *backing = fopen(argv[1], "rb");

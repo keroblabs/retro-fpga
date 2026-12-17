@@ -130,6 +130,8 @@ struct Harness {
         p.spi_clk = 0;
         p.spi_mosi = 0;
         p.CAS_IN = 0;
+        p.sd_card_detect_n = 1;
+        p.sd_spi_miso = 1;
         p.SD_data = 0;
         p.eval();
         rtl_sdram_bus_init(&pins, 0x1000000);

@@ -9,6 +9,7 @@
 #include "iou_reference.h"
 #include "video_reference.h"
 #include "rom_download_stream.h"
+#include "sd_card_model.h"
 
 #include <algorithm>
 #include <array>
@@ -45,8 +46,10 @@ struct Hardware {
     MemoryMonitor memory;
     MmuReference mmu;
     IouReference iou;
+    std::optional<SdCardModel> card;
     boot_prom::Image boot{};
     std::vector<uint8_t> expected=std::vector<uint8_t>(0x110000,0xa0);
+    std::vector<bool> written=std::vector<bool>(0x110000,false);
     const std::vector<uint8_t>* stream=nullptr;
     std::array<unsigned,65536> image_counts{};
     std::array<unsigned,6> handoff_counts{};
@@ -56,6 +59,7 @@ struct Hardware {
     unsigned fail_fetches=0, halt_edges=0, resume_edges=0;
     bool reset_lo=false,reset_hi=false,first_fetch=false;
     bool handoff_fetch=false,vector_lo=false,vector_hi=false,entered=false;
+    bool slot7_boot=false, sd_sector_fetch=false;
     bool active=false,valid=false,allow_halt=false;
     Request req{};
     Mapping mapping{Owner::Local,0,{}};
@@ -63,7 +67,7 @@ struct Hardware {
     unsigned completions=0;
     uint8_t value=0;
     struct RetireTrace {unsigned edge,address,data; bool valid,read,m1;};
-    std::array<RetireTrace,32> trace{};
+    std::array<RetireTrace,48> trace{};
     unsigned trace_next=0,trace_count=0;
 
     Hardware() {
@@ -77,6 +81,7 @@ struct Hardware {
         driver.advance=[this](uint16_t){period();};
         p.clk=0; p.reset_n=0; p.irq_n=1; p.nmi_n=1; p.abort_n=1;
         p.spi_cs=1; p.spi_clk=0; p.spi_mosi=0; p.CAS_IN=0; p.SD_data=0;
+        p.sd_card_detect_n=0; p.sd_spi_miso=1; // QMTECH has no card-detect wire
         p.eval();
         rtl_sdram_bus_init(&pins,0x1000000);
         rtl_vga_bus_init(&pins,0);
@@ -100,6 +105,12 @@ struct Hardware {
                 <<" halt="<<unsigned(p.core_halted)<<" bus_error="<<unsigned(p.cpu_bus_error)
                 <<" phase_overrun="<<unsigned(p.phase_overrun)<<" fetch_error="<<unsigned(p.fetch_error)
                 <<" underrun="<<unsigned(p.video_underrun)<<"\n";
+            if(card) {
+                std::cerr<<"SD reads="<<card->reads.size()<<" last:";
+                const auto first=card->reads.size()>8 ? card->reads.size()-8 : 0;
+                for(auto i=first;i<card->reads.size();++i) std::cerr<<' '<<card->reads[i];
+                std::cerr<<"\n";
+            }
             std::cerr<<"Recent retired phases (edge, address, kind, byte):\n";
             for(unsigned n=0;n<trace_count;++n) {
                 const auto& t=trace[(trace_next+trace.size()-trace_count+n)%trace.size()];
@@ -135,10 +146,20 @@ struct Hardware {
     }
     void score_boot() {
         const auto addr=req.address;
+        if(entered) {
+            if(card) {
+                check(addr<0xc0f1||addr>0xc0f3,"SD disk boot/driver used the IOMEM mailbox");
+                if(req.read && req.instruction && addr==0xc700) slot7_boot=true;
+                if(req.read && req.instruction && addr==0x0801 && slot7_boot) sd_sector_fetch=true;
+                if(sd_sector_fetch&&req.read&&req.instruction&&mapping.owner==Owner::Memory)
+                    check(written.at(mapping.address),"disk boot executed uninitialized memory");
+            }
+            return;
+        }
         const auto* image=rom_backing_data();
         if(req.read && addr==0xfffc) {
             if(releases) {check(value==image[0xfffc],"downloaded reset vector low");vector_lo=true;}
-            else if(!first_fetch) {check(value==uint8_t(boot_prom::base),"PROM vector low");reset_lo=true;}
+              else if(!first_fetch) {check(value==uint8_t(boot_prom::base),"PROM vector low");reset_lo=true;}
         }
         if(req.read && addr==0xfffd) {
             if(releases) {check(value==image[0xfffd],"downloaded reset vector high");vector_hi=true;}
@@ -198,6 +219,7 @@ struct Hardware {
             const auto& w=memory.byte_writes.front();
             check(w.address==physical(mapping.address)&&w.data==req.data,"physical write address/data");
             expected.at(mapping.address)=req.data;
+            written[mapping.address]=true;
             if(w.address>=rom_base&&w.address<rom_base+0x10000) {
                 const auto off=w.address-rom_base;
                 check(!releases,"ROM write after handoff");
@@ -207,7 +229,7 @@ struct Hardware {
                     ++image_writes;
                 } else check(off<0x1000,"write to excluded ROM region");
             }
-            for(unsigned n=0;n<handoff.size();++n)
+            for(unsigned n=0;!releases&&n<handoff.size();++n)
                 if(w.address==physical(0x0800+n)) {
                     check(w.data==handoff[n],"handoff physical byte");
                     ++handoff_counts[n];
@@ -248,6 +270,7 @@ struct Hardware {
         }
         rtl_sdram_bus_process(&pins);
         p.clk=1;p.eval();p.clk=0;p.eval();++pins.clock_counter;
+        if(card) p.sd_spi_miso=card->pins(p.sd_spi_cs_n,p.sd_spi_sclk,p.sd_spi_mosi);
         if(!p.reset_n) return;
         check(!p.cpu_bus_error&&!p.phase_overrun&&!p.fetch_error&&!p.video_underrun,
               "CPU/SDRAM/VGA sticky error");
@@ -362,6 +385,100 @@ void download(Hardware& h) {
     h.stream=nullptr;
 }
 
+std::vector<uint8_t> media_file(const char* path) {
+    std::ifstream f(path,std::ios::binary);
+    require(bool(f),"cannot open SD integration fixture");
+    return {std::istreambuf_iterator<char>(f),std::istreambuf_iterator<char>()};
+}
+
+std::string disk_screen(const Hardware& h) {
+    std::string text;
+    const unsigned page=h.mmu.page2&&!h.mmu.store80 ? 0x0800 : 0x0400;
+    auto cell=[&](unsigned address) {
+        const auto ch=h.expected[address]&0x7f;
+        return ch<0x20 || ch==0x7f ? ' ' : char(ch);
+    };
+    for(unsigned row=0;row<24;++row) {
+        const unsigned base=page+(row&7)*0x80+(row>>3)*0x28;
+        for(unsigned col=0;col<40;++col) {
+            if(h.iou.col80) text+=cell(base+col+0x10000);
+            text+=cell(base+col);
+        }
+        text+='\n';
+    }
+    return text;
+}
+
+void sd_boot(Hardware& h,bool high_capacity,bool prodos_image) {
+    const auto* rom=rom_backing_data()+0x7000;
+    h.check(rom[1]==0x20&&rom[3]==0&&rom[5]==3&&rom[0xfe]==0x9f,"SD slot ROM signature");
+    auto& card=h.card.emplace(high_capacity);
+    using Card=SdCardModel;
+    constexpr auto d1=Card::drive1,d2=Card::drive2;
+    if(prodos_image) {
+        card.drive1_image=media_file(INTEGRATION_PRODOS_DISK);
+        h.check(card.drive1_image.size()>=3*512,"short ProDOS disk fixture");
+    } else {
+        const auto probe=media_file(INTEGRATION_SD_PROBE_BIN);
+        h.check(probe.size()==512,"synthetic boot sector size");
+        std::copy(probe.begin(),probe.end(),card.sectors[d1].begin());
+        for(const auto& [lba,blocks]:std::array<std::pair<uint32_t,unsigned>,2>{{{d1,65535},{d2,16384}}}) {
+            auto& header=card.sectors[lba+2];
+            header[4]=0xf1; header[0x29]=uint8_t(blocks); header[0x2a]=uint8_t(blocks>>8);
+        }
+        auto& payload=card.sectors[d1+65534];
+        for(unsigned i=0;i<payload.size();++i) payload[i]=uint8_t(0x31+(i^i>>8)*3);
+        payload.back()=0x62;
+        card.sectors[d1+65535].fill(0xe1);
+        card.sectors[d2+65535].fill(0xe2);
+        card.sectors[Card::partition2].fill(0xfa);
+    }
+    download(h);
+    const unsigned limit=prodos_image ? 2'000'000 : 300'000;
+    for(unsigned n=0;n<limit;++n) {
+        h.period();
+        if(prodos_image) {
+            if(h.sd_sector_fetch && !(n%2048)) {
+                const auto screen=disk_screen(h);
+                if(screen.find("APPLEWORKS")!=std::string::npos &&
+                   screen.find("RETURN: Select")!=std::string::npos) {
+                    h.check(card.reads.size()>=4&&card.reads[0]==0&&card.reads[1]==d1&&card.writes.empty(),
+                            "unexpected ProDOS initial sector traffic");
+                        h.check(h.expected[0xbf1e]==rom[0xff]&&h.expected[0xbf1f]==0xc7&&
+                            h.expected[0xbf2e]==rom[0xff]&&h.expected[0xbf2f]==0xc7,
+                            "ProDOS did not install both drive vectors");
+                    return;
+                }
+            }
+        } else {
+            if(h.expected[0x0320]==0x37) card.sectors[0][450]=0x0c;
+            const auto marker=h.expected[0x0310];
+            h.check(marker!=0xee,"boot-sector diagnostic failed with A="+std::to_string(h.expected[0x031f]));
+            if(marker==0xd7) break;
+        }
+    }
+    if(prodos_image) {
+        std::cerr<<disk_screen(h);
+        h.check(false,"real ProDOS disk did not reach its startup selector");
+    }
+    h.check(h.slot7_boot&&h.sd_sector_fetch&&h.expected[0x0310]==0xd7,
+            "slot 7 did not boot/execute disk sector");
+    const std::array<uint8_t,14> result{0x70,0xff,0xff,0,0x40,0x31,0x62,0x31,0x62,
+                                        0x27,0x27,0x55,0xaa,0x28};
+    h.check(std::equal(result.begin(),result.end(),h.expected.begin()+0x0311),"SD diagnostic result");
+    const std::vector<uint32_t> expected_lbas{0,d1,0,d1+2,0,d2+2,0,d1+65534,0,
+                                              0,d2+65534,0,0,0,0};
+    h.check(card.reads==expected_lbas && card.writes==std::vector<uint32_t>{d2+65534},
+            "wrong SD media LBAs, raw bypass or padding protection");
+    h.check(card.sectors.at(d1+65534)==card.sectors.at(d2+65534),"SD drive-2 sector read/write parity");
+    for(const auto& [lba,fill]:std::array<std::pair<uint32_t,uint8_t>,3>{{
+            {d1+65535,0xe1},{d2+65535,0xe2},{Card::partition2,0xfa}}})
+        h.check(std::all_of(card.sectors.at(lba).begin(),card.sectors.at(lba).end(),
+                   [fill](uint8_t b){return b==fill;}),"SD write escaped the usable ProDOS blocks");
+    h.check(high_capacity ? !card.set_block_length : card.set_block_length!=0,
+            "CMD16 issued on wrong capacity mode");
+}
+
 // Actual SPI DMA request, automatic RTL halt acknowledgement, physical
 // byte write and read, idle/freeze and automatic resume. The host cannot
 // set core_halted, even in the test.
@@ -427,11 +544,13 @@ int main(int argc,char** argv) {
     Verilated::threadContextp()->threads(1);
     const std::string name=argc==2?argv[1]:"";
     try {
-        prepare_image();
+        const bool sd_test=name=="sd_boot_sdhc"||name=="sd_boot_sdsc"||name=="sd_prodos_image";
+        prepare_image(sd_test?INTEGRATION_SD_SLOT_BIN:INTEGRATION_SLOT7_BIN);
         Hardware h;h.start();
         if(name=="cpu_reset") reset_screen(h);
         else if(name=="cpu_dma") dma(h);
         else if(name=="cpu_boot") download(h);
+        else if(sd_test) sd_boot(h,name!="sd_boot_sdsc",name=="sd_prodos_image");
         else throw std::runtime_error("unknown hardware CPU case");
         h.report(name);
         return 0;

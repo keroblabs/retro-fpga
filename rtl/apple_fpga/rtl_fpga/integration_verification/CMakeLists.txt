@@ -82,6 +82,10 @@ set(RTL_SOURCES
     ${RTL_ROOT}/apple_system/apple_system_spi.v
     ${RTL_ROOT}/apple_system/apple_system_dma.v
     ${RTL_ROOT}/apple_system/apple_system_paddle.v
+    ${RTL_ROOT}/sdcard/spi_sdcard_block.v
+    ${RTL_ROOT}/sdcard/spi_sdcard_command.v
+    ${RTL_ROOT}/sdcard/spi_sdcard_engine.v
+    ${RTL_ROOT}/sdcard/spi_sdcard_byte.v
     ${RTL_ROOT}/apple_vga/apple_vga_memory.v
     ${RTL_ROOT}/apple_vga/apple_vga.v
     ${RTL_ROOT}/apple_vga/apple_vga_artifact.v
@@ -215,7 +219,16 @@ if(INTEGRATION_HARDWARE_CPU)
         "${ADAPTER}/rtl_model_vga.cpp")
     target_include_directories(hardware_cpu_tests PRIVATE
         "${ADAPTER}" "${VIDEO_HARNESS}/source" "${VIDEO_HARNESS}/system"
-        "${SYSTEM_REFERENCE}" "${VIDEO_REFERENCE}")
+        "${SYSTEM_REFERENCE}" "${VIDEO_REFERENCE}" "${RTL_ROOT}/sdcard/tests")
+    set(SD_DIR "${RTL_ROOT}/sdcard")
+    set(SD_SLOT_BIN "${CMAKE_CURRENT_BINARY_DIR}/sdcard-slot7.bin")
+    set(SD_PROBE_BIN "${CMAKE_CURRENT_BINARY_DIR}/sd-boot-probe.bin")
+    add_custom_command(OUTPUT "${SD_SLOT_BIN}" "${SD_PROBE_BIN}"
+        COMMAND boot_xa_host "${SD_DIR}/hdd_src_sdcard.asm" "${SD_SLOT_BIN}"
+        COMMAND boot_xa_host "${SD_DIR}/tests/sd_boot_probe.asm" "${SD_PROBE_BIN}"
+        DEPENDS boot_xa_host "${SD_DIR}/hdd_src_sdcard.asm" "${SD_DIR}/tests/sd_boot_probe.asm"
+        VERBATIM)
+    add_custom_target(sd_boot_images DEPENDS "${SD_SLOT_BIN}" "${SD_PROBE_BIN}")
     target_compile_definitions(hardware_cpu_tests PRIVATE
         UNIX _USE_SCREEN_WIDTH=1280 _USE_SCREEN_HEIGHT=960
         INTEGRATION_HARDWARE_CPU_TOP
@@ -224,12 +237,15 @@ if(INTEGRATION_HARDWARE_CPU)
         INTEGRATION_REFI_NS=${INTEGRATION_REFI_NS}
         INTEGRATION_BOOT_ROM="${BOOT_ROM}"
         INTEGRATION_CHAR_ROM="${CHAR_ROM}"
-        INTEGRATION_SLOT7_BIN="${SLOT7_BIN}")
+        INTEGRATION_SLOT7_BIN="${SLOT7_BIN}"
+        INTEGRATION_SD_SLOT_BIN="${SD_SLOT_BIN}"
+        INTEGRATION_SD_PROBE_BIN="${SD_PROBE_BIN}"
+        INTEGRATION_PRODOS_DISK="${APPLE}/images/harddrive/hdd_01.bin")
     target_compile_options(hardware_cpu_tests PRIVATE -UNDEBUG)
     # Only the ROM producer objects are referenced from this archive;
     # the hardware test never calls or drives the software CPU.
     target_link_libraries(hardware_cpu_tests PRIVATE boot_support)
-    add_dependencies(hardware_cpu_tests boot_slot7_image)
+    add_dependencies(hardware_cpu_tests boot_slot7_image sd_boot_images)
     verilate(hardware_cpu_tests
         TOP_MODULE apple_fpga_cpu_top PREFIX Vapple_fpga_cpu_top
         SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/hardware_cpu_lint.vlt"
@@ -247,6 +263,11 @@ if(INTEGRATION_HARDWARE_CPU)
     foreach(case cpu_reset cpu_dma cpu_boot)
         add_test(NAME hardware_cpu.${case} COMMAND hardware_cpu_tests ${case})
         set_tests_properties(hardware_cpu.${case} PROPERTIES LABELS phase6d
+            TIMEOUT 3600 WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+    endforeach()
+    foreach(case sd_boot_sdhc sd_boot_sdsc sd_prodos_image)
+        add_test(NAME hardware_cpu.${case} COMMAND hardware_cpu_tests ${case})
+        set_tests_properties(hardware_cpu.${case} PROPERTIES LABELS sdcard
             TIMEOUT 3600 WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
     endforeach()
 endif()
