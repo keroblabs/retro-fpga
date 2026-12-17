@@ -6,22 +6,79 @@ Use the owner's Hobbytronics USB host board with its Keyboard-to-ASCII software,
 
 ### Confirm the physical interface before enabling pins
 
-The exact Hobbytronics revision, installed keyboard firmware, serial direction labels and settings are not yet established from the repo. Historical vendor material referenced by users describes keyboard ASCII serial at default 9600 baud; source: [Hobbytronics keyboard software page (historical)](https://www.hobbytronics.co.uk/usb-host-keyboard), [serial example and control-key observations](https://forum.arduino.cc/t/usb-to-ascii-using-hobbytronics-usb-host-board/654363), [default-baud discussion](https://forum.arduino.cc/t/read-ascii-characters-via-i2c-until-enter-pressed/613445). These are leads, not proof of the owner's installed unit. Confirm with markings, the correct vendor manual/firmware and a logic analyzer. If UART settings differ, update board config/test evidence rather than reflash the Hobbytronics board.
+The owner verified that his Hobbytronics board sends ASCII at 9600 baud and selected GPIO18 for RP2040 receive. The earlier opt-in firmware used UART0 RX on GPIO29; the default firmware did not enable serial reception. Neither could receive on GPIO18. The RP2040 mux maps GPIO18 to UART0 CTS, so the new build uses a receive-only PIO UART.
 
-| Signal | Proposed connection |
+| Signal | Connection |
 | --- | --- |
-| Hobbytronics serial output (verify TX label/direction) | RP2040 GPIO29 UART0 RX (J2_IO15) |
+| Hobbytronics serial output (TX) | RP2040 GPIO18, daughterboard J1 TDO, RX only |
 | Ground | Common RP2040/host ground |
-| RP2040 GPIO28 UART0 TX (J2_IO16) | Leave unconnected/input initially; optional separately qualified host configuration/debug TX |
+| RP2040 GPIO17 | Not used; leave unconnected |
 | Hobbytronics USB-A VBUS | Correct protected 5 V USB supply for host/keyboard arrangement |
 
-GPIO28/29 are the existing firmware UART convention in [RP2040 interface](../hardware/qmtech-cyclone-v/rp2040-interface.md); they are also routed to FPGA. This is a proposed serial pair, not a verified physical wiring assignment. Confirm accessible connection points and that fitted FPGA leaves those signals tri-stated; if owner has already chosen different pins, use the confirmed wires and valid RP2040 UART mux. Never connect two outputs together. Check serial output swing (3.3 V compatible required) and idle level before connecting; a 5 V TTL output requires appropriate level conversion. Do not connect USB D+/D− to UART pins. Do not power any signal from 5 V. Owner confirmed 3.3 V host-board supply and USB 5 V on bench, but actual loaded VBUS, regulator/current limit, reverse-current protection, correct USB-A power path and no backfeed still require confirmation. J4 mini-USB on RP2040 has unconnected VBUS/ID per [USB host power](../hardware/qmtech-cyclone-v/usb-host-power.md); that document describes a future native RP2040 USB-host path, not this external host's UART interface. No native USB host stack in current firmware. Do not attach a powered PC USB line to a separately supplied VBUS.
+GPIO18 is TDO on the [daughterboard J1 header](../hardware/qmtech-cyclone-v/rp2040-interface.md), not on the Cyclone V core's independent JTAG header. With power off, verify which header is wired and isolate daughterboard J1 from any JTAG cable that also drives GPIO18. RP2040 programming still uses JP4 SWD. Never connect two outputs together. Check that the serial output at GPIO18 is 3.3 V-compatible and idle high; a 5 V output needs level conversion. USB VBUS supplies the Hobbytronics keyboard port, not the serial pin; see the [USB power notes](../hardware/qmtech-cyclone-v/usb-host-power.md).
 
-Starting UART config: 9600 baud, 8 data bits, no parity, 1 stop bit, idle high, no flow control (provisional until observed). Link hardware_uart on target. RX only, no stdio on keyboard UART. Before the combined boot, use a scope or analyzer to measure start/stop bit width (~104 us at 9600), amplitude and decoded bytes for A, a, 1, space, RETURN and BACKSPACE. First record host's actual key sequences. If host sends I2C rather than UART or installed firmware is not keyboard-specific, stop for owner confirmation. Do not assume serial hardware behavior based on a different product.
+The receiver expects 9600 baud, 8 data bits, no parity, one stop bit, idle high, and no flow control. After wiring qualification, use [the keyboard-enabled ELF](../../rp2040/README.md#keyboard-and-physical-bring-up-tray). At GPIO18 expect about 104 µs per bit and ordinary ASCII. If the signal reaches the pin but no keys appear, use the probe below after the BASIC prompt.
+
+### Diagnose a running board without reloading it
+
+On devel, generate a probe from the exact unstripped ELF loaded on Tray. This step only reads the local ELF and does not connect to either processor:
+
+```sh
+python3 rp2040/tools/prepare_keyboard_probe.py rp2040/build/keyboard/rp2040_bringup.elf \
+    --gdb "$HOME/Tools/gcc_toolchain_arm/bin/arm-none-eabi-gdb" \
+    --out rp2040/build/keyboard/keyboard-probe.cfg
+```
+
+With Applesoft at the `]` prompt, copy that configuration and run it on Tray. Use the same qualified SWD adapter as the SRAM loader; if adapters cannot be selected by serial number, leave only the SWD adapter connected to the host. Do not start another OpenOCD session at the same time.
+
+```sh
+scp "marcio@devel:/home/marcio/Projects/emulators/retro-fpga/rp2040/build/keyboard/keyboard-probe.cfg" .
+openocd -f keyboard-probe.cfg
+```
+
+When prompted, press `A` several times on the Hobbytronics keyboard. Save both `BEFORE` and `AFTER` lines (firmware, GPIO18 and PIO0). The probe compares sampled SRAM instructions with the local ELF, then reads status registers and counters without halting, resetting, writing application memory or popping the RX FIFO.
+
+| Observation | Boundary to investigate |
+| --- | --- |
+| Code mismatch | The sampled SRAM bytes don't match the probe's ELF. No keyboard counters were read. Use the matched bundle below, not the default ELF. |
+| `stage` not `3`, `fault` nonzero, or `downloaded` not `57367` | Firmware has not completed download or latched a service fault. `invalid_frames`, `selector` and `flags` help narrow it down. |
+| `input` unchanged | Firmware saw no RX events. Check that the PIO state machine is `enabled=1`, both input pins are `18`, and GPIO18 reports `input_enabled=1`, `output_enabled=0`, and idle-high. With a 125 MHz RP2040 system clock the 9600-baud divider reads `0x0196e700`. The edge latches can include earlier activity. |
+| `input` and `errors` increase | The PIO receives frames but detects a bad stop bit or overrun. Check that GPIO18 itself decodes as non-inverted 9600 8N1 (`A` = `0x41`, `a` = `0x61`). |
+| `input` increases, but only `unsupported` or `suppressed` increases | Bytes arrived but the parser or boot gate did not queue them. |
+| Keys queued or in flight, `delivered` flat | Check keyboard pending (mask `4` in `flags`) and whether the Apple ROM clears its keyboard strobe. An analyzer can look for selector `00010`, data `01000001` on MOSI for `A`, with CS low. |
+| `delivered` increases | The RP2040 sent keys and observed the FPGA latch clear. If nothing echoes, capture the VGA prompt/state and selector-2 MOSI data. |
+
+### Recover from an ELF/probe mismatch
+
+The default ELF can boot Applesoft but leaves keyboard RX disabled. Copying the probe alone does not change the running firmware. The Tray bundle pairs the existing GPIO18 keyboard build with its probe and the SRAM-only loader under separate names and a common checksum manifest.
+
+For a new build, prepare the bundle on devel from its unstripped keyboard-enabled ELF. Choose a fresh directory name if the destination already exists. Skip generation if the matching bundle has already been prepared on devel.
+
+```sh
+python3 rp2040/tools/prepare_keyboard_probe.py rp2040/build/keyboard/rp2040_bringup.elf \
+    --gdb "$HOME/Tools/gcc_toolchain_arm/bin/arm-none-eabi-gdb" \
+    --tray-dir rp2040/build/keyboard/tray-gpio18
+```
+
+On Tray, copy the whole matching directory into a fresh run directory and verify it:
+
+```sh
+run=$(mktemp -d "$HOME/Tools/fpga/keyboard-test.XXXXXX") &&
+    scp -r "marcio@devel:/home/marcio/Projects/emulators/retro-fpga/rp2040/build/keyboard/tray-gpio18" "$run/" &&
+    cd "$run/tray-gpio18" && sha256sum -c SHA256SUMS
+```
+
+Proceed only if all three checks pass. The bundled probe can recheck the running image without a reset. If the code samples match, collect the keyboard counters and skip the reload. If the code does not match, keep the FPGA powered with its existing bitstream. Hold FPGA KEY1 in reset while loading the RP2040 ELF into SRAM, then release KEY1 after the loader verifies and resumes core 0. Do not power-cycle or reset the RP2040 again after this load.
+
+```sh
+bash program-rp2040.sh --sram rp2040-keyboard.elf
+```
+
+At the new Applesoft `]` prompt, try the keyboard. If still silent, run `openocd -f keyboard-probe.cfg` from the same directory and save the `BEFORE`/`AFTER` lines. If the code still mismatches after a verified load, save the loader's hash/verify output and the probe's first differing SRAM address and bytes. Do not bypass the identity check.
 
 ## 2. Keyboard software
 
-Keep UART RX adapter separate from portable ASCII mapping and mailbox delivery. Use nonblocking uart_is_readable()/uart_getc or an RX interrupt feeding a bounded ring. At 9600 8N1 a byte arrives about every 1.04 ms; a 250 kHz SPI frame is much shorter. Drain RX each cooperative loop; do not wait in command processing, do not print on RX path. RX interrupt, if used, only captures bytes and overrun errors; no SPI or IOMEM calls from interrupt. One owner of ring or explicit single-producer/single-consumer discipline. Proposed 64-byte ring; record high-water mark, overflow and UART errors. Drop newest on full with visible counter; never corrupt previously queued chars. No implicit auto-type or replay from the board. Flush buffered keyboard input when new boot starts and before enabling forwarding at download completion.
+The PIO receiver runs independently of the SPI bitbang. The cooperative loop polls its eight-word RX FIFO without blocking or using interrupts. At 9600 8N1 one byte takes about 1.04 ms, much longer than an SPI frame. Framing errors and FIFO overruns are counted, not forwarded. The portable 64-byte keyboard queue drops newest on full with a visible counter. No implicit auto-type or replay from the board. Flush buffered keyboard input when new boot starts and before enabling forwarding at download completion.
 
 Initial mapping policy (confirm actual module sequences):
 - ASCII letters: map a–z to A–Z for predictable Applesoft command entry during this phase; preserve digits and punctuation including colon, parentheses, quotes, plus, minus, comma and spaces. Shift/caps behavior for ordinary ASCII already handled by host. Preserve existing uppercase; general lowercase support can be enabled in later mode.
@@ -48,6 +105,8 @@ Set selector 8 data 00 (no buttons pressed). No writes to selector 5 except stat
 [apple_system_paddle.v](../../rtl/apple_fpga/rtl_fpga/apple_system/apple_system_paddle.v) divides by 13 CPU periods per count (96 or 48 master clocks per CPU period). With ~1.049 MHz CPU rate this is ~12.39 us/count; expected nominal times for raw 128/128/200/100 are ~1.59/1.59/2.48/1.24 ms (edge/trigger quantization applies). Full charge cycle advances through 255 before accepting a new trigger. Spacing between BASIC tests should allow the prior cycle to finish.
 
 **PDL() is a measurement, not a direct register read.** The bundled Apple ROM at $FB1E starts measurement then loops on $C064 indexed by paddle number. For a high sense bit, the repeated LDA absolute,X/BPL-not-taken/INY/BNE-taken path is nominally 11 CPU cycles; FPGA timer advances every 13. Initial approximation raw * 13/11 suggests PDL(0) and PDL(1) ~151, PDL(2) ~236, PDL(3) ~118, subject to trigger/loop phases and real CPU clock/behavior. These are engineering estimates, not pass/fail golden numbers. Confirm by exercising actual Applesoft ROM and actual hardware CPU simulation with production firmware; capture exact expected counts for each profile. If values differ from desired raw settings, do not silently recalibrate firmware or alter the RTL timer. First establish reproducible agreement between simulation and physical behavior; discuss calibration separately if needed. Reference for PREAD: [Inside the Apple IIe, monitor subroutine table](https://vintageapple.org/apple_ii/pdf/Inside_The_Apple_IIe_1985.pdf#page=86).
+
+The [verification record](05-verification-bringup.md#acceptance-record) gives the measured BASIC reference of **151 / 151 / 236 / 118** at both simulated clocks. The physical board readings are still pending.
 
 ## 4. Manual owner acceptance
 

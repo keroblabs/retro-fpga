@@ -68,11 +68,13 @@ Stop if pull fails; do not build or copy stale output. Record the source revisio
 | --- | --- |
 | rp2040/CMakeLists.txt | Standalone GNU C11/CXX/ASM build |
 | rp2040/boards/qmtech_rp2040.h | Board definition; GPIO25 LED, actual 8 MiB flash |
-| rp2040/source/main.c | Bring-up application, post-SDK timer policy |
+| rp2040/source/main.c, rp2040/source/board_rp2040.c | Cooperative firmware startup and board-specific GPIO/timer/UART policy |
 | rp2040/build/ | Ignored CMake output |
 | scripts/program-rp2040.sh | Tray-only SRAM ELF loader |
 
 The CMake project imports the external SDK before project(), selects qmtech_rp2040, links pico_stdlib, disables UART/USB stdio, disables picotool and selects pico_set_binary_type(... no_flash). No UF2 or flash-linked target is required.
+
+The current ELF serves the [FPGA ROM bootstrap](rp2040-firmware/readme.md) and drives GPIO4–7 for the qualified SPI connection, not just the heartbeat. The default build has keyboard input off. For the [qualified Hobbytronics wiring](rp2040-firmware/04-keyboard-paddles.md), [build a separate GPIO18 RX ELF](../rp2040/README.md#keyboard-and-physical-bring-up-tray). The host build needs Python 3.8+ to verify and generate the pinned no-slot payload.
 
 First configure (repeat environment exports in new shell):
 
@@ -159,7 +161,7 @@ On Tray, use a working directory such as `~/Tools/fpga`. Set the actual absolute
 ~~~sh
 mkdir -p "$HOME/Tools/fpga"
 cd "$HOME/Tools/fpga"
-DEVEL_REPO=/absolute/path/to/retro-fpga
+DEVEL_REPO=/home/marcio/Projects/emulators/retro-fpga
 scp "marcio@devel:$DEVEL_REPO/rp2040/build/rp2040_bringup.elf" . &&
 scp "marcio@devel:$DEVEL_REPO/scripts/program-rp2040.sh" . &&
 sha256sum rp2040_bringup.elf program-rp2040.sh
@@ -167,13 +169,15 @@ sha256sum rp2040_bringup.elf program-rp2040.sh
 
 Stop if either copy fails. Compare both SHA-256 values with devel. For repeated tests use a fresh run directory to avoid inadvertently loading an old ELF. Copy the loader again whenever it changes.
 
+The commands above are for the default build, with keyboard RX disabled. For Hobbytronics, follow the [matched GPIO18 bundle instructions](rp2040-firmware/04-keyboard-paddles.md#recover-from-an-elfprobe-mismatch) instead. The separate ELF name prevents accidentally loading the default build; the bundle also includes its matching read-only probe.
+
 ~~~sh
 bash program-rp2040.sh --sram rp2040_bringup.elf
 ~~~
 
 The script copies the input to a temporary directory, validates the ELF program headers with Python, extracts the Thumb startup address with bit 0 cleared, checks LOAD ranges including memory size, prints the checksum, resets and halts the target, selects core 0, loads and verifies the ELF, resumes at its startup entry and exits OpenOCD. No flash programming path exists. Check the OpenOCD output and physically observe D1.
 
-Current application: GPIO25 changes state every 200 ms; 400 ms period, 2.5 Hz. Original 500 ms on/off gave 1 Hz. The faster heartbeat was confirmed by the owner after loading the corrected firmware from commit `5fd9d4e`. No FPGA-facing GPIO configured by this application.
+LED-only baseline: GPIO25 changed state every 200 ms. The faster heartbeat was confirmed by the owner after loading the corrected firmware from commit `5fd9d4e`. The current application retains a nonblocking heartbeat while servicing the FPGA.
 
 ### Manual equivalent (diagnostics only)
 

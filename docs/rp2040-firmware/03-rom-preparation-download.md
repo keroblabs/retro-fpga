@@ -10,7 +10,7 @@ For this release all external slot images are absent and intentionally zero-fill
 
 ### Implement a deterministic host gatherer
 
-Proposed Python 3 CLI (to be implemented, not present yet):
+From the repository root, generate the firmware profile with [the host tool](../../rp2040/tools/prepare_rom.py):
     
     python3 rp2040/tools/prepare_rom.py \
         --apple-header emulators/apple_iie/emulator/onboard/apple2rom.h \
@@ -27,7 +27,7 @@ Outputs (generated in ignored build directory, not committed as duplicate ROM as
 
 The host tool must validate complete bytes before publication: generate in temporary directory, validate, publish as a complete output set (or ensure the build treats a failed invocation as unusable and never reuses stale successful output). Build dependency should include generator, header, selected ROM input/profile and manifest; missing/invalid source must fail build rather than silently consuming old generated C. A check or verify mode should recompute outputs without overwriting accepted evidence. Check generated header/array length and CRC at startup (bounds-checked). Host SHA-256 verifies artifact identity; wire protocol has no checksum field—adding one would break the receiver. Do not edit generated C by hand.
 
-Future slot gathering: provide explicit slot manifests with either pre-built binary or assembly source and an optional XA path. Reuse the repository's existing XA host tool `rtl/apple_fpga/rtl_fpga/apple_system/xa_host.c` and `generate_boot_rom.py` approach (host compile only). Match `assembler_to_mem` zero-padded 4 KiB output and source-address convention; require correct slot entry/expansion mapping and byte-parity against desktop export. Reject overlap/reserved slot and overflow. Do not auto-assemble unavailable slots, auto-fetch ROMs or enable any firmware outside the selected profile. Blank slots remain zero. Future profiles may add slot ROMs without changing the six-record transport; per-peripheral IOMEM handler implementation will be separate work. For this milestone implement and test the raw binary slot-gathering utility path using synthetic fixtures, and include an explicit documented entry point for XA integration; actual HDD assembly/services remain disabled.
+Host-only slot gathering is available with `--profile with-slots --slot N=BIN` (repeat per slot). It rejects reserved, duplicate and oversized slots and zero-pads short binaries. Keep those outputs in a separate directory; the firmware build checks that its entire output set matches `basic-no-slots`. Future XA integration should assemble on the host using [the existing XA driver](../../rtl/apple_fpga/rtl_fpga/apple_system/xa_host.c), then pass the binary through the same `--slot` validation. Require byte parity against desktop export and correct slot entry/expansion mapping. No automatic assembly, ROM fetching or HDD service is added by this firmware.
 
 ## 2. Wire envelope: immutable v1 ABI
 
@@ -58,7 +58,7 @@ FPGA maps AUX15 (physical backing 0x100000–0x10FFFF, bank 16) as protected ROM
 
 ## 4. Runtime service
 
-On startup publish only validated immutable generated payload. Register opcode 0x10 in IOMEM. Known opcode receives ACK 0x60, then response status/length, then cursor over byte array. A cursor advance must be associated with exactly one consumed mailbox byte. Keep a pending byte stable across polls; no rewind or retry on ambiguous delivery. Once all data and END consumed, count 57367 bytes including ACK, mark download complete and release service to keyboard. No more bytes until a new valid command. If image invalid, send 0x01 with 00 00 length where safe; no data. A timeout, unexpected reset or partial transmission requires coordinated reset/retry with a fresh cursor at zero (01/02).
+On startup publish only the validated immutable generated payload. IOMEM accepts boot opcode 0x10. The known opcode receives ACK 0x60, then response status/length, then the payload. The cursor advances only when the previous mailbox byte was consumed. Keep a pending byte stable across polls; no rewind or retry on ambiguous delivery. Once all data and END are consumed, count 57367 bytes including ACK, mark download complete and release service to keyboard. If the image is invalid, offer status 0x01 with 00 00 length under normal mailbox flow control. The real boot PROM stops reading after nonzero status, so the first unconsumed length byte leads to a timeout, not a bypass of the mailbox. A timeout, unexpected reset, partial transmission or second boot request on the same RP2040 run requires coordinated reset/retry with a fresh cursor at zero (01/02).
 
 ## 5. Host and end-to-end validation
 

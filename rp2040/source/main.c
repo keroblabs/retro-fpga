@@ -1,26 +1,31 @@
+#include "app.h"
+#include "board_rp2040.h"
+#include "boot-download-v1.h"
+#include "protocol.h"
 #include "pico/stdlib.h"
-#include "hardware/address_mapped.h"
-#include "hardware/structs/timer.h"
+
+_Static_assert(BOOT_DOWNLOAD_V1_LENGTH == ROM_PAYLOAD_SIZE, "unexpected boot stream version");
+
+// Inspect this symbol over SWD; UART RX is reserved for the keyboard.
+firmware_app_t rp2040_firmware;
 
 int main(void)
 {
-    const uint led_pin = PICO_DEFAULT_LED_PIN;
-
-    // The SDK resets TIMER before main(). During single-core SWD bring-up,
-    // core 1 can remain halted. Keep the shared timer running in that case,
-    // while preserving the core 0 debug-pause setting.
-    hw_clear_bits(&timer_hw->dbgpause, TIMER_DBGPAUSE_DBG1_BITS);
-
-    // D1 is dedicated to the RP2040. Do not drive FPGA-facing GPIO.
-    gpio_init(led_pin);
-    gpio_put(led_pin, 0);
-    gpio_set_dir(led_pin, GPIO_OUT);
-
-    for (;;)
-    {
-        gpio_put(led_pin, 1);
-        sleep_ms(200);
-        gpio_put(led_pin, 0);
-        sleep_ms(200);
+    const rom_image_t image = {boot_download_v1, BOOT_DOWNLOAD_V1_LENGTH,
+                               BOOT_DOWNLOAD_V1_CRC32, BOOT_DOWNLOAD_V1_SOURCE_ID};
+    board_init();
+    bool led = true;
+    board_led(led);
+    uint64_t next_led = time_us_64() + 200000u;
+    app_init(&rp2040_firmware, board_spi(), image, board_uart_read, NULL);
+    for (;;) {
+        const uint64_t now = time_us_64();
+        if (now >= next_led) {
+            led = !led;
+            board_led(led);
+            next_led = now + 1000000u;
+        }
+        app_step(&rp2040_firmware, now);
+        tight_loop_contents();
     }
 }

@@ -6,7 +6,7 @@ This is a test-first implementation and operator checklist. Existing Phase 6D ac
 
 Implement Python unit tests and a small portable C/C++ or Python parity harness. Check CLI failure behavior, deterministic files, hashes, no-slot profile, strict input size, source byte parity, blank slots, slot-3 exclusion, LC split, exact payload length and headers, END and no stale output after regeneration fails. Use synthetic data for future supported slot gathering, including negative tests for slot 0/3, duplicates, invalid file/oversize. Compare against existing rom_backing/rom_download_stream code with all slot buffers initialized to zero; avoid rom_firmware_init() which assembles slot 7.
 
-Proposed command (create corresponding tests and ensure they run; not an existing command):
+Run the host generator tests or regenerate the pinned artifacts:
 
     python3 -m unittest discover -s rp2040/tests -p 'test_*.py'
     python3 rp2040/tools/prepare_rom.py --apple-header \
@@ -18,7 +18,7 @@ Record generated manifest and identity of the exact system image, not a dump cop
 
 ## Gate B — Native firmware unit tests
 
-Create independent CMake host test program (no Pico SDK) using the same production C modules and mocked GPIO/time/UART operations. Example intended commands, to be wired by implementation:
+Build the independent CMake host tests (without Pico SDK). These compile the same production C modules, using mocked GPIO/time/UART operations for the unit cases:
 
     cmake -S rp2040/tests -B rp2040/build/host-tests -DCMAKE_BUILD_TYPE=Debug
     cmake --build rp2040/build/host-tests --parallel 4
@@ -51,7 +51,14 @@ Suggested baseline command from repo root (existing CTest names, use appropriate
     cmake --build rp2040/build/rtl-baseline-50350 --parallel 4
     ctest --test-dir rp2040/build/rtl-baseline-50350 -R '^hardware_cpu\.' --output-on-failure
 
-Repeat targeted cases at 100700000 in a separate build directory. The physical default board top is 50350000; verify actual fitted profile. CTest case names for new firmware tests should be explicit e.g. firmware.spi_wire, firmware.iomem, firmware.boot_no_slots, firmware.basic_keyboard_paddles, firmware.reset_retry (proposed). Keep a bounded simulated time for each test, report runtime and first divergence. Run existing system SPI checks separately when helpful; see apple_system/verification/README.md. The one-hour baseline matrix is already accepted; re-run focused tests and expand matrix if RTL changes are separately approved.
+Repeat baseline cases at 100700000 in a separate build directory when needed. The firmware suite is independent of that build and runs both clock profiles by default, using the same integration top, hardware CPU, and SDRAM/VGA pin models. Use an optimized build for the real-clock full boot:
+
+        cmake -S rp2040/tests -B rp2040/build/rtl-tests \
+            -DCMAKE_BUILD_TYPE=Release -DRP2040_TEST_RTL=ON
+        cmake --build rp2040/build/rtl-tests --parallel 4
+        ctest --test-dir rp2040/build/rtl-tests -j 4 --output-on-failure
+
+Use `-DRP2040_RTL_CLOCKS=50350000` to build only the physical board's default profile. Filter CTest with `-R firmware.spi_wire` for a short pin check, `-R firmware.boot_errors` for the malformed-wire cases, or `-R firmware.basic_keyboard_paddles` for a complete coordinated retry and BASIC test. Use `-V` to retain the measured simulated transfer time and paddle readings. The fitted board clock and timing still need independent verification.
 
 ### Pin adapter implementation
 
@@ -102,20 +109,30 @@ Before connecting, confirm orientation, common ground, 3.3 V signaling, no 5 V o
 6. Owner plugs keyboard to Hobbytronics host, types the five commands in [04](04-keyboard-paddles.md) — arithmetic plus four PDL readings — manually on VGA. No scripted input substituted for owner's test. Record result of each line and repeatability; compare simulation reference. If prompt works but typing does not, isolate UART bytes then keyboard selector/pending flag and real Apple strobe. If paddles differ, check exact raw register writes, trigger timing and PREAD loop reference, not an ad hoc offset. Preserve logs.
 7. Repeat one clean coordinated reset and download without power-cycle programming flash. Verify same result. Volatile SRAM programming means power loss discards loaded images; persistent configuration is future approved work. If performing read-only flash preservation checks, follow existing workflow without overwriting originals; no automatic restoration.
 
-## Acceptance record (fill in as work progresses)
+## Acceptance record
+
+Host/simulation evidence from devel, 2026-12-16. These are not measurements on the physical board. Verilator 5.045 devel, CAS 2 and 7812 ns refresh were used for both FPGA clock profiles. Arm GNU 14.2.1 and Pico SDK 2.2.0 (commit `a1438dff1d38bd9c65dbd693f0e5db4b9ae91779`) were used for the two Debug SRAM ELFs.
 
 | Evidence | Result |
 | --- | --- |
-| Firmware and FPGA source revisions, bitstream hash/clock/STA profile | pending |
-| Input ROM/hash, generated payload/hash, slot profile and ELF checksum | pending |
-| Host generator/firmware tests and reference parity | pending |
-| Real RTL wire + BASIC no-slot tests at 50.35 and 100.7 MHz | pending |
+| Source and fitted board evidence | Firmware tested from the implementation working tree over `6762666`; no RTL changes. Fitted bitstream hash, clock and STA pending. |
+| Input ROM and boot profile | `basic-no-slots`; source ROM SHA-256 `c17bc38c75ba96c33a30c688a1efd60144811073423533fe7f8453cdd9457aab`; payload SHA-256 `ec7e4ec85990085880a69a395ba866b7a9d605697622edfd6254926bc00bf724`, CRC32 `a930c3b5`. |
+| Host generator/firmware tests and reference parity | Passed: seven native CTest cases, including Python tests and full byte parity against the desktop producer. ASan/UBSan were not run on devel because the host GCC sanitizer runtimes were not installed. |
+| Real RTL SPI, reset, invalid transfers and full BASIC tests | Passed at both 50.35 and 100.7 MHz (six cases, 13/13 with native cases). Unchanged `hardware_cpu` regression: 3/3 again at 50.35 MHz. |
+| SRAM-only inspection | Both ELFs passed the loader's offline checks: Thumb entry `0x20000001`, all LOAD ranges in SRAM. Default image occupies `0x1361c` bytes in main SRAM including BSS/heap reservations; UART-enabled image `0x138a0`. Both reserve 2 KiB for the core-0 stack and link a single payload. |
+| Original ELF and loader SHA-256 (before the GPIO18 follow-up) | UART off: `5244d9d954b7c5ef3f5105e8565086a02d62c9d0db0717218e50580f07ca6bde`; GPIO29 UART on: `84b063a7a4b951e4b084ec1a57a03221c32ceba7280c28a7477d93b1cd55f833`; loader: `a805dea06ba32b4b2c0e0e8c181a3cedbc2ca565430a05d0751643c5a87ebfa5`. The old ELF hashes do not identify the GPIO18 build below. |
 | GPIO SPI min timing/CS framing and actual Hobbytronics UART settings/pins | pending |
 | Physical bootstrap prompt and observed 0x10/0x60 | pending |
-| Transfer consumed count (57367), elapsed download time, no faults | pending |
-| VGA actual Applesoft prompt, arithmetic result | pending |
-| Raw paddles 128 / 128 / 200 / 100; simulated BASIC PDL reference | pending |
+| Transfer consumed count, elapsed time and faults | In simulation at both clocks: 57,367 bytes and 57,344 AUX15 data writes in 9.867640 simulated seconds, no fault in the successful retry. Full test wall times were about 384 s and 750 s, respectively. Physical transfer timing pending. |
+| Applesoft prompt and arithmetic result | Original ROM reached BASIC in simulation. Observed result `5` in text memory after UART typing, backspace and RETURN. Physical VGA pending. |
+| Raw paddles and simulated BASIC PDL reference | Raw 128 / 128 / 200 / 100; PDL(0..3) = **151 / 151 / 236 / 118** on both clock profiles, twice per channel. |
 | Owner measured PDL(0), PDL(1), PDL(2), PDL(3) and repeat | pending |
-| Coordinated reset rerun and flash preservation status | pending |
+| Coordinated reset and preservation | Full simulated restart passed on both clocks with the same SDRAM contents retained across reset. No board load or flash write was performed; physical rerun and preservation checks pending. |
+
+### GPIO18 keyboard follow-up
+
+The owner reported a physical boot and verified the Hobbytronics ASCII output at 9600 baud, but the prior ELF did not listen on GPIO18. The receive-only PIO build was checked with all 256 data bytes back-to-back, baud mismatch, a false start, and framing/break recovery in a cycle-level test of the assembled PIO program. Ten focused CTest cases passed, including that test, native firmware checks and both unchanged FPGA SPI clocks. To repeat the PIO test in CTest, point `RP2040_TEST_KEYBOARD_PIO_HEADER` at the generated header from the keyboard-enabled build.
+
+The GPIO18 ELF SHA-256 on devel was `9d1d4ffb89412c9d47ced3af16bda33bee5ebaa660aeac4a42921b46e696b603`; the default UART-off ELF was `7db48ff431d87e9a9b59712544ca5ad6f4fcefb1b38dc3b59bae8cad13e3d8c3`. Both passed the loader's offline SRAM checks. Recompute the hash after rebuilding. Actual GPIO18 input, SCK timing and BASIC typing with this ELF have not yet been measured on the board.
 
 Stop when the owner has typed the paddle commands and agrees the observed results establish the hardware baseline. Future XA slots, hard drive, SD, mouse/RTC, native USB host, DMA and SPI-rate optimization are follow-on work, not prerequisites.

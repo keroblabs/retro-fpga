@@ -1,0 +1,419 @@
+#include "app.h"
+#include "boot-download-v1.h"
+#include "protocol.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK(expr) do { if (!(expr)) { \
+    fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr); exit(EXIT_FAILURE); \
+} } while (0)
+
+typedef struct {
+    uint64_t now, cs_changed, sck_changed, mosi_changed;
+    uint32_t minimum;
+    bool cs, sck, mosi, sampling_failed, raw, request, response, key, auto_consume;
+    unsigned preamble, selected, samples, closes, reads;
+    int fail_at;
+    uint16_t tx, last_tx, raw_rx;
+    uint8_t flags, request_data;
+    uint8_t replies[1 + ROM_RESPONSE_SIZE], key_data[KEYBOARD_CAPACITY];
+    unsigned replies_count, key_count;
+    uint8_t pads[5][2];
+    unsigned pad_count;
+    uint8_t uart[128];
+    unsigned uart_read, uart_write;
+} fixture_t;
+
+static void reset_fixture(fixture_t *f, uint32_t minimum)
+{
+    *f = (fixture_t){.cs = true, .minimum = minimum, .fail_at = -1};
+}
+
+static void commit(fixture_t *f)
+{
+    const uint8_t selector = (uint8_t)(f->tx >> 8), data = (uint8_t)f->tx;
+    if (f->raw)
+        return;
+    switch (selector) {
+    case SPI_APL2CTRL:
+        ++f->reads;
+        if (f->flags & SPI_FLAG_REQUEST)
+            f->request = false;
+        break;
+    case SPI_CTRL2APL:
+        CHECK(!f->response && f->replies_count < sizeof(f->replies));
+        f->replies[f->replies_count++] = data;
+        f->response = !f->auto_consume;
+        break;
+    case SPI_KEYBOARD:
+        CHECK(!f->key && f->key_count < sizeof(f->key_data) && data < 0x80);
+        f->key_data[f->key_count++] = data;
+        f->key = true;
+        break;
+    case SPI_POLL:
+        CHECK(data == 0);
+        break;
+    default:
+        CHECK(selector <= SPI_BUTTONS && f->pad_count < 5);
+        f->pads[f->pad_count][0] = selector;
+        f->pads[f->pad_count++][1] = data;
+        break;
+    }
+}
+
+static void drive(void *ctx, spi_pin_t pin, bool level)
+{
+    fixture_t *f = ctx;
+    switch (pin) {
+    case SPI_PIN_CS:
+        if (f->cs == level)
+            break;
+        CHECK(!f->sck && f->now - f->sck_changed >= f->minimum);
+        if (level) {
+            CHECK(f->selected == 14 || f->sampling_failed);
+            CHECK(f->now - f->sck_changed >= f->minimum && !f->mosi);
+            f->preamble = 0;
+            ++f->closes;
+        } else {
+            CHECK(f->preamble == 5 && !f->mosi);
+            f->selected = f->samples = f->tx = 0;
+            f->sampling_failed = false;
+            f->flags = (f->request ? SPI_FLAG_REQUEST : 0) |
+                       (f->response ? SPI_FLAG_RESPONSE : 0) | (f->key ? SPI_FLAG_KEY : 0);
+        }
+        f->cs = level;
+        f->cs_changed = f->now;
+        break;
+    case SPI_PIN_SCK:
+        if (f->sck == level)
+            break;
+        CHECK(f->now - f->sck_changed >= f->minimum);
+        f->sck = level;
+        f->sck_changed = f->now;
+        if (!level)
+            break;
+        CHECK(f->now - f->cs_changed >= f->minimum);
+        CHECK(f->now - f->mosi_changed >= f->minimum);
+        if (f->cs) {
+            CHECK(!f->mosi && ++f->preamble <= 5);
+        } else if (++f->selected <= 13) {
+            CHECK(f->samples == f->selected);
+            f->tx = (uint16_t)((f->tx << 1) | (unsigned)f->mosi);
+            if (f->selected == 13) {
+                f->last_tx = f->tx;
+                commit(f);
+            }
+        } else {
+            CHECK(f->selected == 14 && f->samples == 13 && !f->mosi);
+        }
+        break;
+    case SPI_PIN_MOSI:
+        CHECK(!f->sck);
+        f->mosi = level;
+        f->mosi_changed = f->now;
+        break;
+    }
+}
+
+static bool sample(void *ctx, bool *level)
+{
+    fixture_t *f = ctx;
+    CHECK(!f->cs && !f->sck && f->samples == f->selected && f->samples < 13);
+    CHECK(f->now - f->mosi_changed >= f->minimum);
+    if ((int)f->samples == f->fail_at) {
+        f->sampling_failed = true;
+        return false;
+    }
+    uint8_t data = SPI_UNUSED_REPLY;
+    if (f->samples >= 5 && (f->tx >> (f->samples - 5)) == SPI_APL2CTRL &&
+        (f->flags & SPI_FLAG_REQUEST))
+        data = f->request_data;
+    const uint16_t rx = f->raw ? f->raw_rx : (uint16_t)((f->flags << 8) | data);
+    *level = ((rx >> (12 - f->samples++)) & 1u) != 0;
+    return true;
+}
+
+static void delay(void *ctx, uint32_t us)
+{
+    fixture_t *f = ctx;
+    CHECK(us >= f->minimum);
+    f->now += us;
+}
+
+static spi_bus_t bus(fixture_t *f)
+{
+    static const spi_gpio_ops_t ops = {drive, sample, delay};
+    return (spi_bus_t){&ops, f, f->minimum};
+}
+
+static bool uart_read(void *ctx, uint8_t *byte, uint8_t *errors)
+{
+    fixture_t *f = ctx;
+    if (f->uart_read == f->uart_write)
+        return false;
+    *byte = f->uart[f->uart_read++];
+    *errors = 0;
+    return true;
+}
+
+static void input(fixture_t *f, const char *text)
+{
+    const size_t n = strlen(text);
+    CHECK(n <= sizeof(f->uart) - f->uart_write);
+    memcpy(f->uart + f->uart_write, text, n);
+    f->uart_write += (unsigned)n;
+}
+
+static rom_image_t image(void)
+{
+    return (rom_image_t){boot_download_v1, BOOT_DOWNLOAD_V1_LENGTH,
+                         BOOT_DOWNLOAD_V1_CRC32, BOOT_DOWNLOAD_V1_SOURCE_ID};
+}
+
+static void app_start(firmware_app_t *app, fixture_t *f, rom_image_t rom)
+{
+    reset_fixture(f, 2);
+    app_init(app, bus(f), rom, uart_read, f);
+}
+
+static void steps(firmware_app_t *app, fixture_t *f, unsigned n)
+{
+    for (unsigned i = 0; i < n; ++i) {
+        const unsigned before = f->closes;
+        app_step(app, f->now);
+        CHECK(f->closes - before <= 1 && f->cs && !f->sck && !f->mosi);
+    }
+}
+
+static void request(fixture_t *f, uint8_t opcode)
+{
+    CHECK(!f->request);
+    f->request = true;
+    f->request_data = opcode;
+}
+
+static void test_wire(void)
+{
+    fixture_t f;
+    const uint8_t bytes[] = {0, 0xff, 0xa5, 0x5a};
+    for (unsigned period = 2; period <= 5; period += 3) {
+        reset_fixture(&f, period);
+        f.raw = true;
+        const spi_bus_t io = bus(&f);
+        for (unsigned flags = 0; flags < 8; ++flags) {
+            const uint8_t data = bytes[flags % 4];
+            f.raw_rx = (uint16_t)((flags << 8) | data);
+            spi_reply_t reply;
+            CHECK(spi_bitbang_frame(&io, SPI_POLL, bytes[(flags + 1) % 4], &reply));
+            CHECK(reply.flags == flags && reply.data == data);
+            CHECK(f.cs && !f.sck && !f.mosi && f.now - f.cs_changed >= period);
+            CHECK(f.last_tx == ((SPI_POLL << 8) | bytes[(flags + 1) % 4]));
+        }
+        spi_reply_t reply;
+        f.raw_rx = 0x1fa5;
+        CHECK(spi_bitbang_frame(&io, 0x1f, 0x5a, &reply));
+        CHECK(reply.flags == 0x1f && reply.data == 0xa5 && f.last_tx == 0x1f5a);
+        f.fail_at = 9;
+        CHECK(!spi_bitbang_frame(&io, SPI_CTRL2APL, 0xa5, &reply));
+        CHECK(f.cs && !f.sck && !f.mosi && f.selected == 9);
+        spi_bus_t too_fast = io;
+        too_fast.half_period_us = 1;
+        CHECK(!spi_bitbang_frame(&too_fast, SPI_POLL, 0, &reply));
+        CHECK(!spi_bitbang_frame(&io, 32, 0, &reply));
+        CHECK(f.closes == 10);
+    }
+}
+
+static void test_mailbox(void)
+{
+    firmware_app_t app;
+    fixture_t f;
+    app_start(&app, &f, image());
+    f.raw = true;
+    steps(&app, &f, 1); // constant low before configuration
+    f.raw_rx = 0x1fff;
+    steps(&app, &f, 1); // constant high is not a valid link either
+    CHECK(app.diag.invalid_frames == 2 && app.diag.stage == APP_WAIT_BOOT);
+    f.raw = false;
+    f.now += UINT64_C(3600000000); // idle has no timeout
+    steps(&app, &f, 1);
+    CHECK(f.reads == 0 && f.replies_count == 0);
+
+    request(&f, 0x10);
+    steps(&app, &f, 1);
+    f.request = false; // no advertised byte on the selector-zero frame
+    steps(&app, &f, 1);
+    CHECK(f.reads == 1 && app.iomem.commands == 0 && f.replies_count == 0);
+    const uint8_t unknown[] = {0xff, 0x00};
+    for (unsigned i = 0; i < sizeof(unknown); ++i) {
+        request(&f, unknown[i]);
+        steps(&app, &f, 4);
+        CHECK(f.replies_count == i + 1 && f.replies[i] == 0x55);
+        CHECK(app.iomem.command == unknown[i] && app.iomem.accepted == 1 && !app.iomem.consumed);
+        steps(&app, &f, 12);
+        CHECK(f.replies_count == i + 1 && !app.iomem.consumed && f.response);
+        f.response = false;
+        steps(&app, &f, 2);
+        CHECK(app.iomem.consumed == 1 && app.iomem.phase == IOMEM_IDLE);
+    }
+    CHECK(f.pad_count == 0 && app.diag.boot_attempts == 0);
+}
+
+static void finish_boot(firmware_app_t *app, fixture_t *f)
+{
+    f->auto_consume = true;
+    request(f, IOMEM_BOOT_DOWNLOAD);
+    steps(app, f, 7);
+    CHECK(app->diag.stage == APP_DOWNLOADING && f->replies_count == 0);
+    const uint8_t pads[][2] = {{3, 0x80}, {4, 0x80}, {6, 0xc8}, {7, 0x64}, {8, 0}};
+    CHECK(f->pad_count == 5 && memcmp(f->pads, pads, sizeof(pads)) == 0);
+    for (unsigned i = 0; i < 2 * sizeof(f->replies) + 10 && app->diag.stage == APP_DOWNLOADING; ++i)
+        steps(app, f, 1);
+}
+
+static void test_boot(void)
+{
+    const rom_image_t rom = image();
+    CHECK(rom_download_validate(&rom));
+    uint8_t b;
+    CHECK(!rom_download_byte(&rom, true, ROM_RESPONSE_SIZE, &b));
+    CHECK(!rom_download_byte(&rom, true, UINT32_MAX, &b));
+    CHECK(!rom_download_byte(&rom, false, 3, &b));
+    CHECK(!rom_download_validate(&(rom_image_t){rom.payload, rom.length - 1, rom.crc32, 0}));
+    CHECK(!rom_download_validate(&(rom_image_t){rom.payload, rom.length, rom.crc32 ^ 1, 0}));
+
+    firmware_app_t app;
+    fixture_t f;
+    app_start(&app, &f, rom);
+    input(&f, "ignored\r\n");
+    finish_boot(&app, &f);
+    CHECK(app.diag.stage == APP_DOWNLOAD_COMPLETE && app.diag.download_us > 9000000);
+    CHECK(app.diag.boot_bytes_consumed == sizeof(f.replies) && f.replies_count == sizeof(f.replies));
+    CHECK(!memcmp(f.replies, "\x60\0\xe0\x13", 4));
+    CHECK(!memcmp(f.replies + 4, rom.payload, rom.length));
+    CHECK(app.iomem.max_latency_us > 0);
+    steps(&app, &f, 2);
+    CHECK(f.key_count == 0 && app.keyboard.suppressed == 9 && app.keyboard.count == 0);
+    request(&f, 0x42);
+    // Drop the recorded full transfer from the fixture, not the application.
+    f.replies_count = 0;
+    steps(&app, &f, 5);
+    CHECK(f.replies_count == 1 && f.replies[0] == IOMEM_UNKNOWN);
+    CHECK(app.diag.boot_bytes_consumed == sizeof(f.replies));
+    request(&f, IOMEM_BOOT_DOWNLOAD);
+    steps(&app, &f, 3);
+    CHECK(app.diag.stage == APP_FAULT && app.diag.fault == APP_FAULT_RESTART);
+    CHECK(f.replies_count == 1);
+
+    app_start(&app, &f, (rom_image_t){0});
+    finish_boot(&app, &f);
+    CHECK(app.diag.stage == APP_FAULT && app.diag.fault == APP_FAULT_IMAGE);
+    CHECK(f.replies_count == 4 && !memcmp(f.replies, "\x60\x01\0\0", 4));
+}
+
+static void test_faults(void)
+{
+    firmware_app_t app;
+    fixture_t f;
+    app_start(&app, &f, image());
+    request(&f, IOMEM_BOOT_DOWNLOAD);
+    steps(&app, &f, 9); // ACK written, consumption delayed
+    CHECK(f.replies_count == 1 && f.response && app.iomem.consumed == 0);
+    f.now = app.iomem.byte_since + IOMEM_BYTE_TIMEOUT_US - 1000;
+    steps(&app, &f, 1);
+    CHECK(app.diag.stage == APP_DOWNLOADING);
+    f.now += 1000;
+    steps(&app, &f, 3);
+    CHECK(app.diag.fault == APP_FAULT_BYTE_TIMEOUT && f.replies_count == 1);
+    CHECK(app.diag.boot_bytes_consumed == 0 && app.iomem.accepted == 1);
+
+    app_start(&app, &f, image());
+    request(&f, IOMEM_BOOT_DOWNLOAD);
+    steps(&app, &f, 8);
+    f.fail_at = 11;
+    steps(&app, &f, 3);
+    CHECK(app.diag.fault == APP_FAULT_WIRE && f.replies_count == 0 && f.sampling_failed);
+    CHECK(f.cs && !f.sck && !f.mosi);
+
+    app_start(&app, &f, image());
+    request(&f, IOMEM_BOOT_DOWNLOAD);
+    steps(&app, &f, 9);
+    f.response = false;
+    request(&f, IOMEM_BOOT_DOWNLOAD);
+    steps(&app, &f, 3);
+    CHECK(app.diag.fault == APP_FAULT_PENDING && f.replies_count == 1 && f.request);
+
+    app_start(&app, &f, image());
+    f.auto_consume = true;
+    request(&f, IOMEM_BOOT_DOWNLOAD);
+    steps(&app, &f, 10);
+    CHECK(f.replies[0] == IOMEM_ACK && app.diag.boot_bytes_consumed == 1);
+    f.now = app.iomem.active_since + IOMEM_BOOT_TIMEOUT_US;
+    app.iomem.byte_since = f.now - 1; // isolate the total deadline
+    steps(&app, &f, 3);
+    CHECK(app.diag.fault == APP_FAULT_BOOT_TIMEOUT && f.replies_count == 1);
+}
+
+static void test_keyboard(void)
+{
+    keyboard_t kbd = {0};
+    const uint8_t raw[] = "aAZ 19:?()+-,'\"\r\n\n\b\x7f\x03\xff\0X\x1b[19~z";
+    for (unsigned i = 0; i + 1 < sizeof(raw); ++i)
+        keyboard_input(&kbd, raw[i], 0, 1000u * i, true);
+    keyboard_input(&kbd, 'X', KEYBOARD_UART_OVERRUN, 100000, true);
+    keyboard_input(&kbd, 'X', KEYBOARD_UART_FRAMING, 101000, true);
+    CHECK(kbd.errors == 2 && kbd.overruns == 1 && kbd.unsupported == 9);
+    const uint8_t clean[] = "AAZ 19:?()+-,'\"\r\r\b\bZ";
+    CHECK(kbd.count == sizeof(clean) - 1);
+    for (unsigned i = 0; i + 1 < sizeof(clean); ++i) {
+        CHECK(keyboard_poll(&kbd, false) && keyboard_front(&kbd) == clean[i]);
+        kbd.in_flight = true;
+        CHECK(!keyboard_poll(&kbd, true));
+    }
+    CHECK(!keyboard_poll(&kbd, false) && kbd.delivered == sizeof(clean) - 1);
+    keyboard_input(&kbd, 0, 0, 200000, true);
+    for (unsigned n = 0; n < KEYBOARD_CAPACITY + 2; ++n)
+        keyboard_input(&kbd, (uint8_t)('0' + n % 10), 0, 230000, true);
+    CHECK(kbd.high_water == KEYBOARD_CAPACITY && kbd.dropped == 2);
+    for (unsigned n = 0; n < KEYBOARD_CAPACITY; ++n) {
+        CHECK(keyboard_poll(&kbd, false) && keyboard_front(&kbd) == '0' + n % 10);
+        kbd.in_flight = true;
+    }
+    CHECK(!keyboard_poll(&kbd, false) && kbd.count == 0);
+
+    firmware_app_t app;
+    fixture_t f;
+    app_start(&app, &f, image());
+    finish_boot(&app, &f);
+    input(&f, "aab\r\n");
+    steps(&app, &f, 2);
+    CHECK(f.key && f.key_count == 1 && app.keyboard.delivered == 0);
+    f.now += 10 * IOMEM_BYTE_TIMEOUT_US;
+    steps(&app, &f, 10);
+    CHECK(f.key_count == 1 && app.diag.stage == APP_DOWNLOAD_COMPLETE);
+    for (unsigned i = 0; i < 4; ++i) {
+        f.key = false;
+        steps(&app, &f, 2);
+    }
+    CHECK(f.key_count == 4 && !memcmp(f.key_data, "AAB\r", 4));
+    CHECK(app.keyboard.delivered == 4 && app.keyboard.count == 0);
+}
+
+int main(int argc, char **argv)
+{
+    static const struct { const char *name; void (*test)(void); } tests[] = {
+        {"wire", test_wire}, {"mailbox", test_mailbox}, {"boot", test_boot},
+        {"faults", test_faults}, {"keyboard", test_keyboard},
+    };
+    CHECK(argc == 2);
+    const bool all = strcmp(argv[1], "all") == 0;
+    bool matched = false;
+    for (unsigned n = 0; n < sizeof(tests) / sizeof(tests[0]); ++n)
+        if (all || strcmp(argv[1], tests[n].name) == 0) {
+            tests[n].test();
+            matched = true;
+        }
+    CHECK(matched);
+    return EXIT_SUCCESS;
+}

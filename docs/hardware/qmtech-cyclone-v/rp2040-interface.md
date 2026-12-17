@@ -46,6 +46,6 @@ The FPGA SPI input CS has a weak pull-up; RP firmware must explicitly establish 
 
 ## Further transport work
 
-Preserve existing Apple IOMEM SPI mailbox ABI at first. RP2040 master, FPGA slave; use the assigned SPI0 group above; agree IRQ and reset/ready as required, with explicit directions. Existing UART GPIO28 TX/GPIO29 RX convention is a firmware choice, not dedicated hardware. Reserve another SPI peripheral or PIO for SD routing and optional parallel/PIO Ethernet FIFO bus. No need to consume JTAG pins. Use documented CDC, synchronized reset, safe output enables, transaction framing and flow control. FPGA and RP2040 clocks independent; no combinational cross-domain multi-bit capture.
+Preserve the Apple IOMEM SPI mailbox ABI. RP2040 master, FPGA slave; use the assigned SPI0 GPIO group above. The optional [Hobbytronics receiver](../../rp2040-firmware/04-keyboard-paddles.md) reads GPIO18 (daughterboard J1 TDO) as an input using PIO because GPIO18 is not a hardware UART RX pin. Do not share that connection with daughterboard JTAG. Reserve another SPI peripheral or PIO for future SD and Ethernet routing. Keep clock-domain crossings synchronized; FPGA and RP2040 clocks are independent.
 
 RP2040 firmware bring-up: UART/timer, communication loopback, keyboard/mouse USB host with powered adapter, SD, then Ethernet. No assumed protocol performance; benchmark. RTC software/network synchronization loses time on power loss unless external retained clock supplied.

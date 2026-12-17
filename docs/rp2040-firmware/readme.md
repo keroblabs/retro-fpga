@@ -2,7 +2,7 @@
 
 **Working branch:** `apple-iie-rp2040-work` (integration baseline: `apple-iie-fpga`).
 **Planning baseline:** `1062b80adef3b4ac860d8a0dd8146ae7217f2bb1`, 2026-12-16.
-**Status:** implementation plan; all new tests and physical acceptance are pending. No tickets are required for this milestone.
+**Status:** firmware implemented and host/simulation verified. Physical acceptance is pending. See the [verification record](05-verification-bringup.md#acceptance-record) and [RP2040 build instructions](../../rp2040/README.md).
 
 ## 1. Objective
 
@@ -10,7 +10,7 @@ Make the QMTECH Cyclone V Apple IIe boot from its own FPGA bootstrap PROM, obtai
 
 Initial firmware paddle settings are PDL0=128, PDL1=128, PDL2=200, PDL3=100. These are exact register settings, not a guarantee that the original ROM's time-counting PDL() routine returns the same numbers. Record the reference BASIC results in simulation before the hardware test (see document 04).
 
-No slot 7 firmware, HDD command handlers, disk image, SD, Ethernet, mouse, RTC, Apple interrupt support, TinyUSB, multicore startup or TimaOS in this milestone. No native hardware SPI or PIO initially. Nothing in the ROM stream may require slot 7 to boot. Other external slots also start empty; future slots are gathered by the host tooling without changing the boot envelope.
+No slot 7 firmware, HDD command handlers, disk image, SD, Ethernet, mouse, RTC, Apple interrupt support, TinyUSB, multicore startup or TimaOS in this milestone. FPGA SPI stays GPIO bitbanged; PIO is used only for the optional GPIO18 keyboard receiver. Nothing in the ROM stream may require slot 7 to boot. Other external slots also start empty; future slots are gathered by the host tooling without changing the boot envelope.
 
 The existing FPGA RTL is the contract. No changes to the Apple MMU/IOU/SPI/CPU/SDRAM/boot PROM are proposed. If a test exposes a hardware defect, stop, reproduce it at the relevant RTL boundary, and review an explicit correction separately. Do not hide RTL problems in firmware or in a simulated FPGA.
 

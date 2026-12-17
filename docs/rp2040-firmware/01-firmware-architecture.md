@@ -8,9 +8,9 @@ The board's existing heartbeat runs on core 0, GPIO25. Preserve the post-SDK tim
 
 Physical FPGA ownership: CPU, IOMEM latches, memory mapping, bootstrap, timing, paddles and keyboard strobe are RTL. RP2040 owns the SPI master, command service, ROM source bytes, keyboard input queue and initial paddle/button values. Apple CPU requests data from RP2040; it writes the downloaded bytes through the actual MMU. RP2040 must not load SDRAM via DMA or preload FPGA ROM backing.
 
-## Proposed code organization
+## Code organization
 
-Keep existing `rp2040/CMakeLists.txt`, `boards/qmtech_rp2040.h`, `source/main.c` and working target name `rp2040_bringup` initially, so SRAM-loading instructions remain valid. Add small modules, not a monolithic main. The names below are implementation targets, not files already present.
+The build keeps the `rp2040_bringup` target and SRAM-loading workflow. The implementation separates board-specific startup from the portable service:
 
 | Proposed file(s) relative to rp2040/ | Responsibility |
 | --- | --- |
@@ -41,11 +41,11 @@ Use these algorithms with plain C interfaces and minimal adaptation; do not fork
 
 1. SDK startup on RP2040: apply timer workaround. Set output latches before output directions: CS high, SCK low, MOSI low, MISO input. Configure GPIO25 LED and verify timer. Leave all other GPIO inputs except confirmed UART pins.
 2. Validate generated ROM metadata (length, format, CRC or equivalent against build manifest; build-time hash required), initialize diagnostics, empty keyboard queue, reset IOMEM state, initialize UART RX if electrically verified. No SPI writes until board is ready. FPGA boot may already be waiting; no separate IRQ/reset/ready link exists. FPGA KEY1 is operator-controlled.
-3. Establish SPI idle and status polls. If FPGA not yet configured/ready, do not assume constant MISO proves anything; require plausible poll plus an actual BOOT_DOWNLOAD request for end-to-end confirmation. Never write on an unqualified electrical interface.
-4. Initialize PDL0..3 and three button bits, spaced by valid SPI frames, before acknowledging BOOT_DOWNLOAD. No UART forwarding before pad initialization. This ordering allows the boot request to remain pending while the RP2040 sets fixed values; none of these selector writes consumes it.
+3. Establish SPI idle and status polls. If the FPGA is not yet configured/ready, do not assume constant MISO proves anything. The firmware requires a plausible poll and a valid selector-0 read of BOOT_DOWNLOAD before writing pad settings. Never operate on an unqualified electrical interface.
+4. Initialize PDL0..3 and three button bits, spaced by valid SPI frames, before acknowledging BOOT_DOWNLOAD. The firmware holds the command in its dispatcher during these writes; it does not reply or forward UART input until pad initialization is finished.
 5. Poll IOMEM; accept opcode 0x10 only and stream reply through the single-byte mailbox. All output uses clear-before-write and consumption checks. The service yields between frames; drain UART into a bounded queue or suppress boot-time typing (explicit policy: do not forward until boot stream completely consumed). Flush pre-BASIC characters at boot completion rather than auto-type anything. Continue processing while Apple is running.
 6. After final END consumption, mark DOWNLOAD_COMPLETE (not BASIC_OK: firmware cannot see the CPU PC). Service keyboard, continue idle mailbox polling, handle unknown commands with 0x55. Only the VGA/manual test proves BASIC reached. Heartbeat is nonblocking; diagnostics must not slow per-frame protocol timing.
-7. On timeout, invalid image, ambiguous transfer or restart while transfer active: latch FAULT, return SPI to idle, stop service transmission (status diagnostic only if known safe). No silent retry, no blind frame replay. Reset both ends together and start from the beginning. Reset behavior below.
+7. On timeout, ambiguous transfer or restart while transfer active: latch FAULT, return SPI to idle, stop service transmission. On invalid image, offer the error envelope under normal mailbox flow control before stopping. No silent retry or blind frame replay; a second BOOT_DOWNLOAD on the same RP2040 run also faults. Reset both ends together and start from the beginning.
 
 Use a single SPI owner. IOMEM download takes priority; keyboard cannot overwrite a pending key. Do not block waiting indefinitely for Apple keyboard consumption; backpressure is normal during BASIC computation. A scheduler pass handles at most a bounded number of frames and drains UART. Avoid printf inside bit clock loops. Keep firmware's diagnostics structured and accessible from SWD even when UART RX is dedicated to the keyboard; optional debug TX only if separately and safely wired. Counters: state, stage, last selector, last status, command, ACK, bytes accepted/consumed, maximum byte latency, frame count, UART input/drop/overrun counts, last error, image ID/hash prefix.
 

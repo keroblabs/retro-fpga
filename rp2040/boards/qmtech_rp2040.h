@@ -6,6 +6,14 @@ pico_board_cmake_set(PICO_PLATFORM, rp2040)
 #define RETRO_QMTECH_RP2040 1
 #define PICO_DEFAULT_LED_PIN 25
 
+#define RETRO_SPI_MISO_PIN 4
+#define RETRO_SPI_CS_PIN 5
+#define RETRO_SPI_SCK_PIN 6
+#define RETRO_SPI_MOSI_PIN 7
+// Daughterboard J1 TDO; receive only, with the JTAG link isolated.
+// RP2040's UART mux on GPIO18 is UART0 CTS, not RX.
+#define RETRO_KEYBOARD_RX_PIN 18
+
 // Physical SWD flash probe: W25Q64, not the W25Q16 shown in the schematic.
 pico_board_cmake_set_default(PICO_FLASH_SIZE_BYTES, (8 * 1024 * 1024))
 #ifndef PICO_FLASH_SIZE_BYTES

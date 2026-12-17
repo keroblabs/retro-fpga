@@ -1,0 +1,17 @@
+.program keyboard_rx
+.define public TICKS_PER_BIT 32
+
+; RX only: WAIT and IN use input base, JMP PIN uses the same GPIO.
+; Right shift, no autopush. Word bits 30:23 are D7:D0, bit 31 is stop.
+.wrap_target
+    wait 1 pin 0           ; Require idle high, including after a break.
+start:
+    wait 0 pin 0 [15]
+    jmp pin start          ; Reject glitches that end before mid-start.
+    set x, 7 [30]          ; Sample D0 at tick 48, then every 32 ticks.
+data_bit:
+    in pins, 1
+    jmp x-- data_bit [30]
+    in pins, 1             ; Stop bit at tick 304, rearm before next start.
+    push noblock           ; Drop newest on full; hardware sets RXSTALL.
+.wrap

@@ -3,11 +3,14 @@
 This is the native Raspberry Pi Pico SDK firmware track of retro-fpga.
 It must build without TimaOS v4.5, host_common, Verilator or Quartus.
 TimaOS remains an independent development track; it is not a dependency
-of the FPGA bring-up. This first executable is a GPIO25 LED heartbeat
-on the QMTECH Cyclone V RP2040 daughterboard. No FPGA-facing GPIO, UART,
-USB host/device, SPI, or storage is configured by the application.
+of the FPGA bring-up. `rp2040_bringup` keeps the GPIO25 heartbeat and
+serves the FPGA bootstrap over GPIO4–7. On a coordinated boot it sets
+the paddles to 128, 128, 200, 100, clears the buttons, and streams the
+pinned project Apple ROM with all external slots blank. It does not
+configure USB or storage, use FPGA DMA, or send keyboard input during boot.
 
-For the complete build, transfer, SWD wiring, timer diagnostics and backup workflow, see [RP2040 workflow](../docs/rp2040-workflow.md).
+See the [firmware design and bring-up guide](../docs/rp2040-firmware/readme.md)
+and the [SWD transfer and backup workflow](../docs/rp2040-workflow.md).
 
 ## Toolchain on the devel Cup
 
@@ -43,9 +46,42 @@ arm-none-eabi-readelf -h -lW rp2040/build/rp2040_bringup.elf
 The SDK board header is `boards/qmtech_rp2040.h` and records the
 actual detected 8 MiB flash. This target is linked using the SDK
 `no_flash` configuration: the ELF is intended to run entirely in SRAM.
-The root .gitignore already excludes build directories.
+The build produces a linker map and generates its ROM artifacts under
+`build/generated` (ignored). It requires Python 3.8+ on the build host;
+no assembler or external ROM download is needed. The firmware keeps one
+57,363-byte const payload in SRAM and uses a 64-byte keyboard queue and a
+2 KiB core-0 stack reservation. There are no dynamic allocations in the
+application. The map and `readelf` output describe the complete SDK and
+application memory footprint.
 
-## First hardware test (Tray)
+## Keyboard and physical bring-up (Tray)
+
+Keyboard RX is **off in the default build**. For the Hobbytronics setup,
+connect its 3.3 V-compatible TX to RP2040 **GPIO18**, with common ground.
+GPIO17 is unused and can be left disconnected. GPIO18 is UART0 CTS, not
+UART0 RX, so the keyboard build uses a receive-only PIO state machine
+at 9600 baud, 8N1. GPIO18 is also daughterboard J1 TDO: do not use that
+JTAG connection while sharing the pin with the keyboard. See the
+[keyboard wiring and qualification procedure](../docs/rp2040-firmware/04-keyboard-paddles.md).
+
+After wiring qualification, build and copy the keyboard ELF, not the
+default ELF from the previous section:
+
+```sh
+cmake -S rp2040 -B rp2040/build/keyboard -DCMAKE_BUILD_TYPE=Debug \
+    -DPICO_SDK_PATH="$PICO_SDK_PATH" -DRP2040_ENABLE_KEYBOARD_UART=ON
+cmake --build rp2040/build/keyboard --parallel 4
+sha256sum rp2040/build/keyboard/rp2040_bringup.elf
+```
+
+For the GPIO18 test on Tray, use the [matched keyboard ELF and probe bundle](../docs/rp2040-firmware/04-keyboard-paddles.md#recover-from-an-elfprobe-mismatch). The default ELF can still boot Applesoft, but cannot receive keys.
+
+`RP2040_KEYBOARD_BAUD` can be set if the measured baud differs. The SPI
+slave runs from the FPGA's nominal 50.35 MHz master clock, while the
+RP2040 drives GPIO6 SCK at **no more than 250 kHz** (2 µs minimum half-period).
+The simulated mailbox download alone takes 9.87 seconds at those minimum
+delays. Board timer rounding and GPIO overhead make the real transfer
+longer. `-DRP2040_SPI_HALF_PERIOD_US=5` selects a slower diagnostic profile.
 
 Do not program flash or use OpenOCD's `program` command. The factory
 flash image is preserved. Transfer the ELF to the Tray using the normal
@@ -69,6 +105,18 @@ and resumes at the ELF startup address. The firmware sets the timer's
 core 1 debug-pause policy after SDK startup.
 No flash programming command is included.
 
+Use the [staged hardware checklist](../docs/rp2040-firmware/05-verification-bringup.md).
+Start with the FPGA at `1ST BOOT - WAIT`. Inspect `rp2040_firmware.diag`,
+`rp2040_firmware.iomem`, and `rp2040_firmware.keyboard` over SWD for frame
+counts, progress, errors and queue statistics. `APP_DOWNLOAD_COMPLETE`
+means the FPGA CPU consumed the stream, not that it reached BASIC.
+If the firmware faults or either processor resets unexpectedly, reset
+both before retrying. Do not resume a partial stream or reprogram flash.
+
+If the BASIC prompt appears but typing is ignored, run the
+[live SWD keyboard probe](../docs/rp2040-firmware/04-keyboard-paddles.md#diagnose-a-running-board-without-reloading-it)
+before resetting or reloading. It separates serial reception from FPGA latch delivery.
+
 ### Debugger timer issue (physically confirmed)
 
 The initial 500 ms application was built on devel with Pico SDK 2.2.0.
@@ -83,7 +131,7 @@ The owner confirmed that the LED then blinked. This correction is volatile. The 
 before entering the SDK runtime, but the owner reported that the LED
 stopped blinking again. Pico SDK 2.2.0's runtime_init.c resets and
 releases peripherals including TIMER before main(), restoring the
-pause bits. Apply the correction at entry to main() instead using
+pause bits. Apply the correction from `board_init()` after `main()` starts, using
 hw_clear_bits(&timer_hw->dbgpause, TIMER_DBGPAUSE_DBG1_BITS).
 This changes only the core 1 pause bit; the core 0 debug policy is
 preserved. This is an RP2040 startup policy, not a portable protocol
@@ -103,34 +151,39 @@ openocd \
 The manual startup address above applies to the original verified ELF;
 use the validated entry from the new ELF if it differs.
 
-The updated application requests 200 ms on and 200 ms off
-(400 ms period, 2.5 Hz). Rebuild, load and physically verify the faster
-heartbeat. The original 500 ms heartbeat was qualified; the combined
-loader's first attempt did not blink; the revised post-SDK startup
-correction and 200 ms heartbeat were physically confirmed by the owner.
-Factory flash preservation recheck remains pending. Do not drive
-FPGA-connected lines during this test.
+The LED-only baseline's revised post-SDK timer correction and 200 ms on,
+200 ms off heartbeat were physically confirmed by the owner. The current
+firmware keeps the same timer fix and a nonblocking heartbeat.
 
-## Development direction
+## Host verification and ROM tooling
 
-1. Establish native GCC/SDK build and volatile LED/timer execution.
-2. Agree safe UART pin ownership with the FPGA and add console output.
-3. Agree SPI master pin mux, IRQ/ready and reset semantics; verify
-   communication against isolated FPGA logic, then the existing IOMEM
-   SPI mailbox ABI.
-4. Implement ROM download and input services; add TinyUSB host only
-   after protected external USB VBUS hardware is ready.
-5. Add storage and other services after interfaces are verified.
+From the repository root, run the generator, reference parity, and portable
+firmware tests without Pico SDK:
 
-Do not bind the FPGA-facing protocol to any particular OS. Keep it
-compatible with existing IOMEM requirements, and keep future portable
-protocol code separate from SDK-specific GPIO/SPI/USB implementation.
-No TimaOS port, FPGA design change, flash write or pin allocation beyond
-the dedicated LED is included in this first bring-up.
+```sh
+cmake -S rp2040/tests -B rp2040/build/host-tests
+cmake --build rp2040/build/host-tests --parallel 4
+ctest --test-dir rp2040/build/host-tests --output-on-failure
+```
 
-Hardware references:
+For real FPGA SPI, boot and BASIC tests, see the
+[Verilator commands and measured reference](../docs/rp2040-firmware/05-verification-bringup.md).
+To exercise the assembled GPIO18 receiver with simulated 8N1 waveforms,
+run `python3 -B rp2040/tests/check_keyboard_rx.py rp2040/build/keyboard/keyboard_rx.pio.h`
+after building the keyboard ELF.
+For a non-writing ROM asset check use `prepare_rom.py --check` with the
+same `--out-dir` and inputs as generation. The optional host-only
+`with-slots` profile accepts `--slot N=BIN` for validated, zero-padded
+binary slot images; use an output directory separate from every firmware
+build. A future host XA path should assemble externally, then pass the
+assembled binary through that same option. The firmware build always
+requires `basic-no-slots`; it never calls XA or adds HDD services.
+
+## Hardware references
+
 - [RP2040 interface](../docs/hardware/qmtech-cyclone-v/rp2040-interface.md)
 - [USB host power](../docs/hardware/qmtech-cyclone-v/usb-host-power.md)
 - [Pico SDK documentation](https://www.raspberrypi.com/documentation/microcontrollers/c_sdk.html)
+- [Verification record](../docs/rp2040-firmware/05-verification-bringup.md#acceptance-record)
 
-Initial SDK/GCC compilation, SRAM ELF inspection and physical 500 ms heartbeat passed per owner evidence. The initial 200 ms loader test did not blink; the revised post-SDK startup correction and faster heartbeat passed per owner confirmation. Flash preservation recheck remains pending.
+
