@@ -24,8 +24,8 @@ This is the normal development cycle for the QMTECH Cyclone V `5CEFA5F23I7` and 
 **FPGA:** Run the pin/constraint preflight, then build the Apple IIe project on devel-rtl:
 
 ```sh
-python3 -B tests/test_apple_iie_quartus.py &&
-	bash scripts/build-cyclonev.sh apple_iie 5CEFA5F23I7
+python3 -B tests/test_apple_iie_quartus.py
+bash scripts/build-cyclonev.sh apple_iie 5CEFA5F23I7
 ```
 
 On success, record the exact remote `artifacts` directory from the printed **On the Tray** command. Review the pin report, PLL clock, timing report and RBF checksum in the printed local **Build artifacts** directory. In particular, check that the reset input `KEY1_RP2040_N` is on R9 for the GPIO3 connection. A successful fit does not by itself establish timing closure. Stop on failure; do not load an older RBF as a substitute.

@@ -220,7 +220,7 @@ Per profile, 491,520 arithmetic address probes cover all sixteen regions,
 both pages, both HIRES states, both character-row enable states, every
 source line, and every word. Six healthy frames exercise 40-column text,
 80-column text with alternate/flash/page 2, double LORES, HGR, DHGR, and
-the `SW_TEXT=1, SW_HIRES=1` bypass combination. Sixteen further frames
+full-screen text with both `SW_TEXT` and `SW_HIRES` set. Sixteen further frames
 enable `SW_MIXED` across every TEXT/HIRES combination and all four
 independent `SW_80COL`/`dhires_enable` combinations,
 using both pages and alternate/flash states. An independent raw-memory

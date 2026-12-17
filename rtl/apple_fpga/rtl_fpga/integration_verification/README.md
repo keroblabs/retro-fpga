@@ -112,7 +112,7 @@ including borders, and retains all prior bus/refresh/sticky-error checks.
 | Case | Scope |
 | --- | --- |
 | video_text | 40/80 columns, both pages, all glyph classes, ALTCHAR, 80STORE page masking |
-| video_graphics | LORES/DLORES, HGR/DHGR, both pages, MIXED40/80, AN3 width inhibit |
+| video_graphics | LORES/DLORES, HGR/DHGR, both pages, MIXED40/80, AN3 width inhibit, TEXT overrides HIRES without clearing its latch |
 | video_live | Exact mid-fetch mode/page splits, active text/HGR writes, CPU read/write scroll |
 | video_dma | Mapped DMA MAIN + direct DMA AUX0 screen writes, mapped mode switch and legacy SPI traffic while halted, CPU resume |
 | video_aux_isolation | CPU and direct DMA writes to AUX1–15 do not affect MAIN/AUX0 video |

@@ -1069,7 +1069,7 @@ Font load_font(Harness& h) {
 // Both Harness and Dma implement the same Apple read/write commands.
 // The latter goes through real SPI and CPU-mapped DMA, not the direct bus.
 // Colour is always enabled for graphics by apple_system. Text forces mono.
-// Keep TEXT/HIRES mutually exclusive for the reference's supported modes.
+// Set a complete mode for each scenario; single-strobe tests drive the bus directly.
 template<typename Bus>
 void apple_mode(Bus& b,const Scenario& s) {
     b.wr(0xc000); // disable 80STORE before explicit page selection
@@ -1257,6 +1257,18 @@ void video_graphics(Harness& h) {
     apple_mode(h,hi);
     advance_video(h,1);
     compare_video(h,font,hi,"80col-an3-inhibits-dhgr");
+
+    // Applesoft's TEXT command does not touch HIRES. With 80COL on and
+    // AN3 high, the same latched settings select 80-column text or HGR.
+    const auto text80=scenario("text80");
+    for(bool text:{true,false}) {
+        h.rd(text?0xc051:0xc050);
+        h.check(bool(h.rd(0xc01a)&0x80)==text,"TEXT latch readback");
+        h.check(h.rd(0xc01d)&0x80,"TEXT strobe changed the HIRES latch");
+        advance_video(h,1);
+        compare_video(h,font,text?text80:hi,
+                      text?"text80-over-latched-hires":"hgr-restored-by-txtclr");
+    }
 }
 
 void live_split(Harness& h,const Font& font,const Scenario& from,const Scenario& to,

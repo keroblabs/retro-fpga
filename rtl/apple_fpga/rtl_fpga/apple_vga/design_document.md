@@ -740,10 +740,9 @@ The [complete wrapper](apple_vga_memory.v) owns that startup qualification
 and exports `cpu_ready` for external CPU reset release. It exposes the
 full 24-bit CPU interface, active-high `cpu_m1`, and SDRAM pins, and takes raw
 `SW_TEXT`, `SW_HIRES`, `SW_MIXED`, `SW_PAGE2`, `SW_ALTCHAR`, `SW_80COL`,
-`dhires_enable` and `color_enable`. After the mixed-mode
-override, effective `SW_TEXT=1` selects `SW_80COL` for 40/80-column width;
-effective `SW_TEXT=0` selects `dhires_enable` for graphics width. Converted
-text (`TEXT=1`, `HIRES=0`) forces the renderer's `color_enable` low.
+`dhires_enable` and `color_enable`. For each fetched line, effective text
+selects `SW_80COL` for 40/80-column width and forces the renderer's
+`color_enable` low. Graphics uses `dhires_enable` for width.
 Request capture, per-bank metadata, and the artifact pipeline carry the
 selected width and colour enable separately.
 
@@ -769,20 +768,17 @@ preventing a second SDRAM fetch during glyph conversion. Reset cancels
 all pending ownership and conversions. Neither stage changes pixel/sync
 pipeline latency or creates another clock domain.
 
-When `SW_MIXED=1`, source lines 160..191 force effective `SW_HIRES=0`
-and `SW_TEXT=1`; all other lines preserve the raw switches. With
-`SW_MIXED=0`, no override occurs. The wrapper uses `fetch_apple_line`
-for this decision before address generation, glyph-row selection,
-text conversion, and width/colour-metadata capture. In particular,
-`dhires_enable=0` and `SW_80COL=1` allow 280-pixel graphics followed by
-80-column text; the opposite settings allow 560-pixel graphics followed
-by 40-column text. Each buffered line retains its selected width.
-The renderer uses the displayed `apple_line` for LORES selection and
-monochrome text output.
-These decisions must be separate because line 160 is prefetched while
-an earlier graphics line is still displayed. The timing mapping is
-`apple_line=(v_count-48)/2` inside the image, so text starts at VGA row
-368 and ends at row 431, with two output rows for each Apple source line.
+The fetcher snapshots the raw switches before requesting the first word of
+each source line. TEXT wins over HIRES; MIXED also selects text on source
+lines 160..191. Otherwise HIRES selects the graphics page, or LORES uses
+the text page. The wrapper uses the captured controls and `fetch_apple_line`
+for addresses, glyph conversion, and mode metadata, without changing
+CPU-visible latches. `dhires_enable=0` and `SW_80COL=1` allow 280-pixel
+graphics followed by 80-column text; the opposite settings allow 560-pixel
+graphics followed by 40-column text. Each line bank retains its selected
+mode and width, so prefetching line 160 does not change earlier rows.
+The timing mapping is `apple_line=(v_count-48)/2` inside the image, so the
+mixed text band covers VGA rows 368..431, with two VGA rows per source line.
 
 The wrapper generates the flash state internally by counting falling edges
 of the registered VGA VSYNC in the master domain. It toggles every 15 frames,

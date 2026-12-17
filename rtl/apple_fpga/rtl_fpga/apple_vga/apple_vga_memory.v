@@ -93,12 +93,12 @@ module apple_vga_memory #(
     assign {line_flash, line_altchar, line_80col, line_page2, line_mixed,
             line_hires, line_text, line_dhires, line_color} = fetch_controls;
     wire                mixed_text = line_mixed && (fetch_apple_line >= 8'd160);
-    wire                fetch_hires = line_hires && !mixed_text;
+    // TEXT overrides HIRES for video only; it does not clear the HIRES latch.
     wire                fetch_text = line_text || mixed_text;
+    wire                fetch_hires = line_hires && !fetch_text;
     wire                fetch_lores = !fetch_text && !fetch_hires;
     wire                translated_dhires_enable = fetch_text ? line_80col : line_dhires;
-    wire                translated_color_enable = (fetch_text && !fetch_hires) ?
-                                                    1'b0 : line_color;
+    wire                translated_color_enable = !fetch_text && line_color;
 
     assign cpu_ready = reset_n && phase_enabled;
 
@@ -163,7 +163,7 @@ module apple_vga_memory #(
         .fetch_word         (fetch_word),
         .SW_PAGE2           (line_page2),
         .SW_HIRES_eff       (fetch_hires),
-        .SW_TEXT_eff        (fetch_text && !fetch_hires),
+        .SW_TEXT_eff        (fetch_text),
         .video_logical_addr (translated_address),
         .video_char_line    (video_char_line)
     );

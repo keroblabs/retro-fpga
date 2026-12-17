@@ -89,8 +89,8 @@ Tests explicitly use the provided [character ROM](charmap.hex).
 
 | Input | Meaning |
 |---|---|
-| `SW_TEXT`, `SW_HIRES` | Text conversion only for `1,0`; LORES for `0,0`; otherwise raw bitmap data |
-| `SW_MIXED` | On Apple lines 160..191, force effective `SW_HIRES=0`, `SW_TEXT=1`; otherwise preserve both inputs |
+| `SW_TEXT`, `SW_HIRES` | TEXT wins when set; otherwise HIRES selects raw bitmap data, or LORES when both are clear |
+| `SW_MIXED` | Force text on Apple lines 160..191, regardless of HIRES |
 | `SW_PAGE2` | Select the second Apple text/LORES or HIRES page |
 | `SW_ALTCHAR` | Character-ROM bank selection, captured with each request |
 | `SW_80COL` | Width when effective `SW_TEXT=1`: `0` selects 40 text columns, `1` selects 80 |
@@ -101,22 +101,18 @@ Tests explicitly use the provided [character ROM](charmap.hex).
 | `cpu_rw`, `cpu_wdata` | Selected CPU phase: `1` reads a byte, `0` writes a byte |
 | `cpu_m1` | Active high selects instruction reads; low selects data reads; writes always use data and invalidate both caches |
 
-Supply the raw soft-switch inputs. The wrapper applies mixed mode to
-`fetch_apple_line` for memory addressing, glyph conversion, width, and colour
-metadata. The VGA renderer applies it independently to the displayed
-Apple line, so prefetching text cannot change the preceding graphics rows.
+Supply the raw soft-switch inputs. The fetcher snapshots them at the start
+of each source line. The wrapper resolves TEXT and MIXED against
+`fetch_apple_line` before selecting addresses, glyph conversion, width, and
+colour. It does not change the HIRES latch used for status and CPU banking:
+`$C051` alone selects text, and `$C050` restores the latched graphics mode.
 With the 48-row top border and 2x vertical scaling, Apple line 160 starts
 at VGA row 368; the four text rows occupy VGA rows 368..431 inclusive.
-`SW_MIXED=0` preserves the input modes throughout all 192 source lines.
-The effective text switch selects `SW_80COL` or `dhires_enable` before
-request metadata is captured. For example, with `SW_TEXT=0`, `SW_HIRES=1`,
+For example, with `SW_TEXT=0`, `SW_HIRES=1`,
 `SW_MIXED=1`, `dhires_enable=0`, and `SW_80COL=1`, lines 0..159 use
 280-pixel HIRES and lines 160..191 use 80-column text. Each buffered line
-retains its own width while later lines are prefetched. The standalone
-`apple_vga` interface still receives the selected width as `dhires_enable`
-response metadata.
-All inputs must be synchronous to `clk`. Keep fetch-related controls stable
-for each request and both enables consistent across a source line.
+retains its own mode while later lines are prefetched. All inputs must be
+synchronous to `clk`.
 
 The wrapper generates `flash_clk` internally from the falling edge of
 the registered VGA VSYNC. It toggles every 15 frames, giving a complete
@@ -150,7 +146,8 @@ It snapshots text/HIRES, alternate-character, flash, and character-row
 controls at the first request edge, and waits for `video_data_valid_in`.
 The response may arrive on that first edge or later.
 
-For text (`SW_TEXT=1`, `SW_HIRES=0`), four consecutive synchronous
+The wrapper supplies mutually exclusive effective text and HIRES controls.
+For effective text (`SW_TEXT=1`, `SW_HIRES=0`), four consecutive synchronous
 ROM reads convert AUX, MAIN, AUX+1, and MAIN+1 in that order. The original
 12-bit ROM address equation is preserved. A final drain cycle captures
 the fourth ROM result; the complete packed output and a one-clock
@@ -253,16 +250,12 @@ until reset. Outstanding requests drain before frame restart.
 
 ## LORES Selection
 
-Connect `SW_TEXT`, `SW_HIRES`, and `SW_MIXED`. Native LORES is
-selected only when both effective text/hires controls are low; any other
-combination retains the existing bitmap/monochrome/HGR/DHGR path and its
-original palette.
-In the mixed text band, the renderer selects monochrome packed glyph
-pixels. A standalone memory provider must apply the same line-160 override
-to its requested addresses and glyph conversion using `fetch_apple_line`;
-the complete wrapper already implements this.
-The inputs use the `clk` domain and are sampled on `pixel_ce`, with the
-same three-stage output pipeline as RGB, sync, and display-enable.
+Native LORES is selected only when neither effective text nor HIRES is
+active. A standalone memory provider derives `fetch_lores`, the requested
+address, and the conversion from the same fetched-line controls; the
+complete wrapper already does this. The renderer replays the mode stored
+with each line bank, using the same output pipeline as RGB, sync, and
+display-enable.
 
 LORES keeps the packed byte order above. Each byte's bits `3:0` select
 the upper block colour and bits `7:4` the lower block colour. The displayed

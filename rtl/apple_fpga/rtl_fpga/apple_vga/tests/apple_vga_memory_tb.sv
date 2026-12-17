@@ -193,17 +193,16 @@ module apple_vga_memory_tb #(
                 memory_byte(physical_address + 24'd1), memory_byte(physical_address)};
     endfunction
 
-    function automatic bit hires_line(input int line_number);
-        return sw_hires && !(sw_mixed && line_number >= 160);
+    function automatic bit text_line(input int line_number);
+        return sw_text || (sw_mixed && line_number >= 160);
     endfunction
 
-    function automatic bit text_line(input int line_number);
-        return (sw_text && !sw_hires) || (sw_mixed && line_number >= 160);
+    function automatic bit hires_line(input int line_number);
+        return sw_hires && !text_line(line_number);
     endfunction
 
     function automatic bit wide_line(input int line_number);
-        if (sw_text || (sw_mixed && line_number >= 160)) return sw_80col;
-        return dhires_enable;
+        return text_line(line_number) ? sw_80col : dhires_enable;
     endfunction
 
     function automatic [31:0] rendered_word(input bit [31:0] raw_word, input int line_number);
@@ -298,7 +297,8 @@ module apple_vga_memory_tb #(
                 if (dut.translated_address != video_address(int'(dut.fetch_apple_line), int'(dut.fetch_word),
                     sw_page2, hires_line(int'(dut.fetch_apple_line))) ||
                     dut.video_char_line != (text_line(int'(dut.fetch_apple_line)) ? dut.fetch_apple_line[2:0] : 3'd0))
-                    $fatal(1, "mixed address/glyph-row mismatch at Apple line %0d", dut.fetch_apple_line);
+                    $fatal(1, "video address/glyph-row mismatch at Apple line %0d (TEXT=%0b HIRES=%0b MIXED=%0b)",
+                        dut.fetch_apple_line, sw_text, sw_hires, sw_mixed);
                 expected_rendered = rendered_word(expected_raw, int'(dut.fetch_apple_line));
                 if (sw_mixed && dut.fetch_apple_line == 160 && dut.fetch_word == 0 &&
                     dut.u_vga.apple_line < 160) boundary_prefetches++;
@@ -400,7 +400,7 @@ module apple_vga_memory_tb #(
                         $fatal(1, "wrapper frame/CPU period mismatch");
                     if (frames_checked == 0) begin
                         if (requests != 3840 || raw_results != 3840 || rendered_results != 3840 || pending ||
-                            rom_reads != ((sw_text && !sw_hires) ? 15360 : (sw_mixed ? 2560 : 0)))
+                            rom_reads != (sw_text ? 15360 : (sw_mixed ? 2560 : 0)))
                             $fatal(1, "incomplete wrapper transaction/ROM counts: requests=%0d raw=%0d rendered=%0d ROM=%0d",
                                 requests, raw_results, rendered_results, rom_reads);
                         if (mixed_pixel_checks != (sw_mixed ? 560 * 64 : 0) ||
@@ -515,7 +515,7 @@ module apple_vga_memory_tb #(
                 frames_checked, raw_results, rendered_results, rom_reads, cpu_misses, refreshes,
                 maximum_refresh_gap, largest_fill_time, 800 * PIXEL_DIV);
             if (scenario < SCENARIOS - 1) begin
-                if (sw_text && !sw_hires) wait (dut.u_text.char_rom_rden);
+                if (sw_text) wait (dut.u_text.char_rom_rden);
                 else wait (dut.u_adapter.video_owned);
                 @(negedge clk);
                 reset_n = 0;
