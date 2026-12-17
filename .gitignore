@@ -28,3 +28,6 @@ emulators/apple_iie/images/discs/
 /cmake/build/
 /rtl/apple_fpga/rtl_archive/obj_dir/
 /rtl/apple_fpga/rtl_fpga/obj_dir/
+
+rtl/apple_fpga/rtl_fpga/phase6d-regression.log
+tests/__pycache__/
