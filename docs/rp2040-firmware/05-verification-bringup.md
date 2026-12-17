@@ -102,8 +102,8 @@ FPGA bitstream: use known matching apple-iie-fpga baseline and exact build artif
 Before connecting, confirm orientation, common ground, 3.3 V signaling, no 5 V on logic, confirmed Hobbytronics UART, loaded power and no backfeed. Power off while changing wiring. FPGA JTAG and RP2040 SWD use separate FT232H adapters on the new rig; existing old single-adapter workflow says disconnect the alternate harness. Use only one programming operation at a time until both adapters are uniquely enumerated/selected by serial or safe physical separation. Do not guess which FT232H is active; if tools cannot distinguish, disconnect the unused adapter on the host (safe target signals, power off before changing target wiring). Keep known-good flash backups untouched.
 
 1. Load matching FPGA into SRAM using Tray. Leave RP2040 in known idle/safe state; observe VGA `1ST BOOT - WAIT`. If absent, resolve FPGA bring-up (clock/PLL, SDRAM, video, CPU) first. No firmware transport can fix missing bootstrap execution.
-2. Check RP2040 SRAM load/heartbeat using previously qualified workflow; physically confirm timer works. Ensure new firmware starts from idle, verify CS/SCK/MOSI initial state. Validate Hobbytronics ASCII in isolation if possible (UART scope/capture, key character and polarity check). Keep keyboard silent for boot.
-3. Copy exact ELF and loader from devel to Tray using owner-confirmed DEVEL_REPO path via SCP; compare SHA-256 to build outputs. Use `bash program-rp2040.sh --sram rp2040_bringup.elf`. Never use OpenOCD flash program/erase commands. Start a fresh coordinated reset/boot if prior attempt was active; reload RP2040 while FPGA reset or known waiting with fresh command, keep bus idle through reset, ensure pads initialized again.
+2. Validate Hobbytronics ASCII in isolation if possible (UART scope/capture, key character and polarity check). Keep the keyboard silent during boot.
+3. Use the [checksum-matched GPIO18 bundle](04-keyboard-paddles.md#recover-from-an-elfprobe-mismatch) on Tray. With the FPGA already loaded, hold FPGA KEY1 in reset while the SRAM loader loads, verifies, and resumes the RP2040. Release KEY1 after the loader succeeds, and check the RP2040 heartbeat and VGA prompt. Do not power-cycle after the load or use any flash program/erase command.
 4. Initial transport evidence: logic analyzer or scope capture CS-high five pulses, CS-low thirteen payload plus one trailing, nominal maximum 250 kHz and measured min setup/hold, MISO flags and first opcode/ACK. Full boot service may take tens of seconds; observe progress counters rather than repeatedly resetting. If errors, compare exact expected waveform; try known slower diagnostic rate only after coordinated reset. Record state, last flags/selector, byte index and timeout.
 5. Observe full download completion on RP2040 and VGA transition to actual Apple ROM/BASIC prompt. Photograph/capture display; verify no disk boot attempted and no slot 7 service. A hung screen after bytes sent is not success; inspect CPU ROM handoff via simulation and correlate fresh transfer evidence.
 6. Owner plugs keyboard to Hobbytronics host, types the five commands in [04](04-keyboard-paddles.md) — arithmetic plus four PDL readings — manually on VGA. No scripted input substituted for owner's test. Record result of each line and repeatability; compare simulation reference. If prompt works but typing does not, isolate UART bytes then keyboard selector/pending flag and real Apple strobe. If paddles differ, check exact raw register writes, trigger timing and PREAD loop reference, not an ad hoc offset. Preserve logs.
@@ -111,7 +111,7 @@ Before connecting, confirm orientation, common ground, 3.3 V signaling, no 5 V o
 
 ## Acceptance record
 
-Host/simulation evidence from devel, 2026-12-16. These are not measurements on the physical board. Verilator 5.045 devel, CAS 2 and 7812 ns refresh were used for both FPGA clock profiles. Arm GNU 14.2.1 and Pico SDK 2.2.0 (commit `a1438dff1d38bd9c65dbd693f0e5db4b9ae91779`) were used for the two Debug SRAM ELFs.
+Host/simulation evidence from devel, 2026-12-16. Owner-reported Tray results are identified separately below. Verilator 5.045 devel, CAS 2 and 7812 ns refresh were used for both FPGA clock profiles. Arm GNU 14.2.1 and Pico SDK 2.2.0 (commit `a1438dff1d38bd9c65dbd693f0e5db4b9ae91779`) were used for the two Debug SRAM ELFs.
 
 | Evidence | Result |
 | --- | --- |
@@ -121,18 +121,20 @@ Host/simulation evidence from devel, 2026-12-16. These are not measurements on t
 | Real RTL SPI, reset, invalid transfers and full BASIC tests | Passed at both 50.35 and 100.7 MHz (six cases, 13/13 with native cases). Unchanged `hardware_cpu` regression: 3/3 again at 50.35 MHz. |
 | SRAM-only inspection | Both ELFs passed the loader's offline checks: Thumb entry `0x20000001`, all LOAD ranges in SRAM. Default image occupies `0x1361c` bytes in main SRAM including BSS/heap reservations; UART-enabled image `0x138a0`. Both reserve 2 KiB for the core-0 stack and link a single payload. |
 | Original ELF and loader SHA-256 (before the GPIO18 follow-up) | UART off: `5244d9d954b7c5ef3f5105e8565086a02d62c9d0db0717218e50580f07ca6bde`; GPIO29 UART on: `84b063a7a4b951e4b084ec1a57a03221c32ceba7280c28a7477d93b1cd55f833`; loader: `a805dea06ba32b4b2c0e0e8c181a3cedbc2ca565430a05d0751643c5a87ebfa5`. The old ELF hashes do not identify the GPIO18 build below. |
-| GPIO SPI min timing/CS framing and actual Hobbytronics UART settings/pins | pending |
-| Physical bootstrap prompt and observed 0x10/0x60 | pending |
+| GPIO SPI min timing/CS framing and actual Hobbytronics UART settings/pins | Owner reported working 9600-baud Hobbytronics input on GPIO18. SPI waveform measurements pending. |
+| Physical bootstrap prompt and observed 0x10/0x60 | Owner reported successful coordinated boot. Bootstrap prompt and wire-level 0x10/0x60 capture not recorded for this run. |
 | Transfer consumed count, elapsed time and faults | In simulation at both clocks: 57,367 bytes and 57,344 AUX15 data writes in 9.867640 simulated seconds, no fault in the successful retry. Full test wall times were about 384 s and 750 s, respectively. Physical transfer timing pending. |
-| Applesoft prompt and arithmetic result | Original ROM reached BASIC in simulation. Observed result `5` in text memory after UART typing, backspace and RETURN. Physical VGA pending. |
+| Applesoft prompt, keyboard and arithmetic result | Owner confirmed boot, keyboard input and successful `PRINT 2+3` on Tray. The simulation also verified the arithmetic result `5`. |
 | Raw paddles and simulated BASIC PDL reference | Raw 128 / 128 / 200 / 100; PDL(0..3) = **151 / 151 / 236 / 118** on both clock profiles, twice per channel. |
-| Owner measured PDL(0), PDL(1), PDL(2), PDL(3) and repeat | pending |
-| Coordinated reset and preservation | Full simulated restart passed on both clocks with the same SDRAM contents retained across reset. No board load or flash write was performed; physical rerun and preservation checks pending. |
+| Physical paddle commands | Owner confirmed `PDL(0)` through `PDL(3)` all worked on Tray. Exact readings and repeat results were not reported. |
+| Coordinated reset and preservation | Full simulated restart passed on both clocks. Owner reported a successful coordinated SRAM load on Tray; repeat and flash preservation checks pending. |
 
 ### GPIO18 keyboard follow-up
 
 The owner reported a physical boot and verified the Hobbytronics ASCII output at 9600 baud, but the prior ELF did not listen on GPIO18. The receive-only PIO build was checked with all 256 data bytes back-to-back, baud mismatch, a false start, and framing/break recovery in a cycle-level test of the assembled PIO program. Ten focused CTest cases passed, including that test, native firmware checks and both unchanged FPGA SPI clocks. To repeat the PIO test in CTest, point `RP2040_TEST_KEYBOARD_PIO_HEADER` at the generated header from the keyboard-enabled build.
 
-The GPIO18 ELF SHA-256 on devel was `9d1d4ffb89412c9d47ced3af16bda33bee5ebaa660aeac4a42921b46e696b603`; the default UART-off ELF was `7db48ff431d87e9a9b59712544ca5ad6f4fcefb1b38dc3b59bae8cad13e3d8c3`. Both passed the loader's offline SRAM checks. Recompute the hash after rebuilding. Actual GPIO18 input, SCK timing and BASIC typing with this ELF have not yet been measured on the board.
+The GPIO18 ELF SHA-256 on devel was `9d1d4ffb89412c9d47ced3af16bda33bee5ebaa660aeac4a42921b46e696b603`; the default UART-off ELF was `7db48ff431d87e9a9b59712544ca5ad6f4fcefb1b38dc3b59bae8cad13e3d8c3`. Both passed the loader's offline SRAM checks. Recompute the hash after rebuilding.
+
+On 2026-12-17 the owner reported that the `tray-gpio18` bundle worked on Tray: load the FPGA first, hold FPGA KEY1 during the RP2040 SRAM load, then release KEY1 after the loader completes. Boot and keyboard input worked without running the standalone SWD probe. The owner confirmed the arithmetic and all four paddle commands worked on the board. SPI timing and exact physical paddle values were not recorded.
 
 Stop when the owner has typed the paddle commands and agrees the observed results establish the hardware baseline. Future XA slots, hard drive, SD, mouse/RTC, native USB host, DMA and SPI-rate optimization are follow-on work, not prerequisites.

@@ -17,7 +17,9 @@ The owner verified that his Hobbytronics board sends ASCII at 9600 baud and sele
 
 GPIO18 is TDO on the [daughterboard J1 header](../hardware/qmtech-cyclone-v/rp2040-interface.md), not on the Cyclone V core's independent JTAG header. With power off, verify which header is wired and isolate daughterboard J1 from any JTAG cable that also drives GPIO18. RP2040 programming still uses JP4 SWD. Never connect two outputs together. Check that the serial output at GPIO18 is 3.3 V-compatible and idle high; a 5 V output needs level conversion. USB VBUS supplies the Hobbytronics keyboard port, not the serial pin; see the [USB power notes](../hardware/qmtech-cyclone-v/usb-host-power.md).
 
-The receiver expects 9600 baud, 8 data bits, no parity, one stop bit, idle high, and no flow control. After wiring qualification, use [the keyboard-enabled ELF](../../rp2040/README.md#keyboard-and-physical-bring-up-tray). At GPIO18 expect about 104 µs per bit and ordinary ASCII. If the signal reaches the pin but no keys appear, use the probe below after the BASIC prompt.
+The receiver expects 9600 baud, 8 data bits, no parity, one stop bit, idle high, and no flow control. After wiring qualification, use [the keyboard-enabled ELF](../../rp2040/README.md#keyboard-and-physical-bring-up-tray). At GPIO18 expect about 104 µs per bit and ordinary ASCII.
+
+**Confirmed on Tray (2026-12-17):** load the FPGA first, then hold FPGA KEY1 while loading the matching `tray-gpio18` keyboard ELF into RP2040 SRAM. Release KEY1 after the loader verifies and resumes core 0. The owner reported successful boot and keyboard input without running the probe. Use the probe below only if typing fails at the BASIC prompt.
 
 ### Diagnose a running board without reloading it
 
@@ -74,7 +76,7 @@ Proceed only if all three checks pass. The bundled probe can recheck the running
 bash program-rp2040.sh --sram rp2040-keyboard.elf
 ```
 
-At the new Applesoft `]` prompt, try the keyboard. If still silent, run `openocd -f keyboard-probe.cfg` from the same directory and save the `BEFORE`/`AFTER` lines. If the code still mismatches after a verified load, save the loader's hash/verify output and the probe's first differing SRAM address and bytes. Do not bypass the identity check.
+At the new Applesoft `]` prompt, try the keyboard. If typing works, skip the probe. If still silent, run `openocd -f keyboard-probe.cfg` from the same directory and save the `BEFORE`/`AFTER` lines. If the code still mismatches after a verified load, save the loader's hash/verify output and the probe's first differing SRAM address and bytes. Do not bypass the identity check.
 
 ## 2. Keyboard software
 
@@ -106,7 +108,7 @@ Set selector 8 data 00 (no buttons pressed). No writes to selector 5 except stat
 
 **PDL() is a measurement, not a direct register read.** The bundled Apple ROM at $FB1E starts measurement then loops on $C064 indexed by paddle number. For a high sense bit, the repeated LDA absolute,X/BPL-not-taken/INY/BNE-taken path is nominally 11 CPU cycles; FPGA timer advances every 13. Initial approximation raw * 13/11 suggests PDL(0) and PDL(1) ~151, PDL(2) ~236, PDL(3) ~118, subject to trigger/loop phases and real CPU clock/behavior. These are engineering estimates, not pass/fail golden numbers. Confirm by exercising actual Applesoft ROM and actual hardware CPU simulation with production firmware; capture exact expected counts for each profile. If values differ from desired raw settings, do not silently recalibrate firmware or alter the RTL timer. First establish reproducible agreement between simulation and physical behavior; discuss calibration separately if needed. Reference for PREAD: [Inside the Apple IIe, monitor subroutine table](https://vintageapple.org/apple_ii/pdf/Inside_The_Apple_IIe_1985.pdf#page=86).
 
-The [verification record](05-verification-bringup.md#acceptance-record) gives the measured BASIC reference of **151 / 151 / 236 / 118** at both simulated clocks. The physical board readings are still pending.
+The [verification record](05-verification-bringup.md#acceptance-record) gives the measured BASIC reference of **151 / 151 / 236 / 118** at both simulated clocks. The owner confirmed all four `PDL()` commands worked on the physical board; exact physical readings were not reported.
 
 ## 4. Manual owner acceptance
 

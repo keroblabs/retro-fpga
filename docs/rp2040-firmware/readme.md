@@ -2,7 +2,7 @@
 
 **Working branch:** `apple-iie-rp2040-work` (integration baseline: `apple-iie-fpga`).
 **Planning baseline:** `1062b80adef3b4ac860d8a0dd8146ae7217f2bb1`, 2026-12-16.
-**Status:** firmware implemented and host/simulation verified. Physical acceptance is pending. See the [verification record](05-verification-bringup.md#acceptance-record) and [RP2040 build instructions](../../rp2040/README.md).
+**Status:** firmware implemented and host/simulation verified. On Tray, the owner confirmed boot, Hobbytronics keyboard input, `PRINT 2+3` and all four `PDL()` commands using the GPIO18 SRAM build. Exact physical paddle readings were not reported. See the [verification record](05-verification-bringup.md#acceptance-record) and [RP2040 build instructions](../../rp2040/README.md).
 
 ## 1. Objective
 
