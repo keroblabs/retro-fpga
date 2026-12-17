@@ -95,6 +95,7 @@ for bus, nums in {
         check(pins[f"{bus}[{bit}]"] == mapping["J3", number], f"{bus}[{bit}]: DB DAC mismatch")
 for name, header_name, number in (
     ("VGA_HSYNC_N", "J3", 44), ("VGA_VSYNC_N", "J3", 43),
+    ("KEY1_RP2040_N", "J2", 43),
     ("spi_miso", "J2", 42), ("spi_cs", "J2", 41),
     ("spi_clk", "J2", 40), ("spi_mosi", "J2", 39),
     ("CAS_IN", "J2", 60), ("CAS_OUT", "J2", 58),
@@ -103,6 +104,12 @@ for name, header_name, number in (
     ("PHY_RESET_N", "J3", 26), ("SD_CARD_CLK", "J3", 11),
 ):
     check(pins[name] == mapping[header_name, number], f"{name}: DB connector mismatch")
+board_header = read(ROOT / "rp2040/boards/qmtech_rp2040.h")
+check(re.search(r"^#define RETRO_FPGA_RESET_N_PIN 3\b", board_header, re.M),
+    "RP2040 reset must be on GPIO3 (J2_IO43)")
+check(ports["KEY1_RP2040_N"] == "input" and
+    "WEAK_PULL_UP_RESISTOR OFF -to KEY1_RP2040_N" in pin_tcl,
+    "RP2040 reset must be input-only and must not oppose the RP2040 pull-down")
 check(mapping["J2", 59] not in pins.values(), "JP1 pin 4 must remain free")
 print(f"PASS board pin map: {len(pins)} unique explicit pins, complete port coverage")
 
@@ -160,7 +167,10 @@ for int_name in ("irq_n", "nmi_n", "abort_n"):
     check(f".{int_name}(1'b1)" in top, f"{int_name} must be inactive")
 check(".datain_h(1'b1), .datain_l(1'b0)" in top, "SDRAM clock is not same-phase")
 check(".CLOCK_HZ(CLOCK_HZ)" in top, "PLL/core frequency contract mismatch")
-check(top.count(".rst(!KEY1_N)") == 2 and ".rst(rst)" in top, "both PLL profiles need a manual reset")
+check("wire board_reset_n = KEY1_N & KEY1_RP2040_N;" in top and
+    top.count(".rst(!board_reset_n)") == 2 and ".rst(rst)" in top and
+    "wire async_reset_n = board_reset_n & pll_locked;" in top,
+    "both reset inputs must reset the PLL and core in each clock profile")
 check('roots+=(rtl/apple_fpga/rtl_verilog_dev/65C816)' in read(ROOT / "scripts/build-cyclonev.sh"), "CPU missing from transfer")
 print(f"PASS source manifest: {len(manifest)} RTL files, both ROMs and CPU transfer")
 
@@ -172,7 +182,7 @@ proc set_location_assignment {args} {lappend ::locations $args}
 proc set_instance_assignment {args} {}
 set locations {}
 if {[catch {source apple_iie.qsf} reason]} {puts stderr $reason; exit 1}
-if {[llength $locations] != 90 || $parameter ne {-name CLOCK_HZ 50350000}} {exit 1}
+if {[llength $locations] != 91 || $parameter ne {-name CLOCK_HZ 50350000}} {exit 1}
 puts "PASS QSF Tcl: source pin definitions and default parameter"
 """
 subprocess.run(["tclsh"], input=qsf_mock, text=True, cwd=PROJECT, check=True)
@@ -260,7 +270,7 @@ proc verify {profile divide order} {
             error "bad output delays: $ports"
         }
     }
-    if {$::cuts ne {{-from {spi_cs spi_clk spi_mosi CAS_IN KEY1_N}}}} {error "unexpected cut path"}
+    if {$::cuts ne {{-from {spi_cs spi_clk spi_mosi CAS_IN KEY1_N KEY1_RP2040_N}}}} {error "unexpected cut path"}
     set outputs {VGA_R[*] VGA_G[*] VGA_B[*] VGA_HSYNC_N VGA_VSYNC_N spi_miso CAS_OUT SPK_OUT AN0 AN1 AN2 AN3}
     if {$::max_delays ne [list [list -to $outputs [dict get $::clock_periods out]]]} {
         error "missing or incorrect peripheral max-delay constraint"

@@ -31,7 +31,7 @@ struct Hardware {
     rtl_data_t pins{&p, 0, FALSE};
     Raster raster;
     MemoryMonitor sdram;
-    PinSpi<Hardware> port{*this, 319000};
+    PinSpi<Hardware> port{*this, 319000000};
     firmware_app_t app{};
     std::array<uint8_t, 288> prom{};
     std::array<uint8_t, 1024> text{};
@@ -264,7 +264,7 @@ struct Hardware {
     {
         const auto before = pins.clock_counter;
         app_step(&app, now());
-        if (before == pins.clock_counter) port.delay(2);
+        if (before == pins.clock_counter) port.delay_us(2);
     }
 
     static bool uart_read(void* ctx, uint8_t* data, uint8_t* errors)
@@ -344,7 +344,7 @@ struct Hardware {
         for (const uint64_t until = now() + 10000; now() < until && app.diag.boot_bytes_consumed < 16;)
             step();
         check(received == 16 && rom_writes > 0, "partial download did not start");
-        port.delay(10000); // Truncated service: the FPGA waits for the next byte.
+        port.delay_us(10000); // Truncated service: the FPGA waits for the next byte.
         check(received == 16 && !release_count && !fail_fetches, "truncated image escaped boot overlay");
 
         // Hold FPGA reset until the old service has seen the invalid SPI reply.
@@ -446,8 +446,10 @@ void basic()
 {
     Hardware h;
     h.interrupt_download();
-    h.bootstrap(true);
+    // On RP2040 restart the application is initialized with the FPGA held
+    // in reset, like the new startup sequence; no old stream is resumed.
     h.start_firmware();
+    h.bootstrap(true);
     h.download();
     h.wait_basic();
     h.check(h.command("print 2+9\x7f" "3\r\n", "]PRINT 2+3", "PRINT 2+9\b" "3\r") == 5,

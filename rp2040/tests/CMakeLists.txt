@@ -10,6 +10,11 @@ if(RP2040_TEST_KEYBOARD_PIO_HEADER)
     add_test(NAME firmware.keyboard_pio_waveform COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/check_keyboard_rx.py" "${RP2040_TEST_KEYBOARD_PIO_HEADER}")
 endif()
+set(RP2040_TEST_SPI_PIO_HEADER "" CACHE FILEPATH "Generated fpga_spi.pio.h from the Pico build")
+if(RP2040_TEST_SPI_PIO_HEADER)
+    add_test(NAME firmware.spi_pio_waveform COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/check_fpga_spi.py" "${RP2040_TEST_SPI_PIO_HEADER}")
+endif()
 
 set(ONBOARD "${RP2040_DIR}/../emulators/apple_iie/emulator/onboard")
 add_executable(rom_parity rom_parity.c "${ONBOARD}/rom_backing.c" "${ONBOARD}/rom_download_stream.c")
@@ -23,8 +28,11 @@ add_test(NAME firmware.rom_generator COMMAND "${Python3_EXECUTABLE}" -B -m unitt
 add_test(NAME firmware.keyboard_swd_probe COMMAND "${Python3_EXECUTABLE}" -B -m unittest discover
     -s "${CMAKE_CURRENT_SOURCE_DIR}" -p test_keyboard_probe.py)
 
+add_library(spi_wire_model STATIC spi_bitbang.c)
+target_link_libraries(spi_wire_model PUBLIC rp2040_service)
+target_compile_options(spi_wire_model PRIVATE -Wall -Wextra -Wpedantic)
 add_executable(firmware_unit test_firmware.c)
-target_link_libraries(firmware_unit PRIVATE rp2040_service)
+target_link_libraries(firmware_unit PRIVATE spi_wire_model)
 target_compile_options(firmware_unit PRIVATE -Wall -Wextra -Wpedantic)
 foreach(case wire mailbox boot faults keyboard)
     add_test(NAME firmware.native_${case} COMMAND firmware_unit ${case})
@@ -38,7 +46,7 @@ if(RP2040_TEST_SANITIZERS AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND UNIX)
     if(RP2040_HAS_TEST_SANITIZERS)
         # Keep the shared production library uninstrumented for long RTL runs.
         get_target_property(sources rp2040_service SOURCES)
-        add_executable(firmware_sanitized test_firmware.c ${sources})
+        add_executable(firmware_sanitized test_firmware.c spi_bitbang.c ${sources})
         add_dependencies(firmware_sanitized rp2040_rom)
         target_include_directories(firmware_sanitized PRIVATE "${RP2040_DIR}/source" "${RP2040_GENERATED}")
         target_compile_features(firmware_sanitized PRIVATE c_std_11)

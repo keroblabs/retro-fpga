@@ -1,0 +1,21 @@
+.program fpga_spi
+; Side-set bit 0 is CS_N (GPIO5), bit 1 is SCK (GPIO6).
+.side_set 2
+.define public TICKS_PER_BIT 4
+
+.wrap_target
+    pull block          side 0b01     ; idle until a left-aligned 13-bit TX word arrives
+    set x, 4            side 0b01
+preamble:
+    nop                 side 0b11 [1]
+    jmp x-- preamble    side 0b01 [1] ; five full clocks with CS high
+    set x, 12           side 0b00 [1] ; CS setup before the first payload bit
+payload:
+    out pins, 1         side 0b00
+    in pins, 1          side 0b00     ; sample MISO one tick before the rising edge
+    jmp x-- payload     side 0b10 [1] ; thirteen payload clocks, MSB first
+    out pins, 1         side 0b00 [1] ; MOSI zero from padding; don't sample MISO
+    nop                 side 0b10 [1] ; one trailing clock
+    nop                 side 0b00 [1] ; SCK low before releasing CS
+    push block          side 0b01 [1] ; RX word is right-aligned, bus is idle
+.wrap

@@ -2,7 +2,7 @@
 #define RETRO_RP2040_IOMEM_H
 
 #include "rom_download.h"
-#include "spi_bitbang.h"
+#include "spi_link.h"
 
 typedef bool (*iomem_frame_fn)(void *ctx, uint8_t selector, uint8_t data,
                                spi_reply_t *reply);

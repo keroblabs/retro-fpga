@@ -6,6 +6,7 @@ pico_board_cmake_set(PICO_PLATFORM, rp2040)
 #define RETRO_QMTECH_RP2040 1
 #define PICO_DEFAULT_LED_PIN 25
 
+#define RETRO_FPGA_RESET_N_PIN 3 // J2_IO43 / U6 pin 43 / FPGA R9
 #define RETRO_SPI_MISO_PIN 4
 #define RETRO_SPI_CS_PIN 5
 #define RETRO_SPI_SCK_PIN 6

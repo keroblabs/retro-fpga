@@ -33,11 +33,11 @@ git -C "$PICO_SDK_PATH" rev-parse HEAD
 
 Reuse an existing SDK checkout and Arm GNU toolchain if suitable; do not overwrite them. The devel Cup successfully built with the existing ~/Tools/gcc_toolchain_arm toolchain and SDK 2.2.0 without any submodules. For that installation, export PICO_TOOLCHAIN_PATH="$HOME/Tools/gcc_toolchain_arm" and add its bin directory to PATH before configuring. Initialise TinyUSB separately when needed. No automatic SDK download or picotool is required.
 
-From the retro-fpga root:
+For a **headless smoke test only** (no keyboard RX), from the retro-fpga root:
 
 ```sh
 cmake -S rp2040 -B rp2040/build -DCMAKE_BUILD_TYPE=Debug \
-    -DPICO_SDK_PATH="$PICO_SDK_PATH"
+    -DPICO_SDK_PATH="$PICO_SDK_PATH" -DRP2040_ENABLE_KEYBOARD_UART=OFF
 cmake --build rp2040/build --parallel 4
 arm-none-eabi-size rp2040/build/rp2040_bringup.elf
 arm-none-eabi-readelf -h -lW rp2040/build/rp2040_bringup.elf
@@ -54,6 +54,42 @@ no assembler or external ROM download is needed. The firmware keeps one
 application. The map and `readelf` output describe the complete SDK and
 application memory footprint.
 
+## Automatic FPGA reset and SPI clock
+
+Use the matching [Cyclone V bitstream](../quartus/cyclonev/apple_iie/README.md)
+and RP2040 SRAM ELF. The reset signal already runs from RP2040 GPIO3 through
+J2/U6 pin 43 to FPGA ball R9. It is separate from the physical KEY1 button.
+When the RP2040 GPIO pad is at its reset defaults, its pull-down holds this
+input low. On startup the firmware actively holds reset low for at least 10 ms
+and until SPI and the boot service are initialized. It then drives GPIO3 high
+and leaves SPI idle for another 10 ms. The FPGA gates Apple reset release on
+PLL lock and four master clocks.
+
+This should eliminate holding KEY1 for a normal SRAM load or RP2040 restart:
+even if the FPGA ran during the load, the startup pulse resets its mailbox and
+starts a fresh Apple boot. Load the FPGA first, then load and resume the RP2040
+with KEY1 released. The pulse cannot occur before the ELF runs if the loader
+does not reset GPIO3; it is not a guarantee of reset throughout every loader
+or BOOTSEL path. An older ELF that does not drive GPIO3 high cannot release
+the new FPGA build. Use the matched pair and confirm on Tray.
+
+PIO1 drives GPIO6 SCK at **2 MHz nominal** by default. The independent FPGA
+master clock remains nominally 50.35 MHz. If needed for diagnosis, build with
+`-DRP2040_SPI_HZ=250000` or `-DRP2040_SPI_HZ=100000`. Use a scope or logic
+analyzer to qualify the physical 2 MHz link before treating it as verified.
+
+### Future flash boot
+
+The current `no_flash` ELF is SRAM-only. Persistent RP2040 boot requires a
+separate flash-linked build and a qualified programming/recovery procedure;
+do not write the SRAM ELF to flash. A flash build would run the same GPIO3
+reset and SPI initialization on each boot, with no host loader or probe.
+The firmware holds GPIO3 high after release, so a later-configuring FPGA
+does not need to catch a pulse. It can start after configuration and PLL
+lock, then request the Apple ROM over SPI. To boot on power-up with neither
+programmer attached, the Cyclone V also needs its matching persistent
+configuration. Cold boot of this pair has not been verified.
+
 ## Keyboard and physical bring-up (Tray)
 
 Keyboard RX is **off in the default build**. For the Hobbytronics setup,
@@ -64,24 +100,13 @@ at 9600 baud, 8N1. GPIO18 is also daughterboard J1 TDO: do not use that
 JTAG connection while sharing the pin with the keyboard. See the
 [keyboard wiring and qualification procedure](../docs/rp2040-firmware/04-keyboard-paddles.md).
 
-After wiring qualification, build and copy the keyboard ELF, not the
-default ELF from the previous section:
+After wiring qualification, follow the [GPIO18-enabled build](../docs/rp2040-workflow.md#3-repository-and-build)
+and [Tray load](../docs/rp2040-workflow.md#6-download-to-tray-and-execute-normal-cycle).
+The steps copy the compiled keyboard-enabled ELF directly. Do not copy the
+headless build or the legacy `tray-gpio18` ELF. The [recovery bundle](../docs/rp2040-firmware/04-keyboard-paddles.md#optional-recovery-bundle)
+is only for diagnostics and is not required for normal loads.
 
-```sh
-cmake -S rp2040 -B rp2040/build/keyboard -DCMAKE_BUILD_TYPE=Debug \
-    -DPICO_SDK_PATH="$PICO_SDK_PATH" -DRP2040_ENABLE_KEYBOARD_UART=ON
-cmake --build rp2040/build/keyboard --parallel 4
-sha256sum rp2040/build/keyboard/rp2040_bringup.elf
-```
-
-For the GPIO18 test on Tray, use the [matched keyboard ELF and probe bundle](../docs/rp2040-firmware/04-keyboard-paddles.md#recover-from-an-elfprobe-mismatch). The default ELF can still boot Applesoft, but cannot receive keys.
-
-`RP2040_KEYBOARD_BAUD` can be set if the measured baud differs. The SPI
-slave runs from the FPGA's nominal 50.35 MHz master clock, while the
-RP2040 drives GPIO6 SCK at **no more than 250 kHz** (2 µs minimum half-period).
-The simulated mailbox download alone takes 9.87 seconds at those minimum
-delays. Board timer rounding and GPIO overhead make the real transfer
-longer. `-DRP2040_SPI_HALF_PERIOD_US=5` selects a slower diagnostic profile.
+`RP2040_KEYBOARD_BAUD` can be set if the measured baud differs.
 
 Do not program flash or use OpenOCD's `program` command. The factory
 flash image is preserved. Transfer the ELF to the Tray using the normal
@@ -106,7 +131,7 @@ core 1 debug-pause policy after SDK startup.
 No flash programming command is included.
 
 Use the [staged hardware checklist](../docs/rp2040-firmware/05-verification-bringup.md).
-Start with the FPGA at `1ST BOOT - WAIT`. Inspect `rp2040_firmware.diag`,
+Look for `1ST BOOT - WAIT` after the startup pulse releases reset. Inspect `rp2040_firmware.diag`,
 `rp2040_firmware.iomem`, and `rp2040_firmware.keyboard` over SWD for frame
 counts, progress, errors and queue statistics. `APP_DOWNLOAD_COMPLETE`
 means the FPGA CPU consumed the stream, not that it reached BASIC.
@@ -168,9 +193,9 @@ ctest --test-dir rp2040/build/host-tests --output-on-failure
 
 For real FPGA SPI, boot and BASIC tests, see the
 [Verilator commands and measured reference](../docs/rp2040-firmware/05-verification-bringup.md).
-To exercise the assembled GPIO18 receiver with simulated 8N1 waveforms,
-run `python3 -B rp2040/tests/check_keyboard_rx.py rp2040/build/keyboard/keyboard_rx.pio.h`
-after building the keyboard ELF.
+To exercise the assembled SPI and GPIO18 PIO programs in CTest, set
+`RP2040_TEST_SPI_PIO_HEADER` and `RP2040_TEST_KEYBOARD_PIO_HEADER` to the
+generated headers from the Pico build (the keyboard check needs the enabled ELF).
 For a non-writing ROM asset check use `prepare_rom.py --check` with the
 same `--out-dir` and inputs as generation. The optional host-only
 `with-slots` profile accepts `--slot N=BIN` for validated, zero-padded

@@ -14,8 +14,8 @@ The build keeps the `rp2040_bringup` target and SRAM-loading workflow. The imple
 
 | Proposed file(s) relative to rp2040/ | Responsibility |
 | --- | --- |
-| source/main.c, board_rp2040.c/.h | SDK startup, safe pin initialization, timer fix, UART peripheral, LED; call portable application |
-| source/spi_bitbang.c/.h | Single frame transaction; injected GPIO/time operations for portable tests; no Pico-specific headers in protocol algorithm |
+| source/main.c, board_rp2040.c/.h | SDK startup, FPGA reset, GPIO/PIO initialization, timer fix, UART RX and LED; call portable application |
+| source/fpga_spi.pio, spi_link.h | PIO wire framing and portable, injectable single-frame transport interface |
 | source/iomem.c/.h | Flag polling, exclusive command ownership, ACK/errors, request/response progression, timeouts |
 | source/rom_download.c/.h | Command 0x10, initialized immutable stream, cursor, envelope |
 | source/keyboard.c/.h | ASCII normalization and bounded queue, keyboard mailbox service |
@@ -25,12 +25,12 @@ The build keeps the `rp2040_bringup` target and SRAM-loading workflow. The imple
 | tests/ | Host CMake/CTest and Python tests, synthetic backend plus Verilator adapter |
 | build/generated/ | Generated ROM byte array, manifest and binary artifacts; ignored, explicit build dependency |
 
-Keep protocol constants in one common firmware header. Use fixed-width C types, explicit masks and bounded indices. Public operations return meaningful success/failure/available states. A blocking bitbang frame is acceptable at this rate, but no blocking wait for Apple to consume a byte. Use a portable `service_step(now_us)` style scheduler with real deadlines rather than emulator service-call counts. The `now_us` source on hardware is the Pico SDK monotonic timer; on test it is simulated time advanced with the pin model. No dynamic allocation required. Stream from a single const byte array; do not allocate 128 KiB backing plus six slot buffers plus a second full response on target. Keep a documented RAM/stack budget and inspect the final ELF map.
+Keep protocol constants in one common firmware header. Use fixed-width C types, explicit masks and bounded indices. Public operations return meaningful success/failure/available states. The CPU waits for one fixed-length PIO frame, not for Apple to consume a mailbox byte. Use a portable `service_step(now_us)` style scheduler with real deadlines rather than emulator service-call counts. The `now_us` source on hardware is the Pico SDK monotonic timer; on test it is simulated time advanced with the pin model. No dynamic allocation required. Stream from a single const byte array; do not allocate 128 KiB backing plus six slot buffers plus a second full response on target. Keep a documented RAM/stack budget and inspect the final ELF map.
 
 ## Reuse and adaptation
 
 Reference `emulators/apple_iie/emulator/onboard/`:
-- `spi_controller.c/.h` and `emulators/apple_iie/cpld/rtl_spi_slave.cpp`: request/response serialization, flags and exact wire transaction. The FPGA driver itself must be new GPIO code.
+- `spi_controller.c/.h` and `emulators/apple_iie/cpld/rtl_spi_slave.cpp`: request/response serialization, flags and exact wire transaction. The RP2040 PIO driver preserves the framing, not the desktop transport implementation.
 - `iomem_controller.c/.h`: state machine, 0x60 ACK, unknown opcode 0x55, per-byte flow control, finite active-phase error handling. Preserve semantics, replace desktop queue/time dependencies.
 - `rom_download_controller.c/.h`, `rom_download_stream.c/.h`, `rom_backing.c/.h`: exact stream and controller/source layout. Do not invoke `rom_firmware_init()` unchanged (it assembles slot 7).
 - `keyboard_controller.c/.h`: one byte at a time, wait for keyboard pending flag to clear before another. Replace the desktop input driver with qualified serial input.
@@ -39,9 +39,9 @@ Use these algorithms with plain C interfaces and minimal adaptation; do not fork
 
 ## Initialization and runtime
 
-1. SDK startup on RP2040: apply timer workaround. Set output latches before output directions: CS high, SCK low, MOSI low, MISO input. Configure GPIO25 LED and verify timer. Leave all other GPIO inputs except confirmed UART pins.
-2. Validate generated ROM metadata (length, format, CRC or equivalent against build manifest; build-time hash required), initialize diagnostics, empty keyboard queue, reset IOMEM state, initialize UART RX if electrically verified. No SPI writes until board is ready. FPGA boot may already be waiting; no separate IRQ/reset/ready link exists. FPGA KEY1 is operator-controlled.
-3. Establish SPI idle and status polls. If the FPGA is not yet configured/ready, do not assume constant MISO proves anything. The firmware requires a plausible poll and a valid selector-0 read of BOOT_DOWNLOAD before writing pad settings. Never operate on an unqualified electrical interface.
+1. SDK startup on RP2040: assert FPGA reset on GPIO3 and apply the timer workaround. Configure GPIO25 LED and optional UART RX. Establish CS high, SCK/MOSI low, and MISO input before enabling PIO outputs.
+2. With the FPGA held in reset, validate generated ROM metadata, initialize diagnostics, empty the keyboard queue and reset IOMEM state. Release GPIO3 only after at least 10 ms and after initialization completes. Manual KEY1 remains independent; the FPGA also waits for PLL lock and four master cycles.
+3. Keep SPI idle for another 10 ms after release, then start status polls. If the FPGA is not yet configured/ready, do not assume constant MISO proves anything. The firmware requires a plausible poll and a valid selector-0 read of BOOT_DOWNLOAD before writing pad settings.
 4. Initialize PDL0..3 and three button bits, spaced by valid SPI frames, before acknowledging BOOT_DOWNLOAD. The firmware holds the command in its dispatcher during these writes; it does not reply or forward UART input until pad initialization is finished.
 5. Poll IOMEM; accept opcode 0x10 only and stream reply through the single-byte mailbox. All output uses clear-before-write and consumption checks. The service yields between frames; drain UART into a bounded queue or suppress boot-time typing (explicit policy: do not forward until boot stream completely consumed). Flush pre-BASIC characters at boot completion rather than auto-type anything. Continue processing while Apple is running.
 6. After final END consumption, mark DOWNLOAD_COMPLETE (not BASIC_OK: firmware cannot see the CPU PC). Service keyboard, continue idle mailbox polling, handle unknown commands with 0x55. Only the VGA/manual test proves BASIC reached. Heartbeat is nonblocking; diagnostics must not slow per-frame protocol timing.
@@ -51,7 +51,7 @@ Use a single SPI owner. IOMEM download takes priority; keyboard cannot overwrite
 
 ## Reset and failure policy
 
-FPGA KEY1 resets PLL and Apple/FPGA SPI state, enables boot overlay, and resets paddle registers to RTL defaults (not necessarily our intended values). RP2040 RUN/SWD reset is independent. No reset/ready signal between processors. Polling alone cannot distinguish every independent FPGA reset from legitimate mailbox progression; never claim automatic resync. For development, reset/reload RP2040 and reset FPGA in a coordinated new attempt, ensuring RP2040 bus remains idle through FPGA reset and initializes paddles before servicing the next request. If a reset occurs midstream, abort and repeat from byte zero with both endpoints reset; do not permit a previous stream suffix to reach a new loader. Use a fresh attempt counter and log outcome. FPGA can be left at its waiting prompt while the RP2040 image is built/loaded.
+FPGA KEY1 and KEY1_RP2040_N each reset the PLL and Apple/FPGA SPI state, enable the boot overlay, and restore RTL paddle defaults. With the matched FPGA image, an RP2040 restart or SRAM reload initiates a fresh FPGA boot through GPIO3, including restarting a stale mailbox from scratch. KEY1 does not reset the RP2040, and there is no FPGA-to-RP2040 ready or reset feedback. Polling alone cannot distinguish every independent FPGA reset from legitimate mailbox progression. After an independent FPGA reset or a fault, restart or reload RP2040 to coordinate a fresh attempt from byte zero. Do not retry a partial stream.
 
 ## Implementation order
 
@@ -62,4 +62,4 @@ FPGA KEY1 resets PLL and Apple/FPGA SPI state, enables boot overlay, and resets 
 - D: build native target, inspect warnings, map, SRAM-only ELF. Ensure baseline build and programming scripts are unaffected.
 - E/F: staged operator tests from document 05. No persistent programming.
 
-No new peripheral opcodes, no DMA, no hardware SPI optimization. Performance improvements belong after stable BASIC operation.
+The PIO update adds no peripheral opcodes or DMA.

@@ -11,7 +11,7 @@ Primary authority is the current branch's [apple_system_spi.v](../../rtl/apple_f
 | 6 | J2_IO40 / SCK | V9 | output, idle low |
 | 7 | J2_IO39 / MOSI | V10 | output, idle low |
 
-Use SIO GPIO throughout, not SPI0 peripheral mode despite the valid mux group. Active-low chip select. 3.3 V logic, common ground, no GPIO5V. Verify the fitted QSF and installed board. FPGA weak CS pull-up does not replace active idle. Initialize MOSI/SCK low and CS high before enabling output; keep MISO input always. Allow synchronized CS-high/SCK-low idle after reset so the slave arms.
+Use PIO1 for SPI framing, not SPI0 peripheral mode despite the valid mux group. Active-low chip select. 3.3 V logic, common ground, no GPIO5V. Verify the fitted QSF and installed board. FPGA weak CS pull-up does not replace active idle. Initialize MOSI/SCK low and CS high before switching the output mux to PIO; keep MISO input always. Allow synchronized CS-high/SCK-low idle after reset so the slave arms.
 
 ## Exact transaction (legacy ABI preserved)
 
@@ -20,19 +20,19 @@ Each exchange is one `frame(selector, data) -> {flags, data}`. No arbitrary byte
 1. CS high, SCK low, MOSI low. Hold idle low interval.
 2. Keep CS high. Pulse SCK **five full clocks**, ending low. Each rising edge refreshes the status shifter. Do this before *every* selected frame, even a poll.
 3. With SCK low, assert CS low. Wait the configured low/setup interval so the synchronized falling CS is recognized before the first SCK rising edge.
-4. For bit 12 down to 0: SCK low; set MOSI; wait the low/setup interval; sample MISO and shift into a 13-bit result; raise SCK; wait high interval; lower SCK. MOSI must remain stable through high and until next low setup.
+4. For bit 12 down to 0: lower SCK and set MOSI, sample MISO halfway through the low phase, then raise SCK for the high interval. MOSI remains stable through the high phase.
 5. With CS still low, MOSI=0, emit **one legacy trailing clock**, do not sample/append it. FPGA commits on payload edge 13, tolerates edge 14 and saturates; never generate additional selected clocks. Finish SCK low and hold.
 6. Deassert CS only with SCK low. MOSI low; hold interframe idle. Decode flags=(result >> 8)&0x1f, data=result&0xff.
 
 Example selector 1 with data 0xA5 transmits 00001 10100101. Selector 5 transmits 00101 00000000 for a no-op poll. MISO status order (first bit to fifth): 0, 0, keyboard pending, controller-to-Apple pending, Apple-to-controller pending. Status is the advertised pre-frame snapshot, not a post-write acknowledgement. Poll returns 0xFF in its data field.
 
-### Initial time budget (proposed; verify before hardware)
+### PIO timing (verify on hardware)
 
-Use a **2 microsecond minimum half-period** for SCK (nominal maximum 250 kHz; overhead reduces actual rate), with at least 2 us for CS setup, CS hold and interframe low idle. The Pico adapter uses the SDK timer and adds one timer tick to each delay so microsecond quantization cannot shorten it below the requested minimum; the simulated GPIO adapter advances exactly the requested microseconds. This gives about 100 master cycles per half at 50.35 MHz, ample margin for CDC, status load, MISO settling and CPU-phase publication. Use actual measured minimum pulse and setup times, not nominal average. Do not optimize to the old CPLD model's ~1.15 MHz just because it worked in simulation. Do not increase bitrate unless both clock-profile pin tests and actual scope/logic-analyzer evidence establish a safe limit. A 5 us half-period (100 kHz maximum) is an optional conservative diagnostic profile if necessary; a working slower rate is preferable to raising one prematurely.
+The [PIO program](../../rp2040/source/fpga_spi.pio) uses four ticks per SCK period. At **2 MHz nominal** its tick rate is 8 MHz: approximately 250 ns high, 250 ns low, 500 ns from CS assertion to the first rising edge, and 250 ns from the last falling edge to CS release. At 50.35 MHz this gives roughly 12 master cycles per half-period for synchronized input detection and MISO settling. Fractional PIO division can vary individual phases by a system-clock tick. Measure minimum intervals and MISO setup on the board, not only average SCK frequency. Diagnostic builds can set `RP2040_SPI_HZ` to `250000` or `100000` without changing the framing.
 
-The slave **samples** SCK with the FPGA PLL clock; it does not generate SCK. The board design selects 50.35 MHz nominal and the devel Quartus fit reported 50.36 MHz (19.859 ns). The separate wire clock is driven by RP2040 on GPIO6 and is at most 250 kHz in the default build. Measure that pin with an analyzer to confirm its physical rate.
+The slave **samples** SCK with the FPGA PLL clock; it does not generate SCK. The board fit selects 50.35 MHz nominal and the separate on-wire SCK is driven by RP2040 on GPIO6.
 
-The 19 clocks/frame consume at least 76 us at 250 kHz, or 86 us including the firmware's guards. BOOT_DOWNLOAD has 57,367 outgoing bytes including ACK; the write and consumption-poll frames account for almost the entire 9.87-second simulated transfer. Timer quantization, GPIO overhead and additional polls can make the board transfer longer. One full selected frame should be short and bounded. Allow interrupts only if they cannot shorten delays or manipulate SPI; never call SPI from IRQ. Validate actual longest frame with UART active. No SPI transactions from multiple cores or contexts.
+The 19 clocks/frame plus guards take about 10.5 µs at 2 MHz before CPU/FIFO overhead. BOOT_DOWNLOAD has 57,367 outgoing bytes including ACK; the write and consumption-poll frames take about 1.81 s in the nominal-rate simulation. Measure actual download time on hardware. One cooperative caller owns SPI and queues only one PIO word at a time; the state machine returns to idle after each frame, independent of CPU scheduling. No SPI transactions from IRQ or other cores.
 
 ## Register selectors
 
@@ -81,4 +81,4 @@ Active phase deadlines use monotonic time, not number of main-loop calls. Propos
 
 ## Required transport proof
 
-Native pin-trace tests must compare edge count, idle, polarity, minimum delay, MSB order, low-phase samples and flag decoding. Then execute this exact C function against the Verilated current FPGA SPI/CPU boundary; drive GPIO changes and advance the actual master oscillator for each requested time (fractional accumulator if needed). No behavioral replacement of the FPGA in the integration acceptance. At both profiles include 0x00, 0xFF, 0xA5, 0x5A payloads; all mailbox busy/clear states; no stale consume; keyboard and paddle writes, reset held CS low and safe rearm at idle. See 05.
+Check edge count, idle, polarity, timing, MSB order and low-phase samples against the assembled PIO words. Use the same nominal pin timing with a test-only wire adapter against the Verilated FPGA and production IOMEM service. At both profiles include 0x00, 0xFF, 0xA5, 0x5A payloads; all mailbox busy/clear states; no stale consume; keyboard and paddle writes; and reset with CS held low followed by safe rearm at idle. See [05](05-verification-bringup.md).

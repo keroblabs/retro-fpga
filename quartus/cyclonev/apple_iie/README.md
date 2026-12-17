@@ -23,6 +23,7 @@ Initial clock is 50.35 MHz, CAS 2, SDRAM grade 6, refresh 7812 ns. A single top-
 | --- | --- | --- |
 | 50 MHz reference | Core oscillator | M9 |
 | KEY1 reset (active low) | Core SW1 | J17 |
+| KEY1_RP2040_N (active low) | RP GPIO3, J2_IO43 / U6 pin 43 | R9 |
 | SDRAM clock | SDCLK0 | G18 |
 | SPI MISO | RP GPIO4, J2_IO42 | U11 |
 | SPI CSn | RP GPIO5, J2_IO41 | U12 |
@@ -40,9 +41,9 @@ Initial clock is 50.35 MHz, CAS 2, SDRAM grade 6, refresh 7812 ns. A single top-
 
 JP1 pin 4 (J2_IO59, AB5) also has a 4.7 kΩ pull-up; reserve it for a future input. JP1 pin 1 is 3.3 V, pin 2 ground. All logic pins are 3.3 V; no direct 5 V cassette/speaker load. Use suitable external interfacing for analog cassette/audio and powered devices. This is not an external analog circuit design.
 
-Interrupts IRQ/NMI/ABORT active low are tied inactive until future RP2040 firmware support. SPI CS has a fallback FPGA weak pull-up; RP firmware must establish its idle state; select manual GPIO5 CS when required to preserve the full legacy frame. All other unused pins are tri-stated. No Ethernet MAC, SD card bridge, LEDs, RP debug or other GPIO functions added. The PHY is held in reset and SD clock held low; pulled-up card CMD/DAT lines remain undriven.
+Interrupts IRQ/NMI/ABORT active low are tied inactive until future RP2040 firmware support. SPI CS has a fallback FPGA weak pull-up; RP firmware establishes idle and uses PIO to preserve the full legacy frame. All unused pins are tri-stated. No Ethernet MAC, SD card bridge, LEDs or RP debug functions are added. The PHY is held in reset and SD clock held low; pulled-up card CMD/DAT lines remain undriven.
 
-KEY1 also asserts the PLL's active-high reset, so a button press can recover PLL lock. Core reset asserts on KEY1 or loss of PLL lock and releases after four system edges; the verified core then performs its own SDRAM startup and CPU-ready sequencing. The SDRAM output clock uses ALTDDIO_OUT high on rising and low on falling, not an inverted clock. RGB444 bits replicate into RGB565; black during blanking/reset.
+Either KEY1 or KEY1_RP2040_N asserts PLL and Apple reset. Loss of PLL lock also asserts Apple reset. Apple reset releases on the fourth system edge after both inputs are high and the PLL is locked; the core then performs its own SDRAM startup. The FPGA reset input does not pull against GPIO3's reset-default pull-down. The SDRAM output clock uses ALTDDIO_OUT high on rising and low on falling, not an inverted clock. RGB444 bits replicate into RGB565; black during blanking/reset.
 
 ## First-fit constraints and gates
 
@@ -54,6 +55,8 @@ Run static source/pin/QSF tests and existing SDC tests before first fit. On real
 - all setup, hold, recovery/removal, unconstrained path and clock-transfer reports, especially SDRAM DQ and PLL lock/reset release;
 - both initialized ROMs (288-byte boot and character map), cache/line buffer RAM inference, CPU logic, fit utilization and warnings.
 
-First fit is not authorization to program. Retain real fit/STA reports and review pin assignments and justified SDRAM timing before JTAG SRAM bring-up. Test PLL/reset, SDRAM and VGA before persistent flash. Expected standalone cold boot with RP2040 inactive: VGA sync, boot text `1ST BOOT - WAIT` on the cleared text page, and polling the IOMEM boot interface.
+First fit is not authorization to program. Retain real fit/STA reports and review pin assignments and justified SDRAM timing before JTAG SRAM bring-up. Test PLL/reset, SDRAM and VGA before persistent flash. With matched RP2040 firmware, expect VGA sync and boot text `1ST BOOT - WAIT` after reset release, then Applesoft. No VGA sync while GPIO3 or KEY1 holds reset is expected with this bitstream.
 
-**Validation status:** the owner reports that Quartus analysis and synthesis passed; the first fitter attempt rejected the erroneous R20 assignment. The command/bank pin group was corrected following a full independent pin audit (see [hardware reference](../../../docs/hardware/qmtech-cyclone-v/fpga-pin-mapping.md)). The next fitter run completed periphery placement, but `derive_pll_clocks` returned both the internal VCO and divided output. The SDC now selects only the board PLL's divided output and rejects absent or ambiguous matches. The mock covers both profiles, the actual slow-profile ratio and hierarchy reported by Quartus, and invalid/missing/duplicate output clocks. The subsequent fitter run selected the intended divided output (19.859 ns), then exposed an invalid positional argument in the shared SDRAM uncertainty command. The helper now applies a 0.5 ns additive margin via explicit `-from` and `-to` clock collections and rejects a missing clock. The common test mock checks the project-specific TimeQuest command signatures and captures all constraints; static tests are not real netlist or timing verification. Corrected pinout, structural-net, package legality, and SDC preflight pass; real fitting is pending. The development workspace has no Quartus executable and cannot resolve the synthesis Cup alias; execute the remote build above. No physical board tests or timing closure claimed.
+The first fitter rejected the erroneous R20 assignment. The command/bank pin group was corrected after an independent [pin audit](../../../docs/hardware/qmtech-cyclone-v/fpga-pin-mapping.md). The SDC then required two fixes: select only the PLL's divided output (not its VCO), and apply the 0.5 ns additive SDRAM margin with explicit `-from` and `-to` clock collections. The mock checks these TimeQuest signatures and clock-selection failure cases; it is not real timing verification.
+
+**Automatic-reset fit:** Quartus Prime Lite 25.1 compiled the default profile and reported a 19.859 ns PLL period. The pin report confirms KEY1 at J17 and KEY1_RP2040_N at R9. Reported setup and hold slack remained positive under the provisional constraints; external SPI timing (including MISO's default drive strength and slew) and KEY1-free startup still need the [Tray verification](../../../docs/rp2040-firmware/05-verification-bringup.md#gates-ef--physical-board-sequence).

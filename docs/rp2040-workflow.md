@@ -74,7 +74,7 @@ Stop if pull fails; do not build or copy stale output. Record the source revisio
 
 The CMake project imports the external SDK before project(), selects qmtech_rp2040, links pico_stdlib, disables UART/USB stdio, disables picotool and selects pico_set_binary_type(... no_flash). No UF2 or flash-linked target is required.
 
-The current ELF serves the [FPGA ROM bootstrap](rp2040-firmware/readme.md) and drives GPIO4–7 for the qualified SPI connection, not just the heartbeat. The default build has keyboard input off. For the [qualified Hobbytronics wiring](rp2040-firmware/04-keyboard-paddles.md), [build a separate GPIO18 RX ELF](../rp2040/README.md#keyboard-and-physical-bring-up-tray). The host build needs Python 3.8+ to verify and generate the pinned no-slot payload.
+The commands below are for the Apple IIe on Tray with the [Hobbytronics keyboard wired to GPIO18](rp2040-firmware/04-keyboard-paddles.md). **Enable `RP2040_ENABLE_KEYBOARD_UART=ON` for that board.** The CMake default is off because GPIO18 is shared with daughterboard J1 TDO. A keyboard-disabled build still completes the [FPGA ROM bootstrap](rp2040-firmware/readme.md) at 2 MHz and reaches Applesoft, but cannot receive keys. Keep headless builds in a separate build directory. The host build needs Python 3.8+ to verify and generate the pinned no-slot payload.
 
 First configure (repeat environment exports in new shell):
 
@@ -83,17 +83,20 @@ export PICO_SDK_PATH="$HOME/Tools/pico-sdk-2.2.0"
 export PICO_TOOLCHAIN_PATH="$HOME/Tools/gcc_toolchain_arm"
 export PATH="$PICO_TOOLCHAIN_PATH/bin:$PATH"
 
-cmake -S rp2040 -B rp2040/build \
+cmake -S rp2040 -B rp2040/build/auto-reset-2mhz \
     -DCMAKE_BUILD_TYPE=Debug \
     -DPICO_SDK_PATH="$PICO_SDK_PATH" \
-    -DPICO_TOOLCHAIN_PATH="$PICO_TOOLCHAIN_PATH"
-cmake --build rp2040/build --parallel 4
+    -DPICO_TOOLCHAIN_PATH="$PICO_TOOLCHAIN_PATH" \
+    -DRP2040_ENABLE_KEYBOARD_UART=ON \
+    -DRP2040_KEYBOARD_BAUD=9600 \
+    -DRP2040_SPI_HZ=2000000 &&
+cmake --build rp2040/build/auto-reset-2mhz --parallel 4
 ~~~
 
 Normal edit/build loop after initial configure:
 
 ~~~sh
-cmake --build rp2040/build --parallel 4
+cmake --build rp2040/build/auto-reset-2mhz --parallel 4
 ~~~
 
 If switching SDK, toolchain or board settings, configure into a fresh build directory rather than using a stale CMake cache. Keep generated files out of Git.
@@ -103,9 +106,9 @@ If switching SDK, toolchain or board settings, configure into a fresh build dire
 On devel:
 
 ~~~sh
-arm-none-eabi-size rp2040/build/rp2040_bringup.elf
-arm-none-eabi-readelf -h -lW rp2040/build/rp2040_bringup.elf
-sha256sum rp2040/build/rp2040_bringup.elf scripts/program-rp2040.sh
+arm-none-eabi-size rp2040/build/auto-reset-2mhz/rp2040_bringup.elf
+arm-none-eabi-readelf -h -lW rp2040/build/auto-reset-2mhz/rp2040_bringup.elf
+sha256sum rp2040/build/auto-reset-2mhz/rp2040_bringup.elf scripts/program-rp2040.sh
 ~~~
 
 ELF32 little-endian ARM executable, Thumb entry (bit 0 set), executable entry in a file-backed LOAD segment, all LOAD virtual and physical ranges including memory reservations within 0x20000000–0x20041fff (264 KiB SRAM). No flash LOAD range at 0x10000000. Stop if any range is outside SRAM. The loader independently validates these conditions.
@@ -156,26 +159,27 @@ Expected both Cortex-M0+ r0p1 cores; DPIDR 0x0bc12477, DLPIDR 0x00000001 and 0x1
 
 ## 6. Download to Tray and execute (normal cycle)
 
-On Tray, use a working directory such as `~/Tools/fpga`. Set the actual absolute repository path printed by pwd on devel. Do not guess it; previous SCP failed when a Git pull had not completed.
+On Tray, copy the GPIO18-enabled ELF from the build in section 3. Set `DEVEL_REPO` to the actual absolute repository path on devel. The distinct local name and fresh directory prevent accidentally loading a headless or legacy ELF.
 
 ~~~sh
-mkdir -p "$HOME/Tools/fpga"
-cd "$HOME/Tools/fpga"
 DEVEL_REPO=/home/marcio/Projects/emulators/retro-fpga
-scp "marcio@devel:$DEVEL_REPO/rp2040/build/rp2040_bringup.elf" . &&
-scp "marcio@devel:$DEVEL_REPO/scripts/program-rp2040.sh" . &&
-sha256sum rp2040_bringup.elf program-rp2040.sh
+mkdir -p "$HOME/Tools/fpga" &&
+    run=$(mktemp -d "$HOME/Tools/fpga/keyboard-run.XXXXXX") &&
+    cd "$run" &&
+    scp "marcio@devel:$DEVEL_REPO/rp2040/build/auto-reset-2mhz/rp2040_bringup.elf" rp2040-gpio18.elf &&
+    scp "marcio@devel:$DEVEL_REPO/scripts/program-rp2040.sh" . &&
+    sha256sum rp2040-gpio18.elf program-rp2040.sh
 ~~~
 
-Stop if either copy fails. Compare both SHA-256 values with devel. For repeated tests use a fresh run directory to avoid inadvertently loading an old ELF. Copy the loader again whenever it changes.
-
-The commands above are for the default build, with keyboard RX disabled. For Hobbytronics, follow the [matched GPIO18 bundle instructions](rp2040-firmware/04-keyboard-paddles.md#recover-from-an-elfprobe-mismatch) instead. The separate ELF name prevents accidentally loading the default build; the bundle also includes its matching read-only probe.
+Stop if either copy fails or its SHA-256 does not match the corresponding result on devel. With the matching Cyclone V bitstream already loaded, leave KEY1 released. Run the standalone loader from the same directory; no bundle or probe is needed:
 
 ~~~sh
-bash program-rp2040.sh --sram rp2040_bringup.elf
+bash program-rp2040.sh --sram rp2040-gpio18.elf
 ~~~
 
 The script copies the input to a temporary directory, validates the ELF program headers with Python, extracts the Thumb startup address with bit 0 cleared, checks LOAD ranges including memory size, prints the checksum, resets and halts the target, selects core 0, loads and verifies the ELF, resumes at its startup entry and exits OpenOCD. No flash programming path exists. Check the OpenOCD output and physically observe D1.
+
+The firmware asserts and releases FPGA reset via GPIO3 after resume. At the Applesoft `]` prompt, try `PRINT 2+3`. If the keyboard is silent, check the ELF hash and confirm the build enabled GPIO18 RX before changing wiring. If the correct ELF still fails, see the [keyboard diagnostics](rp2040-firmware/04-keyboard-paddles.md#diagnose-a-running-board-without-reloading-it).
 
 LED-only baseline: GPIO25 changed state every 200 ms. The faster heartbeat was confirmed by the owner after loading the corrected firmware from commit `5fd9d4e`. The current application retains a nonblocking heartbeat while servicing the FPGA.
 

@@ -10,7 +10,7 @@ Make the QMTECH Cyclone V Apple IIe boot from its own FPGA bootstrap PROM, obtai
 
 Initial firmware paddle settings are PDL0=128, PDL1=128, PDL2=200, PDL3=100. These are exact register settings, not a guarantee that the original ROM's time-counting PDL() routine returns the same numbers. Record the reference BASIC results in simulation before the hardware test (see document 04).
 
-No slot 7 firmware, HDD command handlers, disk image, SD, Ethernet, mouse, RTC, Apple interrupt support, TinyUSB, multicore startup or TimaOS in this milestone. FPGA SPI stays GPIO bitbanged; PIO is used only for the optional GPIO18 keyboard receiver. Nothing in the ROM stream may require slot 7 to boot. Other external slots also start empty; future slots are gathered by the host tooling without changing the boot envelope.
+No slot 7 firmware, HDD command handlers, disk image, SD, Ethernet, mouse, RTC, Apple interrupt support, TinyUSB, multicore startup or TimaOS in this milestone. The startup follow-up adds GPIO3 FPGA reset and 2 MHz SPI on PIO1; optional GPIO18 keyboard RX stays on PIO0. Nothing in the ROM stream may require slot 7 to boot. Other external slots also start empty; future slots are gathered by the host tooling without changing the boot envelope.
 
 The existing FPGA RTL is the contract. No changes to the Apple MMU/IOU/SPI/CPU/SDRAM/boot PROM are proposed. If a test exposes a hardware defect, stop, reproduce it at the relevant RTL boundary, and review an explicit correction separately. Do not hide RTL problems in firmware or in a simulated FPGA.
 
@@ -19,7 +19,7 @@ The existing FPGA RTL is the contract. No changes to the Apple MMU/IOU/SPI/CPU/S
 | Document | Responsibility |
 | --- | --- |
 | [01 — Firmware architecture and implementation sequence](01-firmware-architecture.md) | Firmware layers, source layout, runtime, initialization, stages, diagnostic state and failure handling |
-| [02 — GPIO bit-banged SPI and IOMEM](02-spi-iomem.md) | Pinout, exact 5+13+1-clock framing, safe bitrate, registers, mailbox handshakes, timing and faults |
+| [02 — SPI and IOMEM](02-spi-iomem.md) | Pinout, exact 5+13+1-clock framing, bitrate, registers, mailbox handshakes, timing and faults |
 | [03 — Apple ROM preparation and download](03-rom-preparation-download.md) | Host tooling, source assets, six required records, no-slot-7 image, runtime producer and bootstrap handoff |
 | [04 — Hobbytronics keyboard and paddles](04-keyboard-paddles.md) | External USB host, UART qualification, input translation, mailbox forwarding, fixed paddle programming and BASIC acceptance |
 | [05 — Testing and physical bring-up](05-verification-bringup.md) | Unit tests, pin-level Verilator testing with production firmware, build inspection, staged SRAM load, operator test and evidence |
@@ -31,7 +31,7 @@ Existing references: [RP2040 workflow](../rp2040-workflow.md), [Cyclone V workfl
 | Gate | Deliverable | Pass condition |
 | --- | --- | --- |
 | A | Host ROM preparation | Deterministic image and exact fixed download stream, no slot 7; host tests pass |
-| B | Transport | The actual bitbang driver obeys the FPGA wire ABI, both master-clock profiles; mailbox/paddle tests pass |
+| B | Transport | The assembled PIO waveform obeys the FPGA wire ABI; pin-model mailbox/paddle tests pass at both master-clock profiles |
 | C | RP2040 service | Same C implementation and generated ROM drive actual FPGA CPU/RTL in simulation, no preload; production ROM entry and interactive BASIC proven |
 | D | Target build and passive checks | SRAM-only ELF, preserved timer workaround, known bitstream, board wiring and clock qualification |
 | E | Physical bootstrap | Actual SPI/IOMEM download and VGA BASIC prompt |

@@ -6,7 +6,6 @@ static void fault(firmware_app_t *app, app_fault_t why)
 {
     app->diag.stage = APP_FAULT;
     app->diag.fault = why;
-    spi_bitbang_idle(&app->spi);
 }
 
 static bool transfer(void *ctx, uint8_t selector, uint8_t data, spi_reply_t *reply)
@@ -14,7 +13,7 @@ static bool transfer(void *ctx, uint8_t selector, uint8_t data, spi_reply_t *rep
     firmware_app_t *app = ctx;
     app->diag.last_selector = selector;
     ++app->diag.frames;
-    if (spi_bitbang_frame(&app->spi, selector, data, reply)) {
+    if (spi_frame(&app->spi, selector, data, reply)) {
         app->diag.last_flags = reply->flags;
         app->diag.last_data = reply->data;
         if (!(reply->flags & ~SPI_FLAGS_MASK) &&
@@ -41,7 +40,6 @@ void app_init(firmware_app_t *app, spi_bus_t bus, rom_image_t image,
               app_uart_read_fn uart_read, void *uart_ctx)
 {
     *app = (firmware_app_t){.spi = bus, .uart_read = uart_read, .uart_ctx = uart_ctx};
-    spi_bitbang_idle(&app->spi);
     iomem_init(&app->iomem, image);
 }
 

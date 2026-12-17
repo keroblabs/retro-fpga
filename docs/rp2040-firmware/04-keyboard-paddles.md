@@ -19,30 +19,69 @@ GPIO18 is TDO on the [daughterboard J1 header](../hardware/qmtech-cyclone-v/rp20
 
 The receiver expects 9600 baud, 8 data bits, no parity, one stop bit, idle high, and no flow control. After wiring qualification, use [the keyboard-enabled ELF](../../rp2040/README.md#keyboard-and-physical-bring-up-tray). At GPIO18 expect about 104 µs per bit and ordinary ASCII.
 
-**Confirmed on Tray (2026-12-17):** load the FPGA first, then hold FPGA KEY1 while loading the matching `tray-gpio18` keyboard ELF into RP2040 SRAM. Release KEY1 after the loader verifies and resumes core 0. The owner reported successful boot and keyboard input without running the probe. Use the probe below only if typing fails at the BASIC prompt.
+**Legacy pair confirmed on Tray (2026-12-17):** the previous `tray-gpio18` bundle worked with the old bitstream and manual KEY1. **Do not use that ELF with the new GPIO3-reset bitstream.** Its LED can blink while GPIO3 remains pulled low. Pressing or releasing the manual button cannot override another asserted reset input.
+
+### Load the matching GPIO3 reset firmware
+
+For normal SRAM testing, use the [GPIO18-enabled build](../rp2040-workflow.md#3-repository-and-build) and [standalone Tray load](../rp2040-workflow.md#6-download-to-tray-and-execute-normal-cycle). With the matching FPGA bitstream already loaded, leave KEY1 released. The firmware itself controls reset. **No bundle or probe is required.** A headless ELF can also reach the BASIC prompt but does not listen on GPIO18.
+
+#### Optional recovery bundle
+
+The bundle copies the compiled ELF byte for byte and packages it with a loader, checksum manifest, and read-only probe for that exact ELF. It does not patch the binary or add startup behavior. Use it to rule out stale copies or diagnose a failed boot.
+
+For this Tray test, the FPGA image is from `devel-rtl:/home/marcio/rtl-build/src/cyclonev.DMTWVNZ6/artifacts` (RBF SHA-256 starts with `66e42450c6622c7f`), and the reset-capable ELF SHA-256 starts with `e91d6d0a3d550e75`. An FPGA rebuild with the identical RBF hash is equivalent. The legacy ELF from devel's `tray-gpio18` bundle starts with `c65d632c1b1e75e9` and cannot release GPIO3.
+
+The recovery bundle for this test is already prepared on devel. If a probe is needed for a later build, generate a new bundle from that unstripped ELF, using a fresh destination:
+
+```sh
+python3 rp2040/tools/prepare_keyboard_probe.py rp2040/build/auto-reset-2mhz/rp2040_bringup.elf \
+    --gdb "$HOME/Tools/gcc_toolchain_arm/bin/arm-none-eabi-gdb" \
+    --tray-dir rp2040/build/auto-reset-2mhz/tray-auto-reset-next
+```
+
+On Tray, copy the **prepared recovery bundle** into a fresh directory and verify all files. The loader must print the expected ELF hash above for this test:
+
+```sh
+mkdir -p "$HOME/Tools/fpga" &&
+    run=$(mktemp -d "$HOME/Tools/fpga/auto-reset-test.XXXXXX") &&
+    bundle=tray-auto-reset-2mhz-recovery &&
+    scp -r "marcio@devel:/home/marcio/Projects/emulators/retro-fpga/rp2040/build/auto-reset-2mhz/$bundle" "$run/" &&
+    cd "$run/$bundle" && sha256sum -c SHA256SUMS
+```
+
+With the matching FPGA bitstream already loaded and KEY1 **released**, use only the SRAM loader. Do not reload if the correct ELF was already verified and the goal is to preserve the failed boot state for the probe below. Do not power-cycle after a successful SRAM load.
+
+```sh
+bash program-rp2040.sh --sram rp2040-keyboard.elf
+```
 
 ### Diagnose a running board without reloading it
 
-On devel, generate a probe from the exact unstripped ELF loaded on Tray. This step only reads the local ELF and does not connect to either processor:
+From the verified bundle directory on Tray, use the same qualified SWD adapter as the SRAM loader. If adapters cannot be selected by serial number, connect only the SWD adapter to the host for the probe. Do not start another OpenOCD session at the same time. The probe verifies sample instruction bytes before reading live counters and GPIO status. It does not halt the RP2040, change pad outputs, reset either device, or pop a FIFO.
+
+If the monitor has no picture or stays at `1ST BOOT - WAIT`, run the boot probe without typing. Save both `BEFORE` and `AFTER` firmware and GPIO3 lines and note whether the monitor reports no signal, shows a blank picture with sync, or shows the waiting text.
 
 ```sh
-python3 rp2040/tools/prepare_keyboard_probe.py rp2040/build/keyboard/rp2040_bringup.elf \
-    --gdb "$HOME/Tools/gcc_toolchain_arm/bin/arm-none-eabi-gdb" \
-    --out rp2040/build/keyboard/keyboard-probe.cfg
+openocd -c 'set probe_boot_only 1' -f keyboard-probe.cfg
 ```
 
-With Applesoft at the `]` prompt, copy that configuration and run it on Tray. Use the same qualified SWD adapter as the SRAM loader; if adapters cannot be selected by serial number, leave only the SWD adapter connected to the host. Do not start another OpenOCD session at the same time.
+| Observation | Next check |
+| --- | --- |
+| SRAM code mismatch | Check the loader's hash; the old ELF can blink but does not release reset. |
+| GPIO3 `output_enabled=0` or `drive_level=0` after startup | The RP2040 is not actively releasing reset. Do not try to override it with KEY1 or a jumper. |
+| GPIO3 `output_enabled=1`, `drive_level=1`, `pad_level=0` with `input_enabled=1` | The RP2040 requests high but reads low; verify the GPIO3 net for loading or a short before proceeding. |
+| GPIO3 `output_enabled=1`, `drive_level=1`, `pad_level=1` but no VGA sync | The RP2040 sees reset released locally. Check the same level at J2/U6 pin 43, verify KEY1 is released and confirm the FPGA image and clock/PLL. |
+| VGA shows `1ST BOOT - WAIT` | The FPGA ran its bootstrap. Check `stage`, `fault`, `frames`, `invalid_frames`, `selector`, `flags` and `downloaded` for a transport or boot failure. |
+
+Once Applesoft shows `]`, try the keyboard normally. If typing works, skip the probe. If it does not, run OpenOCD with the bundled configuration and without the boot-only option. When prompted, press `A` several times on the Hobbytronics keyboard and save the `BEFORE` and `AFTER` lines.
 
 ```sh
-scp "marcio@devel:/home/marcio/Projects/emulators/retro-fpga/rp2040/build/keyboard/keyboard-probe.cfg" .
 openocd -f keyboard-probe.cfg
 ```
 
-When prompted, press `A` several times on the Hobbytronics keyboard. Save both `BEFORE` and `AFTER` lines (firmware, GPIO18 and PIO0). The probe compares sampled SRAM instructions with the local ELF, then reads status registers and counters without halting, resetting, writing application memory or popping the RX FIFO.
-
 | Observation | Boundary to investigate |
 | --- | --- |
-| Code mismatch | The sampled SRAM bytes don't match the probe's ELF. No keyboard counters were read. Use the matched bundle below, not the default ELF. |
+| Code mismatch | The sampled SRAM bytes don't match the probe's ELF. No keyboard counters were read. Use a probe built for the actual keyboard-enabled ELF. |
 | `stage` not `3`, `fault` nonzero, or `downloaded` not `57367` | Firmware has not completed download or latched a service fault. `invalid_frames`, `selector` and `flags` help narrow it down. |
 | `input` unchanged | Firmware saw no RX events. Check that the PIO state machine is `enabled=1`, both input pins are `18`, and GPIO18 reports `input_enabled=1`, `output_enabled=0`, and idle-high. With a 125 MHz RP2040 system clock the 9600-baud divider reads `0x0196e700`. The edge latches can include earlier activity. |
 | `input` and `errors` increase | The PIO receives frames but detects a bad stop bit or overrun. Check that GPIO18 itself decodes as non-inverted 9600 8N1 (`A` = `0x41`, `a` = `0x61`). |
@@ -50,37 +89,9 @@ When prompted, press `A` several times on the Hobbytronics keyboard. Save both `
 | Keys queued or in flight, `delivered` flat | Check keyboard pending (mask `4` in `flags`) and whether the Apple ROM clears its keyboard strobe. An analyzer can look for selector `00010`, data `01000001` on MOSI for `A`, with CS low. |
 | `delivered` increases | The RP2040 sent keys and observed the FPGA latch clear. If nothing echoes, capture the VGA prompt/state and selector-2 MOSI data. |
 
-### Recover from an ELF/probe mismatch
-
-The default ELF can boot Applesoft but leaves keyboard RX disabled. Copying the probe alone does not change the running firmware. The Tray bundle pairs the existing GPIO18 keyboard build with its probe and the SRAM-only loader under separate names and a common checksum manifest.
-
-For a new build, prepare the bundle on devel from its unstripped keyboard-enabled ELF. Choose a fresh directory name if the destination already exists. Skip generation if the matching bundle has already been prepared on devel.
-
-```sh
-python3 rp2040/tools/prepare_keyboard_probe.py rp2040/build/keyboard/rp2040_bringup.elf \
-    --gdb "$HOME/Tools/gcc_toolchain_arm/bin/arm-none-eabi-gdb" \
-    --tray-dir rp2040/build/keyboard/tray-gpio18
-```
-
-On Tray, copy the whole matching directory into a fresh run directory and verify it:
-
-```sh
-run=$(mktemp -d "$HOME/Tools/fpga/keyboard-test.XXXXXX") &&
-    scp -r "marcio@devel:/home/marcio/Projects/emulators/retro-fpga/rp2040/build/keyboard/tray-gpio18" "$run/" &&
-    cd "$run/tray-gpio18" && sha256sum -c SHA256SUMS
-```
-
-Proceed only if all three checks pass. The bundled probe can recheck the running image without a reset. If the code samples match, collect the keyboard counters and skip the reload. If the code does not match, keep the FPGA powered with its existing bitstream. Hold FPGA KEY1 in reset while loading the RP2040 ELF into SRAM, then release KEY1 after the loader verifies and resumes core 0. Do not power-cycle or reset the RP2040 again after this load.
-
-```sh
-bash program-rp2040.sh --sram rp2040-keyboard.elf
-```
-
-At the new Applesoft `]` prompt, try the keyboard. If typing works, skip the probe. If still silent, run `openocd -f keyboard-probe.cfg` from the same directory and save the `BEFORE`/`AFTER` lines. If the code still mismatches after a verified load, save the loader's hash/verify output and the probe's first differing SRAM address and bytes. Do not bypass the identity check.
-
 ## 2. Keyboard software
 
-The PIO receiver runs independently of the SPI bitbang. The cooperative loop polls its eight-word RX FIFO without blocking or using interrupts. At 9600 8N1 one byte takes about 1.04 ms, much longer than an SPI frame. Framing errors and FIFO overruns are counted, not forwarded. The portable 64-byte keyboard queue drops newest on full with a visible counter. No implicit auto-type or replay from the board. Flush buffered keyboard input when new boot starts and before enabling forwarding at download completion.
+The keyboard receiver uses PIO0, independently of FPGA SPI on PIO1. The cooperative loop polls its eight-word RX FIFO without blocking or using interrupts. At 9600 8N1 one byte takes about 1.04 ms, much longer than an SPI frame. Framing errors and FIFO overruns are counted, not forwarded. The portable 64-byte keyboard queue drops newest on full with a visible counter. No implicit auto-type or replay from the board. Flush buffered keyboard input when new boot starts and before enabling forwarding at download completion.
 
 Initial mapping policy (confirm actual module sequences):
 - ASCII letters: map a–z to A–Z for predictable Applesoft command entry during this phase; preserve digits and punctuation including colon, parentheses, quotes, plus, minus, comma and spaces. Shift/caps behavior for ordinary ASCII already handled by host. Preserve existing uppercase; general lowercase support can be enabled in later mode.

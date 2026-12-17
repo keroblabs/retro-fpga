@@ -1,6 +1,7 @@
 #include "app.h"
 #include "boot-download-v1.h"
 #include "protocol.h"
+#include "spi_bitbang.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,6 +11,8 @@
 } } while (0)
 
 typedef struct {
+    spi_bitbang_t wire;
+    // Wire time is tracked in ns; the firmware scheduler uses us.
     uint64_t now, cs_changed, sck_changed, mosi_changed;
     uint32_t minimum;
     bool cs, sck, mosi, sampling_failed, raw, request, response, key, auto_consume;
@@ -120,7 +123,7 @@ static bool sample(void *ctx, bool *level)
 {
     fixture_t *f = ctx;
     CHECK(!f->cs && !f->sck && f->samples == f->selected && f->samples < 13);
-    CHECK(f->now - f->mosi_changed >= f->minimum);
+    CHECK(f->now - f->mosi_changed == f->minimum / 2);
     if ((int)f->samples == f->fail_at) {
         f->sampling_failed = true;
         return false;
@@ -134,17 +137,18 @@ static bool sample(void *ctx, bool *level)
     return true;
 }
 
-static void delay(void *ctx, uint32_t us)
+static void delay(void *ctx, uint32_t ns)
 {
     fixture_t *f = ctx;
-    CHECK(us >= f->minimum);
-    f->now += us;
+    CHECK(ns >= f->minimum / 2);
+    f->now += ns;
 }
 
 static spi_bus_t bus(fixture_t *f)
 {
     static const spi_gpio_ops_t ops = {drive, sample, delay};
-    return (spi_bus_t){&ops, f, f->minimum};
+    f->wire = (spi_bitbang_t){&ops, f, f->minimum};
+    return (spi_bus_t){spi_bitbang_exchange, &f->wire};
 }
 
 static bool uart_read(void *ctx, uint8_t *byte, uint8_t *errors)
@@ -173,7 +177,7 @@ static rom_image_t image(void)
 
 static void app_start(firmware_app_t *app, fixture_t *f, rom_image_t rom)
 {
-    reset_fixture(f, 2);
+    reset_fixture(f, SPI_DEFAULT_HALF_PERIOD_NS);
     app_init(app, bus(f), rom, uart_read, f);
 }
 
@@ -181,7 +185,7 @@ static void steps(firmware_app_t *app, fixture_t *f, unsigned n)
 {
     for (unsigned i = 0; i < n; ++i) {
         const unsigned before = f->closes;
-        app_step(app, f->now);
+        app_step(app, f->now / 1000);
         CHECK(f->closes - before <= 1 && f->cs && !f->sck && !f->mosi);
     }
 }
@@ -197,7 +201,9 @@ static void test_wire(void)
 {
     fixture_t f;
     const uint8_t bytes[] = {0, 0xff, 0xa5, 0x5a};
-    for (unsigned period = 2; period <= 5; period += 3) {
+    const uint32_t half_periods[] = {SPI_DEFAULT_HALF_PERIOD_NS, 2000, 5000};
+    for (unsigned i = 0; i < sizeof(half_periods) / sizeof(*half_periods); ++i) {
+        const uint32_t period = half_periods[i];
         reset_fixture(&f, period);
         f.raw = true;
         const spi_bus_t io = bus(&f);
@@ -205,22 +211,24 @@ static void test_wire(void)
             const uint8_t data = bytes[flags % 4];
             f.raw_rx = (uint16_t)((flags << 8) | data);
             spi_reply_t reply;
-            CHECK(spi_bitbang_frame(&io, SPI_POLL, bytes[(flags + 1) % 4], &reply));
+            const uint64_t start = f.now;
+            CHECK(spi_frame(&io, SPI_POLL, bytes[(flags + 1) % 4], &reply));
             CHECK(reply.flags == flags && reply.data == data);
+            CHECK(f.now - start == 42 * period);
             CHECK(f.cs && !f.sck && !f.mosi && f.now - f.cs_changed >= period);
             CHECK(f.last_tx == ((SPI_POLL << 8) | bytes[(flags + 1) % 4]));
         }
         spi_reply_t reply;
         f.raw_rx = 0x1fa5;
-        CHECK(spi_bitbang_frame(&io, 0x1f, 0x5a, &reply));
+        CHECK(spi_frame(&io, 0x1f, 0x5a, &reply));
         CHECK(reply.flags == 0x1f && reply.data == 0xa5 && f.last_tx == 0x1f5a);
         f.fail_at = 9;
-        CHECK(!spi_bitbang_frame(&io, SPI_CTRL2APL, 0xa5, &reply));
+        CHECK(!spi_frame(&io, SPI_CTRL2APL, 0xa5, &reply));
         CHECK(f.cs && !f.sck && !f.mosi && f.selected == 9);
-        spi_bus_t too_fast = io;
-        too_fast.half_period_us = 1;
-        CHECK(!spi_bitbang_frame(&too_fast, SPI_POLL, 0, &reply));
-        CHECK(!spi_bitbang_frame(&io, 32, 0, &reply));
+        f.wire.half_period_ns = SPI_DEFAULT_HALF_PERIOD_NS - 2;
+        CHECK(!spi_frame(&io, SPI_POLL, 0, &reply));
+        f.wire.half_period_ns = period;
+        CHECK(!spi_frame(&io, 32, 0, &reply));
         CHECK(f.closes == 10);
     }
 }
@@ -236,7 +244,7 @@ static void test_mailbox(void)
     steps(&app, &f, 1); // constant high is not a valid link either
     CHECK(app.diag.invalid_frames == 2 && app.diag.stage == APP_WAIT_BOOT);
     f.raw = false;
-    f.now += UINT64_C(3600000000); // idle has no timeout
+    f.now += UINT64_C(3600000000000); // idle has no timeout
     steps(&app, &f, 1);
     CHECK(f.reads == 0 && f.replies_count == 0);
 
@@ -288,7 +296,8 @@ static void test_boot(void)
     app_start(&app, &f, rom);
     input(&f, "ignored\r\n");
     finish_boot(&app, &f);
-    CHECK(app.diag.stage == APP_DOWNLOAD_COMPLETE && app.diag.download_us > 9000000);
+        CHECK(app.diag.stage == APP_DOWNLOAD_COMPLETE &&
+            app.diag.download_us > 1000000 && app.diag.download_us < 1500000);
     CHECK(app.diag.boot_bytes_consumed == sizeof(f.replies) && f.replies_count == sizeof(f.replies));
     CHECK(!memcmp(f.replies, "\x60\0\xe0\x13", 4));
     CHECK(!memcmp(f.replies + 4, rom.payload, rom.length));
@@ -320,10 +329,10 @@ static void test_faults(void)
     request(&f, IOMEM_BOOT_DOWNLOAD);
     steps(&app, &f, 9); // ACK written, consumption delayed
     CHECK(f.replies_count == 1 && f.response && app.iomem.consumed == 0);
-    f.now = app.iomem.byte_since + IOMEM_BYTE_TIMEOUT_US - 1000;
+    f.now = (app.iomem.byte_since + IOMEM_BYTE_TIMEOUT_US - 1000) * 1000;
     steps(&app, &f, 1);
     CHECK(app.diag.stage == APP_DOWNLOADING);
-    f.now += 1000;
+    f.now += 1000000;
     steps(&app, &f, 3);
     CHECK(app.diag.fault == APP_FAULT_BYTE_TIMEOUT && f.replies_count == 1);
     CHECK(app.diag.boot_bytes_consumed == 0 && app.iomem.accepted == 1);
@@ -349,8 +358,8 @@ static void test_faults(void)
     request(&f, IOMEM_BOOT_DOWNLOAD);
     steps(&app, &f, 10);
     CHECK(f.replies[0] == IOMEM_ACK && app.diag.boot_bytes_consumed == 1);
-    f.now = app.iomem.active_since + IOMEM_BOOT_TIMEOUT_US;
-    app.iomem.byte_since = f.now - 1; // isolate the total deadline
+    f.now = (app.iomem.active_since + IOMEM_BOOT_TIMEOUT_US) * 1000;
+    app.iomem.byte_since = f.now / 1000 - 1; // isolate the total deadline
     steps(&app, &f, 3);
     CHECK(app.diag.fault == APP_FAULT_BOOT_TIMEOUT && f.replies_count == 1);
 }
@@ -389,7 +398,7 @@ static void test_keyboard(void)
     input(&f, "aab\r\n");
     steps(&app, &f, 2);
     CHECK(f.key && f.key_count == 1 && app.keyboard.delivered == 0);
-    f.now += 10 * IOMEM_BYTE_TIMEOUT_US;
+    f.now += UINT64_C(10000) * IOMEM_BYTE_TIMEOUT_US;
     steps(&app, &f, 10);
     CHECK(f.key_count == 1 && app.diag.stage == APP_DOWNLOAD_COMPLETE);
     for (unsigned i = 0; i < 4; ++i) {

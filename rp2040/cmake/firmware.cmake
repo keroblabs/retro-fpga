@@ -31,7 +31,6 @@ add_library(rp2040_service STATIC
     "${RP2040_DIR}/source/keyboard.c"
     "${RP2040_DIR}/source/paddles.c"
     "${RP2040_DIR}/source/rom_download.c"
-    "${RP2040_DIR}/source/spi_bitbang.c"
     "${RP2040_ROM_C}")
 add_dependencies(rp2040_service rp2040_rom)
 target_include_directories(rp2040_service PUBLIC "${RP2040_DIR}/source" "${RP2040_GENERATED}")

@@ -235,6 +235,10 @@ set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {VGA_HSYNC_N}
 # J3_IO43 / U5 pin 43
 set_location_assignment PIN_J9 -to {VGA_VSYNC_N}
 set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {VGA_VSYNC_N}
+# RP2040 GPIO3 / J2_IO43 / U6 pin 43. The RP2040 pad pulls low at reset.
+set_location_assignment PIN_R9 -to {KEY1_RP2040_N}
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {KEY1_RP2040_N}
+set_instance_assignment -name WEAK_PULL_UP_RESISTOR OFF -to KEY1_RP2040_N
 # RP2040 GPIO4 / J2_IO42 / U6 pin 42
 set_location_assignment PIN_U11 -to {spi_miso}
 set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {spi_miso}

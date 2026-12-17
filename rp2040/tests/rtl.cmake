@@ -40,7 +40,7 @@ foreach(hz IN LISTS RP2040_RTL_CLOCKS)
     set(pins firmware_pins_${hz})
     add_executable(${pins} rtl_pins.cpp)
     target_compile_features(${pins} PRIVATE cxx_std_17)
-    target_link_libraries(${pins} PRIVATE rp2040_service)
+    target_link_libraries(${pins} PRIVATE spi_wire_model)
     target_compile_definitions(${pins} PRIVATE INTEGRATION_CLOCK_HZ=${hz})
     verilate(${pins} TOP_MODULE apple_system_spi PREFIX Vapple_system_spi
         SOURCES "${RTL}/apple_system/apple_system_spi.v" VERILATOR_ARGS -Wall --assert)
@@ -54,7 +54,7 @@ foreach(hz IN LISTS RP2040_RTL_CLOCKS)
     add_executable(${boot} rtl_boot.cpp "${ADAPTER}/rtl_model_sdram.cpp"
         "${ADAPTER}/rtl_model_vga.cpp" "${VIDEO}/system/system_timer.c")
     target_compile_features(${boot} PRIVATE cxx_std_17)
-    target_link_libraries(${boot} PRIVATE rp2040_service)
+    target_link_libraries(${boot} PRIVATE spi_wire_model)
     target_include_directories(${boot} PRIVATE "${ADAPTER}" "${VIDEO}/source" "${VIDEO}/system"
         "${VERIFICATION}/source" "${RTL}/verification/source")
     target_compile_options(${boot} PRIVATE -UNDEBUG)

@@ -8,7 +8,7 @@ namespace {
 struct Boundary {
     Vapple_system_spi p;
     uint64_t cycles = 0;
-    PinSpi<Boundary> port{*this, 173000};
+    PinSpi<Boundary> port{*this, 173000000};
     bool post_at_select = false;
 
     Boundary()
@@ -49,11 +49,11 @@ struct Boundary {
         }
     }
 
-    spi_reply_t frame(uint8_t selector, uint8_t data = 0, unsigned half_period = 2)
+    spi_reply_t frame(uint8_t selector, uint8_t data = 0, unsigned half_period_ns = SPI_DEFAULT_HALF_PERIOD_NS)
     {
-        const auto bus = port.bus(half_period);
+        const auto bus = port.bus(half_period_ns);
         spi_reply_t reply{};
-        require(spi_bitbang_frame(&bus, selector, data, &reply), "SPI pin exchange");
+        require(spi_frame(&bus, selector, data, &reply), "SPI pin exchange");
         require(p.spi_cs && !p.spi_clk && !p.spi_mosi, "SPI idle on return");
         return reply;
     }
@@ -112,7 +112,7 @@ void spi_wire()
     }
     for (auto byte : samples) {
         h.cpu_request(byte);
-        const auto r = h.frame(SPI_APL2CTRL, 0, 5);
+        const auto r = h.frame(SPI_APL2CTRL, 0, 5000);
         require(r.flags == 1 && r.data == byte && !h.p.reg_wr_pending_state, "diagnostic bitrate request");
         h.frame(SPI_CTRL2APL, byte);
         require(h.p.reg_rd_pending_state && h.p.reg_rd_data == byte, "IOMEM byte data");
@@ -130,10 +130,12 @@ void spi_wire()
     h.frame(SPI_PDL0, 128); h.frame(SPI_PDL1, 128);
     h.frame(SPI_PDL2, 200); h.frame(SPI_PDL3, 100);
     h.frame(SPI_BUTTONS, 7);
+    h.advance(CPU_PERIOD); // The faster frame can finish before the next CPU falling phase.
     require(h.p.reg_paddle_0 == 128 && h.p.reg_paddle_1 == 128 &&
             h.p.reg_paddle_2 == 200 && h.p.reg_paddle_3 == 100 &&
             h.p.reg_sw0 && h.p.reg_sw1 && h.p.reg_sw2, "pad/button publishing");
     h.frame(SPI_BUTTONS, 0);
+    h.advance(CPU_PERIOD);
     require(!(h.p.reg_sw0 || h.p.reg_sw1 || h.p.reg_sw2), "buttons not released");
 
     h.p.spi_cs = 0; h.advance(8); h.reset();
@@ -147,6 +149,7 @@ void spi_wire()
     }
     require(!h.p.reg_rd_pending_state && h.p.reg_rd_data == 0, "reset-era frame replayed");
     h.frame(SPI_CTRL2APL, 0x5a);
+    h.advance(CPU_PERIOD);
     require(h.p.reg_rd_pending_state && h.p.reg_rd_data == 0x5a, "SPI failed to rearm after reset");
 }
 

@@ -5,6 +5,7 @@ module apple_iie_cyclonev_top #(
 ) (
     input  wire        CLK_50M,
     input  wire        KEY1_N,
+    input  wire        KEY1_RP2040_N,
     input  wire        spi_cs,
     input  wire        spi_clk,
     input  wire        spi_mosi,
@@ -27,25 +28,26 @@ module apple_iie_cyclonev_top #(
     output wire        SD_CARD_CLK
 );
     wire clk, pll_locked;
+    wire board_reset_n = KEY1_N & KEY1_RP2040_N;
     // Separate constant string parameters avoid truncating/padding a PLL
     // frequency string in older Quartus Verilog elaborators.
     generate
         if (CLOCK_HZ == 50_350_000) begin : g_slow
             apple_iie_system_pll #(.OUTPUT_FREQ("50.350000 MHz")) u_pll (
-                .refclk(CLK_50M), .rst(!KEY1_N), .clk(clk), .locked(pll_locked));
+                .refclk(CLK_50M), .rst(!board_reset_n), .clk(clk), .locked(pll_locked));
         end else if (CLOCK_HZ == 100_700_000) begin : g_fast
             apple_iie_system_pll #(.OUTPUT_FREQ("100.700000 MHz")) u_pll (
-                .refclk(CLK_50M), .rst(!KEY1_N), .clk(clk), .locked(pll_locked));
+                .refclk(CLK_50M), .rst(!board_reset_n), .clk(clk), .locked(pll_locked));
         end else begin : g_invalid_clock
             // A deliberately undefined entity rejects unsupported builds.
             unsupported_apple_iie_master_clock invalid();
         end
     endgenerate
 
-    // KEY1 asserts both the PLL reset and the Apple reset. If the PLL loses
-    // lock, KEY1 also provides a manual way to re-acquire it. Loss of lock
-    // asserts reset even if the master stops; release requires four edges.
-    wire async_reset_n = KEY1_N & pll_locked;
+    // Either reset input asserts both the PLL and Apple resets. Loss of lock
+    // also asserts Apple reset even if the master stops; release requires
+    // both reset inputs high, PLL lock, and four master clock edges.
+    wire async_reset_n = board_reset_n & pll_locked;
     (* altera_attribute = "-name SYNCHRONIZER_IDENTIFICATION FORCED_IF_ASYNCHRONOUS" *)
     reg [3:0] reset_release = 4'b0000;
     always @(posedge clk or negedge async_reset_n) begin

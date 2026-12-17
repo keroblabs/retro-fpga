@@ -44,9 +44,9 @@ derive_clock_uncertainty
 puts "WARNING: SDRAM board flight-time/uncertainty bounds are provisional (first fit only)"
 
 # These four board inputs enter explicit two-stage synchronizers only.
-# KEY1_N asynchronously asserts both PLL reset and reset-release synchronizer.
+# Both active-low reset inputs asynchronously assert PLL and Apple reset.
 # No SPI internal clock-domain cuts, no SDRAM DQ false paths.
-set_false_path -from [get_ports {spi_cs spi_clk spi_mosi CAS_IN KEY1_N}]
+set_false_path -from [get_ports {spi_cs spi_clk spi_mosi CAS_IN KEY1_N KEY1_RP2040_N}]
 # VGA/cassette/annunciator and MISO outputs do not have an external
 # synchronous sampling clock in this build. Bound their internal output
 # propagation by a master period; final SPI electrical timing is deferred.
