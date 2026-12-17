@@ -19,6 +19,7 @@ boot_entry_point:
         LDA #$A0
         LDX #$00
 clear_screen:
+        STA $0300,X
         STA $0400,X
         STA $0500,X
         STA $0600,X
