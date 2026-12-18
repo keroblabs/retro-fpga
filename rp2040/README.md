@@ -55,6 +55,77 @@ no assembler or external ROM download is needed for that default. The firmware k
 application. The map and `readelf` output describe the complete SDK and
 application memory footprint.
 
+
+## Native USB host test (QMTECH, experimental)
+
+The optional `RP2040_BUILD_USB_HOST_TEST=ON` profile builds
+`rp2040_usb_host_test.elf`, a standalone SRAM-only diagnostic in this
+same SDK project. It replaces the experimental PIO USB design in
+`../rp2040-usb-host-test/` (retained for reference only).
+It uses the RP2040 dedicated USB_DP/USB_DM pins at J4 in **fixed host mode**
+(TinyUSB root port 0), not PIO, and the SDK's pinned TinyUSB submodule.
+No Apple ROM, FPGA SPI/reset service, Hobbytronics GPIO18 RX, USB CDC,
+or background flash programming is included. The normal Apple target
+is unchanged. Initial qualification is a directly attached boot-protocol
+keyboard (low/full speed); hub and arbitrary HID-report support are deferred.
+
+### Build on devel
+
+From the repository root, reuse the exact qualified SDK and toolchain:
+
+```sh
+export PICO_SDK_PATH="$HOME/Tools/pico-sdk-2.2.0"
+export PICO_TOOLCHAIN_PATH="$HOME/Tools/gcc_toolchain_arm"
+export PATH="$PICO_TOOLCHAIN_PATH/bin:$PATH"
+git -C "$PICO_SDK_PATH" submodule update --init --depth 1 lib/tinyusb
+cmake -S rp2040 -B rp2040/build/native-usb -DCMAKE_BUILD_TYPE=Debug \
+    -DPICO_SDK_PATH="$PICO_SDK_PATH" \
+    -DPICO_TOOLCHAIN_PATH="$PICO_TOOLCHAIN_PATH" \
+    -DRP2040_BUILD_USB_HOST_TEST=ON \
+    -DRP2040_ENABLE_KEYBOARD_UART=OFF &&
+cmake --build rp2040/build/native-usb --parallel 4
+arm-none-eabi-size rp2040/build/native-usb/rp2040_usb_host_test.elf
+arm-none-eabi-readelf -h -lW rp2040/build/native-usb/rp2040_usb_host_test.elf
+```
+
+Use a fresh build directory. Do not switch TinyUSB to master. Inspect
+all ELF LOAD ranges as described in the [existing workflow](../docs/rp2040-workflow.md).
+Copy this ELF and `scripts/program-rp2040.sh` to Tray using the established
+SCP/checksum workflow. Load using `bash program-rp2040.sh --sram rp2040_usb_host_test.elf`.
+The FPGA will not boot the Apple ROM while this diagnostic is running;
+reload the regular bring-up ELF when done.
+
+### Wiring
+
+* J4 USB data pair connects to the chip's USB PHY. The daughterboard does
+  **not** provide USB VBUS or ID detection. Use the previously qualified
+  externally powered adapter; follow the [USB power notes](../docs/hardware/qmtech-cyclone-v/usb-host-power.md).
+  Confirm 5 V VBUS, common ground, proper protection and no backfeed.
+* Optional UART0 diagnostics: RP2040 GPIO16 (J1 TMS) TX to the adapter RX,
+  GPIO17 (J1 TDI) RX to adapter TX only if needed, common ground,
+  115200 8N1, 3.3 V logic. Leave GPIO18 unconfigured. Disconnect/isolate
+  the daughterboard J1 JTAG wiring before using GPIO16/17; use JP4 SWD.
+* GPIO25 D1 is the diagnostic LED. No serial adapter is required for the LED.
+
+| stage | LED pattern | Meaning |
+| --- | --- | --- |
+| 0 | 100 ms ON / 100 ms OFF | host initialized; no device attached |
+| 1 | 1800 ms ON / 200 ms OFF | attach detected; waiting for keyboard enumeration |
+| 2 | 200 ms ON / 1800 ms OFF | host init failed, or no keyboard mounted after 8 s |
+| 3 | 1000 ms ON / 1000 ms OFF | keyboard HID interface mounted; no valid report yet |
+| 4 | 400 ms ON / 400 ms OFF | at least one valid keyboard report received |
+
+On unplug, return to stage 0. Reconnect and retest. Type A, arrows,
+and left/right Alt, Shift, Ctrl; compare press and release lines.
+UART logging is bounded/nonblocking and drops complete lines on overflow;
+the SWD counters remain authoritative. Use the unstripped ELF symbol
+`usb_host_diag` to inspect initialization, root attach/detach, device/HID
+mounts, raw report bytes/length, last VID/PID, modifiers, keys, poll retries,
+and dropped lines. Read the raw snapshot only with matching even
+`report_seq` values before/after it. The LED reports observed test stages,
+not enumeration success for general USB devices. Hardware execution has
+not yet been qualified.
+
 ## Direct SD boot
 
 To download the SD boot/ProDOS driver in slot 7, build a separate SRAM ELF

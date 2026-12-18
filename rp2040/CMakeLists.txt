@@ -33,6 +33,30 @@ if(NOT PICO_SDK_VERSION_STRING VERSION_EQUAL "2.2.0")
 endif()
 
 option(RP2040_ENABLE_KEYBOARD_UART "Enable receive-only PIO UART on qualified Hobbytronics GPIO18 wiring" OFF)
+
+# Native USB diagnostic image is isolated from the Apple service/ROM build.
+# Default OFF keeps the existing workflow unchanged even without TinyUSB.
+option(RP2040_BUILD_USB_HOST_TEST "Build only the native USB host SRAM diagnostic" OFF)
+if(RP2040_BUILD_USB_HOST_TEST)
+    if(NOT TARGET tinyusb_host)
+        message(FATAL_ERROR "Initialise lib/tinyusb in the Pico SDK 2.2.0 checkout")
+    endif()
+    if(RP2040_ENABLE_KEYBOARD_UART)
+        message(FATAL_ERROR "USB host test does not support Hobbytronics GPIO18 RX")
+    endif()
+    add_executable(rp2040_usb_host_test source/usb_host/keyboard_host.c)
+    target_include_directories(rp2040_usb_host_test PRIVATE source/usb_host)
+    target_link_libraries(rp2040_usb_host_test PRIVATE pico_stdlib hardware_uart tinyusb_host)
+    target_compile_options(rp2040_usb_host_test PRIVATE -Wall -Wextra)
+    # More room for TinyUSB enumeration, HID callbacks, and snprintf.
+    target_compile_definitions(rp2040_usb_host_test PRIVATE PICO_STACK_SIZE=0x1000)
+    pico_enable_stdio_uart(rp2040_usb_host_test 0)
+    pico_enable_stdio_usb(rp2040_usb_host_test 0)
+    pico_set_binary_type(rp2040_usb_host_test no_flash)
+    pico_add_map_output(rp2040_usb_host_test)
+    return()
+endif()
+
 set(RP2040_KEYBOARD_BAUD "9600" CACHE STRING "Qualified Hobbytronics UART baud (8N1)")
 set(RP2040_SPI_HZ "2000000" CACHE STRING "FPGA SPI clock (2 MHz normal, 250/100 kHz diagnostic)")
 if(NOT RP2040_SPI_HZ MATCHES "^(2000000|250000|100000)$")

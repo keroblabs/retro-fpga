@@ -1,0 +1,419 @@
+/*
+ * Native RP2040 USB host bring-up for the QMTECH daughterboard.
+ * HID event decoding adapted from Claudomiro's rp2040-usb-host-test
+ * (itself based on Pico-PIO-USB host_hid_to_device_cdc, MIT).
+ * Single core: TinyUSB task, nonblocking UART drain, LED diagnostics.
+ * No FPGA reset/transport, no Hobbytronics RX, no flash writes.
+ */
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdarg.h>
+#include <string.h>
+#include "hardware/gpio.h"
+#include "hardware/uart.h"
+#include "pico/stdlib.h"
+#include "tusb.h"
+#include "host/hcd.h"
+
+#define LOG_UART_ID uart0
+#define LOG_TX_PIN 16u
+#define LOG_RX_PIN 17u
+#define LOG_BAUD 115200u
+#define LOG_RING_SIZE 1024u
+#define HID_STATE_MAX CFG_TUH_HID
+#define ENUM_TIMEOUT_MS 8000u
+#define RETRY_MS 10u
+
+enum usb_test_stage {
+    USB_WAITING = 0, USB_ENUMERATING, USB_ERROR, USB_KEYBOARD_MOUNTED, USB_REPORT_RECEIVED
+};
+
+/* Read with SWD/GDB: symbol usb_host_diag. Only attach/remove counters and
+ * attached are written from the event hook (potentially in IRQ context).
+ * report_seq is odd during snapshot update, even when complete. */
+volatile struct {
+    uint32_t stage, initialized, attached, attach_count, detach_count;
+    uint32_t device_mounts, hid_mounts, keyboard_mounts, hid_unmounts;
+    uint32_t reports, keyboard_reports, bad_lengths, rollover_reports;
+    uint32_t poll_failures, poll_recoveries, dropped_lines;
+    uint32_t report_seq, last_dev, last_instance, last_protocol, last_length;
+    uint32_t last_vid, last_pid;
+    uint8_t last_report[64];
+    uint8_t modifiers, keys[6];
+} usb_host_diag;
+
+static char log_ring[LOG_RING_SIZE];
+static unsigned log_head, log_tail, log_count;
+
+/* All logging and draining occur in main/task context. No spinlocks.
+ * Reserve the complete record (including CRLF) before writing it. */
+static void log_line(const char *fmt, ...)
+{
+    char buf[192];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if (n < 0) return;
+    unsigned len = (unsigned)n;
+    if (len >= sizeof(buf) - 2u) {
+        len = sizeof(buf) - 5u;
+        memcpy(buf + len, "...", 3);
+        len += 3;
+    }
+    buf[len++] = '\r';
+    buf[len++] = '\n';
+    if (len > LOG_RING_SIZE - log_count) {
+        usb_host_diag.dropped_lines++;
+        return;
+    }
+    for (unsigned i = 0; i < len; ++i) {
+        log_ring[log_head] = buf[i];
+        log_head = (log_head + 1u) % LOG_RING_SIZE;
+    }
+    log_count += len;
+}
+
+static void log_drain(void)
+{
+    /* Bounded, nonblocking: never wait for the serial port. */
+    for (unsigned i = 0; i < 32u && log_count && uart_is_writable(LOG_UART_ID); ++i) {
+        uart_putc_raw(LOG_UART_ID, log_ring[log_tail]);
+        log_tail = (log_tail + 1u) % LOG_RING_SIZE;
+        --log_count;
+    }
+}
+
+static const char *hid_key_name(uint8_t keycode)
+{
+  static const struct { uint8_t id; const char *name; } tbl[] = {
+    /* letters */
+    {0x04,"A"},{0x05,"B"},{0x06,"C"},{0x07,"D"},{0x08,"E"},{0x09,"F"},{0x0a,"G"},
+    {0x0b,"H"},{0x0c,"I"},{0x0d,"J"},{0x0e,"K"},{0x0f,"L"},{0x10,"M"},{0x11,"N"},
+    {0x12,"O"},{0x13,"P"},{0x14,"Q"},{0x15,"R"},{0x16,"S"},{0x17,"T"},{0x18,"U"},
+    {0x19,"V"},{0x1a,"W"},{0x1b,"X"},{0x1c,"Y"},{0x1d,"Z"},
+    /* digits */
+    {0x1e,"1"},{0x1f,"2"},{0x20,"3"},{0x21,"4"},{0x22,"5"},{0x23,"6"},{0x24,"7"},
+    {0x25,"8"},{0x26,"9"},{0x27,"0"},
+    /* control / punctuation (high-confidence ids) */
+    {0x28,"ENTER"},{0x29,"ESC"},{0x2a,"BACKSPACE"},{0x2b,"TAB"},{0x2c,"SPACE"},
+    /* navigation */
+    {0x4a,"HOME"},{0x4d,"END"},{0x4b,"PGUP"},{0x4c,"PGDN"},
+    {0x4f,"RIGHT"},{0x50,"LEFT"},{0x51,"DOWN"},{0x52,"UP"},
+    /* function keys F1..F12 */
+    {0x3a,"F1"},{0x3b,"F2"},{0x3c,"F3"},{0x3d,"F4"},{0x3e,"F5"},{0x3f,"F6"},
+    {0x40,"F7"},{0x41,"F8"},{0x42,"F9"},{0x43,"F10"},{0x44,"F11"},{0x45,"F12"},
+  };
+  for (unsigned i = 0; i < sizeof(tbl)/sizeof(tbl[0]); i++)
+    if (tbl[i].id == keycode) return tbl[i].name;
+  static char hexbuf[8];
+  snprintf(hexbuf, sizeof(hexbuf), "0x%02X", keycode);
+  return hexbuf;
+}
+
+// HID report modifier bitmap: b0..b7 = LCTL LSFT LALT LGUI RCTL RSFT RALT RGUI
+// (per the USB HID spec / TinyUSB's hid_keyboard_report_t::modifier).
+static const char *const modifier_names[8] =
+  {"LCTL","LSFT","LALT","LGUI","RCTL","RSFT","RALT","RGUI"};
+
+static void log_modifiers(uint8_t mods)
+{
+  char modstr[48] = "";
+  size_t used = 0;
+  for (int b = 0; b < 8; b++) {
+    if (mods & (1u << b)) {
+      int n = snprintf(modstr + used, sizeof(modstr) - used, " %s", modifier_names[b]);
+      if (n > 0 && (size_t)n < sizeof(modstr) - used) used += (size_t)n;
+    }
+  }
+  log_line("            modifiers:%s", modstr[0] ? modstr : " (none)");
+}
+
+
+
+typedef struct {
+    bool valid, poll_pending, len_warned, seen_report;
+    uint8_t dev_addr, instance, protocol;
+    uint32_t retry_at;
+    hid_keyboard_report_t prev;
+} hid_slot_t;
+static hid_slot_t slots[HID_STATE_MAX];
+
+static hid_slot_t *slot_find(uint8_t dev_addr, uint8_t instance)
+{
+    for (unsigned i = 0; i < HID_STATE_MAX; ++i)
+        if (slots[i].valid && slots[i].dev_addr == dev_addr && slots[i].instance == instance)
+            return &slots[i];
+    return NULL;
+}
+
+static hid_slot_t *slot_claim(uint8_t dev_addr, uint8_t instance, uint8_t protocol)
+{
+    hid_slot_t *s = slot_find(dev_addr, instance);
+    if (!s) {
+        for (unsigned i = 0; i < HID_STATE_MAX; ++i)
+            if (!slots[i].valid) { s = &slots[i]; break; }
+    }
+    if (!s) return NULL;
+    memset(s, 0, sizeof(*s));
+    s->valid = true;
+    s->dev_addr = dev_addr;
+    s->instance = instance;
+    s->protocol = protocol;
+    return s;
+}
+
+static uint32_t now_ms(void) { return to_ms_since_boot(get_absolute_time()); }
+
+static void request_poll(hid_slot_t *s)
+{
+    if (tuh_hid_receive_report(s->dev_addr, s->instance)) {
+        if (s->poll_pending) {
+            usb_host_diag.poll_recoveries++;
+            log_line("[HID] polling resumed");
+        }
+        s->poll_pending = false;
+    } else {
+        usb_host_diag.poll_failures++;
+        if (!s->poll_pending)
+            log_line("[HID] receive request failed; retrying");
+        s->poll_pending = true;
+        s->retry_at = now_ms() + RETRY_MS;
+    }
+}
+
+static void retry_pending_polls(void)
+{
+    uint32_t now = now_ms();
+    for (unsigned i = 0; i < HID_STATE_MAX; ++i)
+        if (slots[i].valid && slots[i].poll_pending &&
+            (int32_t)(now - slots[i].retry_at) >= 0)
+            request_poll(&slots[i]);
+}
+
+/* TinyUSB 0.18 event hook: no logging or stack calls from IRQ context.
+ * Direct root-port devices only; hubs are deliberately disabled. */
+void tuh_event_hook_cb(uint8_t rhport, uint32_t eventid, bool in_isr)
+{
+    (void)in_isr;
+    if (rhport != 0) return;
+    if (eventid == HCD_EVENT_DEVICE_ATTACH) {
+        usb_host_diag.attached = 1;
+        usb_host_diag.attach_count++;
+    } else if (eventid == HCD_EVENT_DEVICE_REMOVE) {
+        usb_host_diag.attached = 0;
+        usb_host_diag.detach_count++;
+    }
+}
+
+void tuh_mount_cb(uint8_t dev_addr)
+{
+    usb_host_diag.device_mounts++;
+    log_line("[USB] configured dev=%u", dev_addr);
+}
+
+void tuh_umount_cb(uint8_t dev_addr)
+{
+    for (unsigned i = 0; i < HID_STATE_MAX; ++i)
+        if (slots[i].valid && slots[i].dev_addr == dev_addr)
+            memset(&slots[i], 0, sizeof(slots[i]));
+    usb_host_diag.modifiers = 0;
+    for (unsigned i = 0; i < 6; ++i) usb_host_diag.keys[i] = 0;
+    log_line("[USB] removed dev=%u", dev_addr);
+}
+
+void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t instance,
+                      uint8_t const *desc_report, uint16_t desc_len)
+{
+    (void)desc_report;
+    (void)desc_len;
+    uint8_t protocol = tuh_hid_interface_protocol(dev_addr, instance);
+    uint16_t vid = 0, pid = 0;
+    tuh_vid_pid_get(dev_addr, &vid, &pid);
+    usb_host_diag.last_vid = vid;
+    usb_host_diag.last_pid = pid;
+    usb_host_diag.hid_mounts++;
+    log_line("[HID] mounted dev=%u iface=%u VID:%04X PID:%04X protocol=%u",
+             dev_addr, instance, vid, pid, protocol);
+    if (protocol != HID_ITF_PROTOCOL_KEYBOARD && protocol != HID_ITF_PROTOCOL_MOUSE) {
+        log_line("[HID] non-boot interface ignored");
+        return;
+    }
+    hid_slot_t *s = slot_claim(dev_addr, instance, protocol);
+    if (!s) {
+        log_line("[HID] state table full");
+        return;
+    }
+    if (protocol == HID_ITF_PROTOCOL_KEYBOARD) usb_host_diag.keyboard_mounts++;
+    request_poll(s);
+}
+
+void tuh_hid_umount_cb(uint8_t dev_addr, uint8_t instance)
+{
+    hid_slot_t *s = slot_find(dev_addr, instance);
+    if (s) {
+        if (s->protocol == HID_ITF_PROTOCOL_KEYBOARD) {
+            usb_host_diag.modifiers = 0;
+            for (unsigned i = 0; i < 6; ++i) usb_host_diag.keys[i] = 0;
+        }
+        memset(s, 0, sizeof(*s));
+    }
+    usb_host_diag.hid_unmounts++;
+    log_line("[HID] unmounted dev=%u iface=%u", dev_addr, instance);
+}
+
+static bool find_key_in_report(const hid_keyboard_report_t *r, uint8_t kc)
+{
+    for (unsigned i = 0; i < 6; ++i) if (r->keycode[i] == kc) return true;
+    return false;
+}
+
+static void log_modifier_diff(uint8_t old, uint8_t cur)
+{
+    for (unsigned b = 0; b < 8; ++b) {
+        uint8_t bit = (uint8_t)(1u << b);
+        if ((old ^ cur) & bit)
+            log_line("[MOD] %s %s", cur & bit ? "PRESS" : "UP", modifier_names[b]);
+    }
+}
+
+static void capture_report(uint8_t dev, uint8_t instance, uint8_t protocol,
+                           uint8_t const *report, uint16_t len)
+{
+    ++usb_host_diag.report_seq;
+    usb_host_diag.last_dev = dev;
+    usb_host_diag.last_instance = instance;
+    usb_host_diag.last_protocol = protocol;
+    usb_host_diag.last_length = len;
+    for (unsigned i = 0; i < sizeof(usb_host_diag.last_report); ++i)
+        usb_host_diag.last_report[i] = i < len ? report[i] : 0;
+    ++usb_host_diag.report_seq;
+}
+
+void tuh_hid_report_received_cb(uint8_t dev_addr, uint8_t instance,
+                                uint8_t const *report, uint16_t len)
+{
+    hid_slot_t *s = slot_find(dev_addr, instance);
+    if (!s) return;
+    usb_host_diag.reports++;
+    capture_report(dev_addr, instance, s->protocol, report, len);
+    if (s->protocol == HID_ITF_PROTOCOL_KEYBOARD) {
+        if (len != sizeof(hid_keyboard_report_t)) {
+            usb_host_diag.bad_lengths++;
+            if (!s->len_warned)
+                log_line("[HID] unexpected keyboard report length %u", len);
+            s->len_warned = true;
+            goto rearm;
+        }
+        hid_keyboard_report_t cur;
+        memcpy(&cur, report, sizeof(cur));
+        for (unsigned i = 0; i < 6; ++i) {
+            /* ErrorRollOver, POSTFail, ErrorUndefined are not keys. */
+            if (cur.keycode[i] >= 1 && cur.keycode[i] <= 3) {
+                usb_host_diag.rollover_reports++;
+                goto rearm;
+            }
+        }
+        s->seen_report = true;
+        usb_host_diag.keyboard_reports++;
+        usb_host_diag.modifiers = cur.modifier;
+        for (unsigned i = 0; i < 6; ++i) usb_host_diag.keys[i] = cur.keycode[i];
+        for (unsigned i = 0; i < 6; ++i) {
+            uint8_t kc = cur.keycode[i];
+            if (kc && !find_key_in_report(&s->prev, kc)) {
+                log_line("[KBD] PRESS %-10s", hid_key_name(kc));
+                log_modifiers(cur.modifier);
+            }
+        }
+        for (unsigned i = 0; i < 6; ++i) {
+            uint8_t kc = s->prev.keycode[i];
+            if (kc && !find_key_in_report(&cur, kc))
+                log_line("[KBD] UP    %-10s", hid_key_name(kc));
+        }
+        log_modifier_diff(s->prev.modifier, cur.modifier);
+        s->prev = cur;
+    } else {
+        /* Boot mouse minimum is buttons, X, Y. Optional wheel may follow. */
+        if (len < 3u) {
+            usb_host_diag.bad_lengths++;
+            if (!s->len_warned) log_line("[HID] short mouse report %u", len);
+            s->len_warned = true;
+        } else {
+            log_line("[MOUSE] buttons=%02X x=%d y=%d wheel=%d", report[0],
+                     (int8_t)report[1], (int8_t)report[2],
+                     len >= 4u ? (int8_t)report[3] : 0);
+        }
+    }
+rearm:
+    request_poll(s);
+}
+
+static void led_task(void)
+{
+    static uint32_t seen_attach, attach_at, stage_at;
+    static uint32_t previous_stage = UINT32_MAX;
+    uint32_t now = now_ms();
+    if (seen_attach != usb_host_diag.attach_count) {
+        seen_attach = usb_host_diag.attach_count;
+        attach_at = now;
+        log_line("[USB] device attached");
+    }
+    uint32_t stage = USB_WAITING;
+    if (!usb_host_diag.initialized) {
+        stage = USB_ERROR;
+    } else if (usb_host_diag.attached) {
+        stage = (now - attach_at >= ENUM_TIMEOUT_MS) ? USB_ERROR : USB_ENUMERATING;
+        for (unsigned i = 0; i < HID_STATE_MAX; ++i) {
+            if (!slots[i].valid || slots[i].protocol != HID_ITF_PROTOCOL_KEYBOARD) continue;
+            if (slots[i].seen_report) { stage = USB_REPORT_RECEIVED; break; }
+            stage = USB_KEYBOARD_MOUNTED;
+        }
+    }
+    if (previous_stage != stage) {
+        previous_stage = stage;
+        stage_at = now;
+        usb_host_diag.stage = stage;
+        log_line("[USB] stage=%u", (unsigned)stage);
+    }
+    uint32_t phase = now - stage_at;
+    bool on = false;
+    switch (stage) {
+        case USB_WAITING: on = phase % 200u < 100u; break;
+        case USB_ENUMERATING: on = phase % 2000u < 1800u; break;
+        case USB_ERROR: on = phase % 2000u < 200u; break;
+        case USB_KEYBOARD_MOUNTED: on = phase % 2000u < 1000u; break;
+        case USB_REPORT_RECEIVED: on = phase % 800u < 400u; break;
+    }
+    gpio_put(PICO_DEFAULT_LED_PIN, on);
+}
+
+int main(void)
+{
+    gpio_init(PICO_DEFAULT_LED_PIN);
+    gpio_set_dir(PICO_DEFAULT_LED_PIN, GPIO_OUT);
+    gpio_put(PICO_DEFAULT_LED_PIN, 0);
+    uart_init(LOG_UART_ID, LOG_BAUD);
+    gpio_set_function(LOG_TX_PIN, GPIO_FUNC_UART);
+    gpio_set_function(LOG_RX_PIN, GPIO_FUNC_UART);
+    log_line("QMTECH RP2040 native USB host test, UART0 GP16/GP17");
+    log_drain();
+
+    /* Native USB controller root port 0, not PIO port 1.
+     * SDK startup provides the 48 MHz USB clock. VBUS is external. */
+    tusb_rhport_init_t host_init = {
+        .role = TUSB_ROLE_HOST,
+        .speed = TUSB_SPEED_AUTO
+    };
+    usb_host_diag.initialized = tusb_init(0, &host_init);
+    log_line("[USB] native host init=%u", (unsigned)usb_host_diag.initialized);
+    while (true) {
+        if (usb_host_diag.initialized) {
+            tuh_task_ext(0, false);
+            retry_pending_polls();
+        }
+        led_task();
+        log_drain();
+        tight_loop_contents();
+    }
+}

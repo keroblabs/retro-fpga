@@ -1,0 +1,20 @@
+#ifndef RETRO_USB_HOST_TUSB_CONFIG_H
+#define RETRO_USB_HOST_TUSB_CONFIG_H
+
+/* TinyUSB 0.18 as supplied by Pico SDK 2.2.0.
+ * Native RP2040 root port 0, fixed host, direct HID devices only. */
+#define CFG_TUSB_OS OPT_OS_PICO
+#define CFG_TUD_ENABLED 0
+#define CFG_TUH_ENABLED 1
+#define CFG_TUSB_RHPORT0_MODE (OPT_MODE_HOST | OPT_MODE_FULL_SPEED)
+#define CFG_TUH_MAX_SPEED OPT_MODE_FULL_SPEED
+#define CFG_TUH_RPI_PIO_USB 0
+#define CFG_TUH_HUB 0
+#define CFG_TUH_DEVICE_MAX 1
+#define CFG_TUH_HID 4
+#define CFG_TUH_ENUMERATION_BUFSIZE 512
+#define CFG_TUH_HID_EPIN_BUFSIZE 64
+#define CFG_TUH_HID_EPOUT_BUFSIZE 64
+#define CFG_TUH_MEM_ALIGN __attribute__((aligned(4)))
+
+#endif
