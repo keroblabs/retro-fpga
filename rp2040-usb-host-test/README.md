@@ -6,19 +6,21 @@ GPIOs — based on [Pico-PIO-USB](https://github.com/sekigon-gonnoc/Pico-PIO-USB
 and TinyUSB.
 
 Plug in a USB keyboard and watch key presses appear on your PC over the Pico's
-native serial port.
+Plug in a USB keyboard and watch key presses appear on your terminal over UART0
+(GP17 TXD / GP18 RXD, 115200 baud) — no PC-side driver, just an adapter.
 
 ```
   USB keyboard ──> D-/D+ GPIOs (bit-banged by PIO, core1)
                         │
                    [RP2040] TinyUSB host stack + Pico-PIO-USB HCD
                         │
-  PC <── serial log ──── native USB port (device CDC, core0)
+  PC <── UART log ───── GP17 TXD / GP18 RXD @ 115200 (core0 drains the ring)
 ```
 
 ## What the firmware does
 
-* Device stack on the native USB port = **CDC serial console** (any serial terminal).
+* Console output over **UART0 on GP17 (TXD) / GP18 RXD)** at 115200 baud — hook up a
+  USB-UART adapter. No USB device stack is compiled in.
 * Host stack bit-bangs USB on two GPIOs via PIO; runs SOF-critical work on **core1**.
 * On device mount it logs `VID:PID` and the HID protocol, then polls reports:
 
@@ -44,7 +46,7 @@ unknown keys print as raw `0xNN`. A mouse plugged in gets a simple button/x/y/wh
 sudo apt install gcc-arm-none-eabi cmake ninja-build git python3   # Debian/Ubuntu
 git clone <this folder>
 cd rp2040-usb-host-test
-./build.sh                 # clones pico-sdk 2.1.0 + tinyusb master + Pico-PIO-USB, builds
+./build.sh                 # clones pico-sdk (default tag 2.3.1) + tinyusb master + Pico-PIO-USB, builds
 # -> build/firmware/keyboard_host_test.uf2
 ```
 
@@ -76,8 +78,8 @@ appear with current TinyUSB master; they are expected and safe to ignore.
 
 1. Hold **BOOTSEL**, plug the Pico into your PC, release → drag `keyboard_host_test.uf2`
    onto the drive.
-2. Open a serial terminal on the new COM/`ttyACM*` port (e.g. Arduino Serial Monitor,
-   `picocom -b 115200 /dev/ttyACM0`; baud doesn't matter for CDC).
+2. Connect a USB-UART adapter to **GP17 (adapter RXD)** and **GP18 (adapter TXD)**,
+   common ground, then open it at **115200 8N1** (e.g. `picocom -b 115200 /dev/ttyUSB0`).
 3. Wire your keyboard to the PIO host pins and power it (see below).
 4. You should see the "ready" banner, then mount + keystroke lines as you type.
 
@@ -92,7 +94,8 @@ appear with current TinyUSB master; they are expected and safe to ignore.
 * Hubs are supported but less reliable than a direct connection with bit-banging;
   long/untwisted wires and electrical noise will cause enumeration failures.
 * Optional LED feedback: rebuild with `-DKBD_TEST_LED_PIN=25` (on-board LED of a
-  Pico W) via `target_compile_definitions` in `firmware/CMakeLists.txt`.
+  Pico W) via `target_compile_definitions` in `firmware/CMakeLists.txt`; the LED
+  lights while any keyboard key or modifier is physically held.
 
 ## Project layout
 
@@ -102,17 +105,16 @@ rp2040-usb-host-test/
 ├── CMakeLists.txt         top-level project (pico-sdk import, adds deps + firmware)
 └── firmware/
     ├── CMakeLists.txt     target; links pico_stdlib, pico_pio_usb,
-    │                      tinyusb_device/host and the PIO USB HCD/DCD sources
-    ├── keyboard_host.c    main: dual-core host+device, HID event logging
+    ├── CMakeLists.txt     target; links pico_stdlib, pico_pio_usb, tinyusb_host
+    │                      and the PIO USB HCD/DCD sources
     ├── tusb_config.h      TinyUSB config (CDC console + 4 HID devices + hub)
-    └── usb_descriptors.c  CDC-only device descriptors for the PC side
 ```
 
 ## Troubleshooting
 
 | Symptom | Likely cause |
 |---|---|
-| No serial port appears | UF2 not flashed / wrong port; reflash holding BOOTSEL |
+| Nothing prints on the terminal | Adapter on GP17/GP18 (not swapped), common ground, 115200 baud; reflash holding BOOTSEL if unresponsive |
 | Banner prints but keyboard never mounts | No 5 V on the host port (VBUS switch), swapped D+/D−, missing series resistors, cable too long |
 | Mounts once then errors | Bit-bang latency — reduce other core1 work, shorter wires, or try a hub off a *native* port instead |
 | Garbled keystrokes | Keyboard is low-speed and needs LS/FS handling — should work (LS host is supported), but check wiring quality first |
