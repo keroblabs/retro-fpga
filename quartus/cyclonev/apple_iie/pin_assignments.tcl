@@ -348,3 +348,11 @@ set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {PHY_RXD[2]}
 set_location_assignment PIN_E12 -to {PHY_RXD[3]}
 set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {PHY_RXD[3]}
 set_instance_assignment -name WEAK_PULL_UP_RESISTOR ON -to eth_spi_cs
+
+# MII source-synchronous I/O: keep capture/launch registers at the pads.
+foreach port {PHY_RXDV PHY_RXER PHY_RXD[0] PHY_RXD[1] PHY_RXD[2] PHY_RXD[3]} {
+    set_instance_assignment -name FAST_INPUT_REGISTER ON -to $port
+}
+foreach port {PHY_TXEN PHY_TXD[0] PHY_TXD[1] PHY_TXD[2] PHY_TXD[3]} {
+    set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to $port
+}

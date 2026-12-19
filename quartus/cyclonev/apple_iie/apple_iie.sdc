@@ -40,7 +40,6 @@ puts "INFO: Apple system PLL output [get_clock_info -name $system_clk], period $
 # Reuse the qualified controller's delay equations, not a duplicate.
 source ../../../rtl/apple_fpga/rtl_fpga/sdram/sdram_timing.sdc
 constrain_sdram_block $period_ns 0.0 2.0 0.0 2.0 0.0 2.0 0.5 2 6 $system_clk
-derive_clock_uncertainty
 puts "WARNING: SDRAM board flight-time/uncertainty bounds are provisional (first fit only)"
 
 # These four board inputs enter explicit two-stage synchronizers only.
@@ -66,11 +65,24 @@ create_clock -name eth_rx_clk -period 40.000 [get_ports PHY_RXCLK]
 create_clock -name eth_tx_clk -period 40.000 [get_ports PHY_TXCLK]
 # Bundled frame data/length are protected by ownership toggles and
 # dual-clock RAM; all single-bit control crossings are synchronized.
-set_clock_groups -asynchronous -group [get_clocks eth_rx_clk] -group [get_clocks eth_tx_clk] -group $system_clk
-# Provisional board+PHY interface bounds; confirm in first TimeQuest fit.
-set_input_delay -clock eth_rx_clk -max 12.0 [get_ports {PHY_RXD[*] PHY_RXDV PHY_RXER}]
-set_input_delay -clock eth_rx_clk -min 0.0 [get_ports {PHY_RXD[*] PHY_RXDV PHY_RXER}]
-set_output_delay -clock eth_tx_clk -max 12.0 [get_ports {PHY_TXD[3] PHY_TXD[2] PHY_TXD[1] PHY_TXD[0] PHY_TXEN}]
-set_output_delay -clock eth_tx_clk -min -2.0 [get_ports {PHY_TXD[3] PHY_TXD[2] PHY_TXD[1] PHY_TXD[0] PHY_TXEN}]
+# A single named group cuts only this clock against all other clocks.
+# Do not pass the PLL iterator handle (clk_2): TimeQuest interprets it
+# as a literal name and leaves system/MII transfers incorrectly timed.
+set_clock_groups -asynchronous -group {eth_rx_clk}
+set_clock_groups -asynchronous -group {eth_tx_clk}
+# RTL8211EG datasheet rev 1.6 tables 62/63, 100 Mb/s:
+# RX setup/hold >=10 ns at PHY, hence transition window [10,30] ns
+# after the preceding rising edge. Board data-clock skew +/-2 ns.
+# TX data may change 0..25 ns after the PHY rising clock edge. Clock
+# and data travel in opposite directions, so round-trip PCB max is 4 ns.
+# Internal rising-edge launch -> next rising capture, max budget 21 ns.
+# These PCB bounds are provisional; no relaxation of MII clock frequency.
+set_input_delay -clock eth_rx_clk -max 32.0 [get_ports {PHY_RXD[*] PHY_RXDV PHY_RXER}]
+set_input_delay -clock eth_rx_clk -min 8.0 [get_ports {PHY_RXD[*] PHY_RXDV PHY_RXER}]
+set_output_delay -clock eth_tx_clk -max 19.0 [get_ports {PHY_TXD[3] PHY_TXD[2] PHY_TXD[1] PHY_TXD[0] PHY_TXEN}]
+set_output_delay -clock eth_tx_clk -min 0.0 [get_ports {PHY_TXD[3] PHY_TXD[2] PHY_TXD[1] PHY_TXD[0] PHY_TXEN}]
 set_false_path -from [get_ports {eth_spi_cs eth_spi_clk eth_spi_mosi PHY_MDIO}]
 set_max_delay -to [get_ports {eth_spi_miso PHY_MDC PHY_MDIO PHY_RESET_N}] $period_ns
+
+# Include the MII clocks in device clock uncertainty derivation.
+derive_clock_uncertainty

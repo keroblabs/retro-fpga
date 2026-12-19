@@ -104,8 +104,26 @@ module ethernet_tb;
             tx_packets=tx_packets+1; tx_nibbles=0;
         end
     end
+    // Compare all basis bits of the linear CRC transform plus a known
+    // sequence using the original serial polynomial, independent of masks.
+    function automatic [31:0] serial_crc4(input [31:0] crc,input [3:0] data);
+        reg [31:0] c;
+        integer bit_number;
+        begin
+            c=crc^{28'b0,data};
+            for(bit_number=0;bit_number<4;bit_number=bit_number+1)
+                c=(c>>1)^(c[0]?32'hedb88320:32'b0);
+            serial_crc4=c;
+        end
+    endfunction
     integer i;
     initial begin
+        for(i=0;i<32;i=i+1)
+            if(dut.u_mac.crc_nibble(32'b1<<i,4'b0)!==serial_crc4(32'b1<<i,4'b0))
+                $fatal(1,"CRC state bit %0d",i);
+        for(i=0;i<16;i=i+1)
+            if(dut.u_mac.crc_nibble(32'hffffffff,i[3:0])!==serial_crc4(32'hffffffff,i[3:0]))
+                $fatal(1,"CRC data nibble %0d",i);
         #1; reset_n=1; #2; reset_n=0; #200; reset_n=1;
         #3000;
         if(!phy_reset_n) $fatal(1,"PHY reset");

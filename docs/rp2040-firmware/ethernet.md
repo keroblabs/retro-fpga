@@ -30,7 +30,9 @@ and Quartus pin assignments. RP2040 SPI1 is physically routed already:
 
 SPI mode 0, MSB first, 4 MHz, CS low/high guard >= 1 us.
 No changes to GPIO4..7 IOMEM or GPIO3 board hard reset.
-MII TX launches on falling TXCLK, RX captures rising RXCLK.
+MII TX launches on rising TXCLK, with the PHY sampling on the next rising
+edge. RX captures on rising RXCLK into dedicated I/O capture registers.
+The CRC transform advances four bits per MII clock.
 Independent-clock frame RAM: two RX banks (2048 B each), one TX bank
 (2048 B), no Apple memory or DMA. Per-bank request/acknowledge toggles
 transfer ownership; length settles before the final request synchronization
@@ -166,3 +168,31 @@ clocks and asynchronous boundaries, DHCP and ping, cable removal/reconnect,
 and Apple/USB/SD regression. This development environment has native GCC
 but no Icarus/Verilator, Quartus, Pico SDK checkout or Arm GNU build toolchain.
 The RTL simulation and target build remain outstanding on devel.
+
+## First-fit timing closure follow-up
+
+The 2026-12-19 first fit synthesized and allocated both frame RAMs but
+failed timing: system setup -10.213 ns, RX -12.765 ns, TX -15.575 ns;
+RX/TX recovery also failed. The SDC passed a PLL iterator handle as a
+clock name; the Timing Analyzer rejected it, leaving unrelated domain
+transfers active. Isolate each MII clock from other clocks by name, without
+cutting the SDRAM-forwarded clock from the Apple PLL. Keep 40 ns MII
+periods. TX rising-edge launch, RX capture registers and nibble CRC
+reduce the timing burden without masking real paths.
+
+For RTL8211EG-VB rev 1.6 tables 62/63, TX clock-to-data is 0..25 ns
+at the PHY and RX setup/hold is 10 ns. The provisional 0..2 ns one-way
+PCB delays produce TX output delay max 19/min 0 ns and RX input delay
+max 32/min 8 ns at 100 Mb/s. Confirm the exact PHY variant and real trace
+delays before sign-off. Both PHY clock pins are routed through
+non-dedicated global clock inputs on this board; actual clock insertion
+delay must be reviewed rather than assumed.
+
+The remote build now additionally exports full path reports
+`eth_*_setup.rpt`, `eth_*_hold.rpt`, and
+`eth_{rx,tx}_recovery.rpt` (including separate MII pin paths).
+They can also be regenerated in the fitted project directory with
+`quartus_sta -t ethernet_timing.tcl`. Do not program the first-fit
+bitstream. Refit and check multicorner setup, hold, recovery, removal,
+pulse width and SDRAM constraints before physical testing. These
+timing-closure changes are not yet verified by Quartus.

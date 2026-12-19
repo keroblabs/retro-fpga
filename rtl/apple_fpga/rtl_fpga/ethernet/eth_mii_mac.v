@@ -21,16 +21,19 @@ module eth_mii_mac (
     input wire tx_commit,
     output wire tx_busy
 );
-    function [31:0] crc_byte;
+    // Four reflected CRC bits per MII clock, low nibble first.
+    // Linear transform: no serial chain of eight polynomial steps.
+    function [31:0] crc_nibble;
         input [31:0] crc;
-        input [7:0] data;
-        integer i;
-        reg [31:0] c;
+        input [3:0] data;
+        reg [3:0] mix;
         begin
-            c = crc ^ {24'b0,data};
-            for (i=0; i<8; i=i+1)
-                c = (c >> 1) ^ (c[0] ? 32'hedb88320 : 32'b0);
-            crc_byte = c;
+            mix = crc[3:0] ^ data;
+            crc_nibble = {4'b0,crc[31:4]}
+                ^ (mix[0] ? 32'h1db71064 : 32'b0)
+                ^ (mix[1] ? 32'h3b6e20c8 : 32'b0)
+                ^ (mix[2] ? 32'h76dc4190 : 32'b0)
+                ^ (mix[3] ? 32'hedb88320 : 32'b0);
         end
     endfunction
     function [7:0] ungray;
@@ -46,7 +49,7 @@ module eth_mii_mac (
     reg [1:0] rx_reset, tx_reset;
     always @(posedge rxclk or negedge reset_n)
         if (!reset_n) rx_reset <= 0; else rx_reset <= {rx_reset[0],1'b1};
-    always @(negedge txclk or negedge reset_n)
+    always @(posedge txclk or negedge reset_n)
         if (!reset_n) tx_reset <= 0; else tx_reset <= {tx_reset[0],1'b1};
     wire rx_rst_n = rx_reset[1], tx_rst_n = tx_reset[1];
 
@@ -98,9 +101,17 @@ module eth_mii_mac (
     reg [3:0] low_nibble;
     reg [10:0] count;
     reg [31:0] rx_crc;
-    wire [7:0] rx_byte = {rxd,low_nibble};
+    // Capture the PHY pins before the frame decoder. This confines the
+    // external input path to a single I/O register, not CRC/control logic.
+    reg [3:0] rxd_q;
+    reg rxdv_q, rxer_q;
+    always @(posedge rxclk or negedge rx_rst_n) begin
+        if (!rx_rst_n) begin rxd_q <= 0; rxdv_q <= 0; rxer_q <= 0; end
+        else begin rxd_q <= rxd; rxdv_q <= rxdv; rxer_q <= rxer; end
+    end
+    wire [7:0] rx_byte = {rxd_q,low_nibble};
     wire bank_free = rx_done[rx_wr_bank] == rx_ack_sync[rx_wr_bank];
-    wire rx_store = rs == RX_BODY && rxdv && half_byte && count < 1518;
+    wire rx_store = rs == RX_BODY && rxdv_q && half_byte && count < 1518;
     always @(posedge rxclk)
         if (rx_store) rx_mem[{rx_wr_bank,count}] <= rx_byte;
     always @(posedge rxclk or negedge rx_rst_n) begin
@@ -114,27 +125,27 @@ module eth_mii_mac (
             bad_gray <= bad_count ^ (bad_count >> 1);
             full_gray <= full_count ^ (full_count >> 1);
             case (rs)
-                RX_IDLE: if (rxdv) begin
+                RX_IDLE: if (rxdv_q) begin
                     if (!rx_enable[1]) rs <= RX_DROP;
                     else if (!bank_free) begin
                         full_count <= full_count + 1'b1; rs <= RX_DROP;
                     end else begin
-                        rs <= RX_PREAMBLE; half_byte <= 1; low_nibble <= rxd;
-                        invalid <= rxer; saw_preamble <= 0;
+                        rs <= RX_PREAMBLE; half_byte <= 1; low_nibble <= rxd_q;
+                        invalid <= rxer_q; saw_preamble <= 0;
                     end
                 end
-                RX_PREAMBLE: if (!rxdv) begin
+                RX_PREAMBLE: if (!rxdv_q) begin
                     bad_count <= bad_count+1'b1; rs <= RX_IDLE;
                 end else begin
-                    invalid <= invalid | rxer;
+                    invalid <= invalid | rxer_q;
                     half_byte <= ~half_byte;
-                    if (!half_byte) low_nibble <= rxd;
+                    if (!half_byte) low_nibble <= rxd_q;
                     else if (rx_byte == 8'h55) saw_preamble <= 1;
                     else if (rx_byte == 8'hd5 && saw_preamble) begin
                         rs <= RX_BODY; count <= 0; rx_crc <= 32'hffffffff;
                     end else begin bad_count <= bad_count+1'b1; rs <= RX_DROP; end
                 end
-                RX_BODY: if (!rxdv) begin
+                RX_BODY: if (!rxdv_q) begin
                     if (!half_byte && !invalid && rx_enable[1] &&
                         count >= 64 && rx_crc == 32'hdebb20e3) begin
                         if (rx_wr_bank) rx_len1 <= count-11'd4;
@@ -144,14 +155,15 @@ module eth_mii_mac (
                     end else bad_count <= bad_count+1'b1;
                     rs <= RX_IDLE;
                 end else begin
-                    invalid <= invalid | rxer | !rx_enable[1];
+                    invalid <= invalid | rxer_q | !rx_enable[1];
                     half_byte <= ~half_byte;
-                    if (!half_byte) low_nibble <= rxd;
-                    else if (count < 1518) begin
-                        count <= count+1'b1; rx_crc <= crc_byte(rx_crc,rx_byte);
+                    if (count < 1518) begin
+                        rx_crc <= crc_nibble(rx_crc,rxd_q);
+                        if (!half_byte) low_nibble <= rxd_q;
+                        else count <= count+1'b1;
                     end else invalid <= 1;
                 end
-                RX_DROP: if (!rxdv) rs <= RX_IDLE;
+                RX_DROP: if (!rxdv_q) rs <= RX_IDLE;
             endcase
         end
     end
@@ -173,7 +185,7 @@ module eth_mii_mac (
             end
         end
     end
-    always @(negedge txclk or negedge tx_rst_n) begin
+    always @(posedge txclk or negedge tx_rst_n) begin
         if (!tx_rst_n) begin tx_req_sync <= 0; tx_req_stable <= 0; tx_enable <= 0; tx_len_meta <= 0; tx_len_sync <= 0; end
         else begin
             tx_req_sync <= {tx_req_sync[0],tx_req}; tx_req_stable <= tx_req_sync[1]; tx_enable <= {tx_enable[0],enable};
@@ -189,9 +201,10 @@ module eth_mii_mac (
     reg [31:0] tx_crc, fcs;
     wire [7:0] next_byte = tx_index < tx_len_sync ? tx_ram_data : 8'b0;
     wire [10:0] padded_len = tx_len_sync < 60 ? 11'd60 : tx_len_sync;
-    always @(negedge txclk) tx_ram_data <= tx_mem[tx_rd_addr];
-    // Launch on falling TXCLK; PHY samples the next rising edge.
-    always @(negedge txclk or negedge tx_rst_n) begin
+    always @(posedge txclk) tx_ram_data <= tx_mem[tx_rd_addr];
+    // PHY provides TXCLK. Launch on rising TXCLK for PHY capture on the
+    // following rising edge, bounded by the PHY clock-to-data window.
+    always @(posedge txclk or negedge tx_rst_n) begin
         if (!tx_rst_n) begin
             ts <= TX_IDLE; txen <= 0; txd <= 0; tx_ack <= 0;
             nib_count <= 0; tx_index <= 0; tx_rd_addr <= 0;
@@ -212,12 +225,13 @@ module eth_mii_mac (
             end
             TX_LOW: begin
                 txd <= next_byte[3:0]; tx_byte <= next_byte;
+                tx_crc <= crc_nibble(tx_crc,next_byte[3:0]);
                 tx_rd_addr <= tx_index+1'b1; ts <= TX_HIGH;
             end
             TX_HIGH: begin
-                txd <= tx_byte[7:4]; tx_crc <= crc_byte(tx_crc,tx_byte);
+                txd <= tx_byte[7:4]; tx_crc <= crc_nibble(tx_crc,tx_byte[7:4]);
                 if (tx_index+1'b1 == padded_len) begin
-                    fcs <= ~crc_byte(tx_crc,tx_byte); nib_count <= 0; ts <= TX_FCS;
+                    fcs <= ~crc_nibble(tx_crc,tx_byte[7:4]); nib_count <= 0; ts <= TX_FCS;
                 end else begin tx_index <= tx_index+1'b1; ts <= TX_LOW; end
             end
             TX_FCS: begin

@@ -56,6 +56,13 @@ step map quartus_map "$project" -c "$project" --read_settings_files=on --write_s
 step fit quartus_fit "$project" -c "$project" --read_settings_files=on --write_settings_files=off
 step asm quartus_asm "$project" -c "$project" --read_settings_files=on --write_settings_files=off
 step sta quartus_sta "$project" -c "$project"
+# Export start/endpoints and clock insertion for timing-closure debugging.
+# The default multicorner report remains the authoritative sign-off report.
+if [[ "$project" == apple_iie && -f ethernet_timing.tcl ]]; then
+    if ! step ethernet_paths quartus_sta -t ethernet_timing.tcl; then
+        echo "WARNING: additional Ethernet timing paths unavailable; inspect ethernet_paths.log" >&2
+    fi
+fi
 [[ -s "output_files/$project.sof" ]] || { echo "Missing SOF" >&2; exit 1; }
 step conversion quartus_cpf --option=bitstream_compression=off -c "output_files/$project.sof" "output_files/$project.rbf"
 [[ -s "output_files/$project.rbf" ]] || { echo "Missing RBF" >&2; exit 1; }
