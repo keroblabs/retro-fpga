@@ -138,7 +138,22 @@ void spi_wire()
     h.advance(CPU_PERIOD);
     require(!(h.p.reg_sw0 || h.p.reg_sw1 || h.p.reg_sw2), "buttons not released");
 
+    h.frame(SPI_KEYBOARD_AKD, 1);
+    h.advance(CPU_PERIOD);
+    require(h.p.reg_kbd_akd && !h.p.reg_kbd_pending_state, "AKD must not post a key");
+    h.frame(SPI_KEYBOARD, 0x0b);
+    h.advance(CPU_PERIOD);
+    require(h.p.reg_kbd_akd && h.p.reg_kbd_pending_state, "arrow press");
+    h.frame(SPI_KEYBOARD_AKD, 0);
+    h.advance(CPU_PERIOD);
+    require(!h.p.reg_kbd_akd && h.p.reg_kbd_pending_state && h.p.reg_kbd_data == 0x0b,
+            "AKD release must not clear or overwrite key");
+    h.cpu_clear();
+    h.frame(SPI_KEYBOARD_AKD, 1);
+    h.advance(CPU_PERIOD);
+    require(h.p.reg_kbd_akd && !h.p.reg_kbd_pending_state, "AKD without strobe");
     h.p.spi_cs = 0; h.advance(8); h.reset();
+    require(!h.p.reg_kbd_akd, "hard reset clears AKD");
     // Deliberate partial frame while CS stays asserted through reset. No
     // legitimate bitbang frame is allowed until after CS-high/SCK-low idle.
     const unsigned pattern = (SPI_CTRL2APL << 8) | 0x5a;

@@ -215,7 +215,7 @@ struct Hardware {
             if (read && addr >= 0xc000 && addr <= 0xc00f) {
                 ++keyboard_reads;
                 if (data & 0x80) key_read = char(data & 0x7f);
-            } else if (!read && (addr & 0xfff0) == 0xc010 && key_read) {
+            } else if ((addr == 0xc010 || (!read && (addr & 0xfff0) == 0xc010)) && key_read) {
                 keys_cleared += *key_read;
                 key_read.reset();
             }

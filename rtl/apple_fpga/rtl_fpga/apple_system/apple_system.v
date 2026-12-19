@@ -210,11 +210,11 @@ module apple_system #(
     // Digital colour output is enabled; text is forced monochrome in VGA.
     assign color_enable = 1'b1;
 
-    wire DHIRES_state_n,PDL_STROBE_n,KBDSEL_n,C01X_N,C06X_N,IOMEM_N;
+    wire DHIRES_state_n,PDL_STROBE_n,KBDSEL_n,C01X_N,C010_N,C06X_N,IOMEM_N;
     wire D7_c01x,D7_c06x,PDL0,PDL1,PDL2,PDL3;
     wire [7:0] reg_wr_data,reg_rd_data,reg_paddle_0,reg_paddle_1,reg_paddle_2,reg_paddle_3;
     wire [6:0] reg_kbd_data;
-    wire reg_sw0,reg_sw1,reg_sw2;
+    wire reg_sw0,reg_sw1,reg_sw2,reg_kbd_akd;
     wire reg_wr_pending_set,reg_rd_pending_clr,reg_kbd_pending_clr;
     wire reg_wr_pending_state,reg_rd_pending_state,reg_kbd_pending_state;
     wire [7:0] io_rdata;
@@ -222,11 +222,11 @@ module apple_system #(
     apple_system_io u_io (
         .clk(clk),.reset_n(core_reset_n),.cpu_fall_ce(fall),.rw(sys_rw),
         .C0XX_N(C0XX_N),.address(sys_addr[7:0]),
-        .KBD_PENDING_IN(reg_kbd_pending_state),.VIDEO_VLB(~v_blanking),.CAS_IN(CAS_IN),
+        .KBD_AKD_IN(reg_kbd_akd),.VIDEO_VLB(~v_blanking),.CAS_IN(CAS_IN),
         .SW0(reg_sw0),.SW1(reg_sw1),.SW2(reg_sw2),
         .PDL0(PDL0),.PDL1(PDL1),.PDL2(PDL2),.PDL3(PDL3),
         .DHIRES_state_n(DHIRES_state_n),.PDL_STROBE_n(PDL_STROBE_n),
-        .KBDSEL_n(KBDSEL_n),.C01X_N(C01X_N),.C06X_N(C06X_N),.IOMEM_N(IOMEM_N),
+        .KBDSEL_n(KBDSEL_n),.C01X_N(C01X_N),.C010_N(C010_N),.C06X_N(C06X_N),.IOMEM_N(IOMEM_N),
         .D7_c01x(D7_c01x),.D7_c06x(D7_c06x),.CAS_OUT(CAS_OUT),.SPK_OUT(SPK_OUT),
         .EXP16_BANK(EXP16_BANK),.EXP16_RAM(EXP16_RAM),.EXP16_WRITE(EXP16_WRITE),
         .SW_RAMRD(SW_RAMRD),.SW_RAMWR(SW_RAMWR),.SW_SLOTXROM(SW_SLOTXROM),
@@ -237,7 +237,7 @@ module apple_system #(
     apple_system_iomem u_iomem (
         .RESET(core_reset_n),.clk(clk),.cpu_rise_ce(rise),.CPU_RW(sys_rw),
         .ADDR(sys_addr[1:0]),.D7_c01x(D7_c01x),.D7_c06x(D7_c06x),.AN3(AN3),
-        .C01X_N(C01X_N),.C06X_N(C06X_N),.IOMEM_N(IOMEM_N),.KBDSEL_n(KBDSEL_n),
+        .C01X_N(C01X_N),.C010_N(C010_N),.C06X_N(C06X_N),.IOMEM_N(IOMEM_N),.KBDSEL_n(KBDSEL_n),
         .DHIRES_state_n(DHIRES_state_n),.dbus_in(sys_wdata),.dbus_out(io_rdata),
         .dbus_en(io_select_n),.reg_wr_data(reg_wr_data),.reg_kbd_data(reg_kbd_data),
         .reg_rd_data(reg_rd_data),.reg_wr_pending_set(reg_wr_pending_set),
@@ -250,6 +250,7 @@ module apple_system #(
         .cpu_reset_n(core_reset_n),.cpu_reset_request(cpu_reset_request),
         .spi_cs(spi_cs),.spi_clk(spi_clk),.spi_mosi(spi_mosi),.spi_miso(spi_miso),
         .reg_wr_data(reg_wr_data),.reg_rd_data(reg_rd_data),.reg_kbd_data(reg_kbd_data),
+        .reg_kbd_akd(reg_kbd_akd),
         .reg_paddle_0(reg_paddle_0),.reg_paddle_1(reg_paddle_1),
         .reg_paddle_2(reg_paddle_2),.reg_paddle_3(reg_paddle_3),
         .reg_sw0(reg_sw0),.reg_sw1(reg_sw1),.reg_sw2(reg_sw2),

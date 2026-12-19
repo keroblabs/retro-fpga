@@ -3,10 +3,10 @@
 module apple_system_io (
     input wire clk, reset_n, cpu_fall_ce, rw, C0XX_N,
     input wire [7:0] address,
-    input wire KBD_PENDING_IN, VIDEO_VLB, CAS_IN, SW0, SW1, SW2,
+    input wire KBD_AKD_IN, VIDEO_VLB, CAS_IN, SW0, SW1, SW2,
     input wire PDL0,PDL1,PDL2,PDL3,
     output wire DHIRES_state_n, PDL_STROBE_n, KBDSEL_n,
-    output wire C01X_N,C06X_N,IOMEM_N,D7_c01x,D7_c06x,
+    output wire C01X_N,C010_N,C06X_N,IOMEM_N,D7_c01x,D7_c06x,
     output reg CAS_OUT,SPK_OUT,
     output wire EXP16_BANK,EXP16_RAM,EXP16_WRITE,
     output wire SW_RAMRD,SW_RAMWR,SW_SLOTXROM,SW_SLOT3ROM,
@@ -26,6 +26,7 @@ module apple_system_io (
     assign {AN3,AN2,AN1,AN0,SW_HIRES,SW_PAGE2,SW_MIXED,SW_TEXT}=c05_switches;
     assign KBDSEL_n=~(reset_n & c00 & rw);
     assign C01X_N=~(reset_n & c01);
+    assign C010_N=~(reset_n & c01 & (address[3:0]==4'h0));
     assign C06X_N=~(reset_n & c06 & rw);
     // Only the canonical mailbox ports. The old +4/+8/+12 mirrors
     // overlap the SD controller in the rest of this I/O window.
@@ -36,7 +37,7 @@ module apple_system_io (
     wire [15:0] status={SW_80COL,SW_ALTCHAR,SW_HIRES,SW_PAGE2,
                        SW_MIXED,SW_TEXT,VIDEO_VLB,SW_80STORE,
                        SW_SLOT3ROM,SW_ALTZP,SW_SLOTXROM,SW_RAMWR,
-                       SW_RAMRD,EXP16_RAM,EXP16_BANK,KBD_PENDING_IN};
+                       SW_RAMRD,EXP16_RAM,EXP16_BANK,KBD_AKD_IN};
     wire [7:0] inputs={PDL3,PDL2,PDL1,PDL0,SW2,SW1,SW0,CAS_IN};
     assign D7_c01x=c01 ? status[address[3:0]] : 1'b0;
     assign D7_c06x=c06 ? inputs[address[2:0]] : 1'b0;

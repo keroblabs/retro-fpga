@@ -444,7 +444,9 @@ struct Harness {
                 value = p.core_rdata;
                 check(bool(p.core_rdata_valid) == req.read, "response validity");
                 if (req.read && wanted)
-                    check(value == *wanted, "CPU read data mismatch");
+                    check(req.address>=0xc011 && req.address<=0xc01f ?
+                          (value&0x80)==(*wanted&0x80) : value==*wanted,
+                          "CPU read data mismatch");
             }
             check(bool(p.core_rdata_valid) == (req.read && count != 0),
                   "CPU read-valid outside completed read");
@@ -1016,7 +1018,9 @@ void dma_peripherals(Harness& h) {
     a.frame(1,0xa5); a.frame(2,0xd3);
     a.equal(a.frame(5).status,6,"halted RX/KBD pending flags");
     a.rd(0xc0f3,0x80); a.rd(0xc0f2,0xa5); a.rd(0xc0f3,0);
-    a.rd(0xc000,0xd3); a.wr(0xc010); a.rd(0xc000,0x53);
+    a.frame(18,1);
+    a.rd(0xc000,0xd3); a.rd(0xc010,0xd3); a.rd(0xc000,0x53);
+    a.rd(0xc010,0xd3); a.frame(18,0); a.rd(0xc010,0x53);
     a.wr(0xc0f1,0x69);
     a.equal(a.frame(5).status,1,"halted TX pending flag");
     a.equal(a.frame(0).data,0x69,"halted mailbox TX");
@@ -1038,7 +1042,7 @@ void dma_peripherals(Harness& h) {
     a.rd(0xc064,0); a.rd(0xc0f2,0x42); a.rd(0xc000,0xc1); a.wr(0xc010);
     a.equal(a.frame(5).status,0,"halted legacy pending flags not cleared");
     a.resume();
-    h.rd(0xc01a);
+    h.check((h.rd(0xc01a)&0x7f)==0x41,"retained keycode in TEXT status");
 }
 
 // Phase 6C-3: generate the independent logical patterns with normal

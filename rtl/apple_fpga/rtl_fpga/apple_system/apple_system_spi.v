@@ -15,6 +15,7 @@ module apple_system_spi (
 
     output [7:0]    reg_rd_data,
     output [6:0]    reg_kbd_data,
+    output reg      reg_kbd_akd,
 
     output [7:0]    reg_paddle_0,
     output [7:0]    reg_paddle_1,
@@ -76,6 +77,8 @@ reg [7:0] reg_paddle_1_stage, reg_paddle_1_int;
 reg [7:0] reg_paddle_2_stage, reg_paddle_2_int;
 reg [7:0] reg_paddle_3_stage, reg_paddle_3_int;
 reg       reg_sw0_stage, reg_sw1_stage, reg_sw2_stage;
+// AKD is a physical level, independent of the character mailbox.
+reg       reg_kbd_akd_stage;
 
 reg [3:0]  bit_count_r, bit_count_x;
 reg [7:0]  tx_shifter_r, tx_shifter_x;
@@ -204,6 +207,8 @@ always @(posedge clk) begin
         reg_sw0_stage <= 1'b0;
         reg_sw1_stage <= 1'b0;
         reg_sw2_stage <= 1'b0;
+        reg_kbd_akd_stage <= 1'b0;
+        reg_kbd_akd <= 1'b0;
         reg_sw0 <= 1'b0;
         reg_sw1 <= 1'b0;
         reg_sw2 <= 1'b0;
@@ -271,6 +276,7 @@ always @(posedge clk) begin
             reg_sw0 <= reg_sw0_stage;
             reg_sw1 <= reg_sw1_stage;
             reg_sw2 <= reg_sw2_stage;
+            reg_kbd_akd <= reg_kbd_akd_stage;
         end
 
         // A reset released while CS is already low stays disarmed. Require a
@@ -350,6 +356,9 @@ always @(posedge clk) begin
                         // CPU reset is a one-shot, not the FPGA hard reset.
                         5'd17: if (rx_shifter_x[7:0] == 8'h01)
                             cpu_reset_request <= 1'b1;
+                        // AKD updates never post or consume a keyboard byte.
+                        5'd18: if (rx_shifter_x[7:1] == 7'd0)
+                            reg_kbd_akd_stage <= rx_shifter_x[0];
                         default: begin
                         end
                     endcase
@@ -357,7 +366,7 @@ always @(posedge clk) begin
             end
         end
         // Clear outstanding CPU mailboxes during a local reset without
-        // resetting the SPI receiver or staged paddle/button values.
+        // resetting the SPI receiver or staged paddle/button/AKD values.
         if (!cpu_reset_n) begin
             reg_wr_pending_ext <= 1'b0;
             reg_rd_pending_ext <= 1'b0;

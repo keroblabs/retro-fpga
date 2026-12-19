@@ -48,19 +48,41 @@ void keyboard_values(Driver& d,SpiController& spi) {
         // The controller's bit 7 is not the keyboard strobe; the RTL owns D7.
         for(unsigned mirror=0;mirror<16;++mirror)
             equal(d.read(uint16_t(0xc000 + mirror)),128|key,"keyboard data mirror");
-        equal(d.read(0xc010),128,"keyboard pending");
-        // All C01x reads preserve the strobe, not just C010.
-        for(unsigned off=0;off<16;++off) d.read(uint16_t(0xc010 + off));
-        equal(d.read(0xc010),128,"status reads cannot consume keyboard");
+        // Read the entire soft-switch window without consuming the strobe.
+        for(unsigned off=1;off<16;++off)
+            equal(d.read(uint16_t(0xc010 + off))&127,key,"status read keycode");
+        equal(d.read(0xc000),128|key,"status reads cannot consume keyboard");
         r=spi.exchange(2,uint8_t(v^127),6);
         equal(r.status,4,"occupied keyboard advertised");
         equal(d.read(0xc000),128|key,"keyboard overwrite rejected");
-        d.write(uint16_t(0xc010 + (v%16)),uint8_t(v^255));
-        equal(d.read(0xc010),0,"keyboard strobe clear");
+        // Test every write alias and the canonical read-clear path.
+        // Independent AKD updates never consume or post a byte.
+        equal(spi.exchange(18,1).status,4,"AKD press while pending");
+        if(v<128) d.write(uint16_t(0xc010 + (v%16)),uint8_t(v^255));
+        else equal(d.read(0xc010),128|key,"AKD read consumes strobe");
+        equal(d.read(0xc000),key,"keyboard strobe clear");
+        equal(d.read(0xc010),128|key,"AKD remains asserted after clear");
+        equal(spi.exchange(18,0).status,0,"AKD release without pending");
+        equal(d.read(0xc010),key,"AKD release retains keycode");
         for(unsigned mirror=0;mirror<16;++mirror)
             equal(d.read(uint16_t(0xc000 + mirror)),key,"retained keyboard mirror");
+        for(unsigned off=1;off<16;++off)
+            equal(d.read(uint16_t(0xc010 + off))&127,key,"retained status keycode");
         expect_idle_spi(spi);
     }
+    spi.exchange(18,1);
+    spi.exchange(2,0x0b);
+    spi.exchange(18,0);
+    equal(d.read(0xc000),0x8b,"release cannot clear strobe");
+    equal(d.read(0xc010),0x0b,"released key remains latched");
+    equal(d.read(0xc000),0x0b,"released C010 read clears strobe");
+    for(unsigned n=0;n<13;++n) {
+        spi.exchange(18,1,6,n);
+        equal(d.read(0xc010),0x0b,"aborted AKD frame ignored");
+    }
+    spi.exchange(18,0xff);
+    equal(d.read(0xc010),0x0b,"invalid AKD payload ignored");
+    spi.exchange(18,1);
     d.reset();equal(d.read(0xc000),0,"reset clears retained key");
     equal(d.read(0xc010),0,"reset clears keyboard strobe");
 }
@@ -96,10 +118,10 @@ void publication(Driver& d,SpiController& spi) {
     // 13th SCLK edge. The synchronizer delays the command by two master
     // edges; a command committed on the falling edge publishes next fall.
     const unsigned half=d.half_period(),period=2*half;
-    for(unsigned kind=0;kind<2;++kind) for(int skew=-4;skew<=4;++skew) {
+    for(unsigned kind=0;kind<3;++kind) for(int skew=-4;skew<=4;++skew) {
         d.reset();
-        const unsigned selector=kind?8:2;
-        const uint8_t payload=kind?7:0x65;
+        const unsigned selector=kind==2?18:kind?8:2;
+        const uint8_t payload=kind==2?1:kind?7:0x65;
         spi.start(selector,payload,6);
         const size_t base=spi.last_payload_rise();
         spi.hold(true,false);
@@ -114,15 +136,17 @@ void publication(Driver& d,SpiController& spi) {
             const uint64_t rise=d.cycles-origin;
             const unsigned want=rise>publish ? (kind?128:0xe5) : 0;
             // Driver also asserts data retention on each master edge.
-            equal(d.read(kind?0xc061:0xc000),want,"peripheral publication");
+            equal(d.read(kind==2?0xc010:kind?0xc061:0xc000),want,"peripheral publication");
         } while(spi.busy() || d.cycles-origin<=publish+period);
         spi.finish();
-        if(kind) {
+        if(kind==2) {
+            equal(d.read(0xc010),128,"published AKD");
+            equal(d.read(0xc000),0,"AKD must not post strobe");
+        } else if(kind) {
             for(unsigned bit=0;bit<3;++bit)
                 equal(d.read(uint16_t(0xc061 + bit)),128,"published buttons");
         } else {
-            equal(d.read(0xc010),128,"published keyboard");
-            d.write(0xc010);
+            equal(d.read(0xc010),0x65,"published keyboard, AKD low");
             equal(d.read(0xc000),0x65,"keyboard retained after clear");
         }
         expect_idle_spi(spi);

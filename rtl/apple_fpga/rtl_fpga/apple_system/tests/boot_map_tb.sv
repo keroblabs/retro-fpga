@@ -188,11 +188,49 @@ module boot_map_tb;
         access_cpu(16'hcfff,1,0,1,24'h106fff,8'h03);
         access_cpu(16'hc800,1,0,0,0,0);
         access_cpu(16'hc300,1,0,1,24'h10c300,8'h04);
+        // Exercise the real SPI -> CPU-visible keyboard/status path.
+        core_valid=0;
+        spi_write(5'd18,8'h01); // AKD is published independently.
+        spi_write(5'd2,8'h0b);  // Up arrow
+        physical_cycle();
+        core_valid=1;
+        access_cpu(16'hc000,1,0,0,0,8'h8b);
+        access_cpu(16'hc00f,1,0,0,0,8'h8b);
+        sw(16'hc003); sw(16'hc051);
+        access_cpu(16'hc013,1,0,0,0,8'h8b);
+        access_cpu(16'hc01a,1,0,0,0,8'h8b);
+        access_cpu(16'hc000,1,0,0,0,8'h8b);
+        idle_cpu(16'hc010,1); // Invalid cycle cannot clear the strobe.
+        access_cpu(16'hc000,1,0,0,0,8'h8b);
+        access_cpu(16'hc010,1,0,0,0,8'h8b); // Read clears only strobe.
+        access_cpu(16'hc000,1,0,0,0,8'h0b);
+        access_cpu(16'hc010,1,0,0,0,8'h8b);
+        core_valid=0;
+        spi_write(5'd2,8'h0a);  // Down arrow
+        physical_cycle();
+        spi_write(5'd18,8'h00); // Release while strobe is still pending.
+        physical_cycle();
+        core_valid=1;
+        access_cpu(16'hc000,1,0,0,0,8'h8a);
+        access_cpu(16'hc010,1,0,0,0,8'h0a);
+        access_cpu(16'hc000,1,0,0,0,8'h0a);
+        access_cpu(16'hc013,1,0,0,0,8'h8a);
+        sw(16'hc002); sw(16'hc050);
+        access_cpu(16'hc013,1,0,0,0,8'h0a);
+        access_cpu(16'hc01a,1,0,0,0,8'h0a);
+        core_valid=0;
+        spi_write(5'd2,8'h41);
+        physical_cycle();
+        core_valid=1;
+        sw(16'hc01f,8'hff); // Any C01x write clears strobe.
+        access_cpu(16'hc000,1,0,0,0,8'h41);
+        access_cpu(16'hc010,1,0,0,0,8'h41);
         // Select LC RAM, AUX, and a live button before the local reset.
         sw(16'hc009); sw(16'hc005);
         access_cpu(16'hc080,1,0,0,0,0);
         core_valid=0;
         spi_write(5'd8,8'h01);
+        spi_write(5'd18,8'h01);
         spi_write(5'd2,8'h41);
         physical_cycle();
         spi_write(5'd17,8'h00);
@@ -214,7 +252,9 @@ module boot_map_tb;
         access_cpu(16'h0200,1,0,1,24'h000200,8'h42);
         access_cpu(16'hc061,1,0,0,0,8'h80);
         access_cpu(16'hc000,1,0,0,0,8'h00);
+        access_cpu(16'hc010,1,0,0,0,8'h80); // Physical level survives CPU reset.
         reset_system();
+        access_cpu(16'hc010,1,0,0,0,8'h00);
         access_cpu(16'hfee0,1,0,0,0,boot_image[0],1);
         sw(16'hc005); sw(16'hc073,8'h0f);
         access_cpu(16'h0200,0,8'h01,1,24'h100200,0);

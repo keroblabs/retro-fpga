@@ -51,6 +51,7 @@ The 19 clocks/frame plus guards take about 10.5 µs at 2 MHz before CPU/FIFO ove
 | 14 | 0E | reserved | unused |
 | 15/16 | 0F/10 | DMA data/status read | not required, reserved for separate verification |
 | 17 | 11 | CPU reset | data 01 requests a phase-aligned CPU reset; other data ignored |
+| 18 | 12 | KEYBOARD_AKD | data 00/01 sets physical any-key-down level; other data ignored; independent of keyboard pending |
 
 Note that selector 5 is **not** paddle 2. Slot command opcode 0x10 is an IOMEM byte, not SPI selector 16. Do not infer pending flag indexing from paddle selectors. Only flags 0/1/2 are meaningful.
 
@@ -62,7 +63,8 @@ Note that selector 5 is **not** paddle 2. Slot command opcode 0x10 is an IOMEM b
 | $C0F3 | read bit 7 = controller-to-Apple ready/pending |
 | $C0F2 | read response byte and consume/clear pending; reading while empty returns zero |
 | $C000–$C00F | keyboard read decode, D7 strobe and seven-bit character per RTL |
-| $C010 | Apple clears keyboard strobe by write (current IOU clears via qualified C01X write); use ROM's real access pattern, not a firmware clear |
+| $C010 | read D7 = any-key-down (AKD); D6..0 = last keycode; read or write clears the keyboard strobe |
+| $C011–$C01F | read D7 = corresponding MMU/IOU status; D6..0 = last keycode; writes clear the keyboard strobe, reads do not |
 
 The Cyclone V exposes only the canonical `$C0F1–$C0F3` mailbox registers. Its
 former mirrors at `+4`, `+8` and `+12` are no longer IOMEM: `$C0F4–$C0FC`
@@ -78,6 +80,12 @@ Poll selector 5 until flags & 1. Only then issue selector 0. Check that the sele
 ### Send to Apple
 
 Poll selector 5 until bit 1 clear; only then issue selector 1 with one byte. Wait for subsequent poll(s) until bit 1 clear again before advancing the response cursor. This clear may be seen immediately if Apple has already consumed the byte; do not require observing a busy-high poll. Never write during pending; do not resend a byte merely because a subsequent poll is clear. Distinguish pending wait before send from wait after send and count completed bytes only after consumption. Same rule for selector 2 and flag bit 2; independent mailbox but same SPI bus owner.
+Selector 18 is a level update, not a mailbox write: send 01 when a mapped USB
+key is down, 00 when none remains (including disconnect). It can be sent
+regardless of flag bit 2, and never affects the strobe or keycode. Publish
+on the physical CPU falling enable like buttons, including when the CPU is
+halted. Hard reset clears AKD; CPU-only reset preserves the physical level
+but clears the pending character and retained keycode.
 
 ### IOMEM command lifecycle
 

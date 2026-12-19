@@ -23,7 +23,8 @@ typedef struct {
     uint8_t replies[1 + ROM_RESPONSE_SIZE], key_data[KEYBOARD_CAPACITY];
     unsigned replies_count, key_count;
     uint8_t pads[64][2];
-    unsigned pad_count, reset_count;
+    unsigned pad_count, reset_count, akd_count;
+    bool akd;
     uint8_t uart[128];
     unsigned uart_read, uart_write;
 } fixture_t;
@@ -53,6 +54,11 @@ static void commit(fixture_t *f)
         CHECK(!f->key && f->key_count < sizeof(f->key_data) && data < 0x80);
         f->key_data[f->key_count++] = data;
         f->key = true;
+        break;
+    case SPI_KEYBOARD_AKD:
+        CHECK(data <= 1);
+        f->akd = data != 0;
+        ++f->akd_count;
         break;
     case SPI_CPU_RESET:
         CHECK(data == SPI_CPU_RESET_PULSE);
@@ -442,14 +448,15 @@ static void test_hid(void)
     hid_input_keyboard(&h,&kb,0,a,0,true);
     hid_input_keyboard(&h,&kb,0,a,1,true);
     CHECK(kb.count == 1 && keyboard_front(&kb) == 'A');
+    CHECK(hid_input_any_key_down(&h));
     hid_input_tick(&h,&kb,HID_REPEAT_DELAY_US,true);
     CHECK(kb.count == 2);
     hid_input_keyboard(&h,&kb,0,empty,600000,true);
     hid_input_tick(&h,&kb,700000,true);
-    CHECK(kb.count == 2);
+    CHECK(kb.count == 2 && !hid_input_any_key_down(&h));
     hid_input_keyboard(&h,&kb,0,caps,700001,true);
     hid_input_keyboard(&h,&kb,0,caps,700002,true);
-    CHECK(!h.caps_lock && kb.count == 2);
+    CHECK(!h.caps_lock && kb.count == 2 && !hid_input_any_key_down(&h));
     hid_input_keyboard(&h,&kb,0,empty,700003,true);
     hid_input_keyboard(&h,&kb,0,a,700004,true);
     CHECK(kb.count == 3 && kb.queue[2] == 'a');
@@ -458,13 +465,13 @@ static void test_hid(void)
     hid_input_mouse(&h,1,-1,10,700006,true);
     CHECK(h.paddle[0] == 0 && h.paddle[1] == 255);
     hid_input_keyboard(&h,&kb,0x40,empty,700007,true);
-    CHECK(hid_input_buttons(&h) == 3);
+    CHECK(hid_input_buttons(&h) == 3 && !hid_input_any_key_down(&h));
     hid_input_mouse_removed(&h);
     CHECK(hid_input_buttons(&h) == 2);
     hid_input_keyboard_removed(&h);
     CHECK(hid_input_buttons(&h) == 0);
     hid_input_keyboard(&h,&kb,8,j,700008,true);
-    CHECK(h.mode == INPUT_JOYSTICK && h.paddle[0] == 128 && kb.count == 3);
+    CHECK(h.mode == INPUT_JOYSTICK && h.paddle[0] == 128 && kb.count == 3 && !hid_input_any_key_down(&h));
     hid_input_mouse(&h,0,-11,11,700009,true);
     CHECK(h.paddle[0] == 0 && h.paddle[1] == 255);
     hid_input_mouse(&h,0,2,-2,700010,true);
@@ -487,7 +494,8 @@ static void test_hid(void)
     finish_boot(&app,&f);
     hid_input_mouse(&app.hid,1,5,-5,f.now/1000,true);
     hid_input_keyboard(&app.hid,&app.keyboard,0x40,a,f.now/1000,true);
-    steps(&app,&f,8);
+    steps(&app,&f,10);
+    CHECK(f.akd && f.akd_count == 1);
     CHECK(f.pad_count == 8 && f.key_count == 1 && f.key_data[0] == 'A');
     CHECK(f.pads[5][0] == SPI_PDL0 && f.pads[5][1] == 133);
     CHECK(f.pads[6][0] == SPI_PDL1 && f.pads[6][1] == 123);
@@ -497,6 +505,7 @@ static void test_hid(void)
     hid_input_keyboard_removed(&app.hid);
     steps(&app,&f,4);
     CHECK(f.pads[8][0] == SPI_BUTTONS && f.pads[8][1] == 0);
+    CHECK(!f.akd && f.akd_count == 2 && f.key);
     hid_input_keyboard(&app.hid,&app.keyboard,12,r,f.now/1000,true);
     hid_input_keyboard(&app.hid,&app.keyboard,0,empty,f.now/1000,true);
     steps(&app,&f,6);
@@ -510,11 +519,53 @@ static void test_hid(void)
     CHECK(f.reset_count == 2 && app.diag.stage == APP_DOWNLOAD_COMPLETE);
 }
 
+static void test_akd(void)
+{
+    firmware_app_t app;
+    fixture_t f;
+    const uint8_t up[6]={0x52}, both[6]={0x52,0x51}, down[6]={0x51};
+    const uint8_t empty[6]={0}, rollover[6]={1}, unsupported[6]={0x3a};
+    app_start(&app,&f,image());
+    finish_boot(&app,&f);
+    CHECK(!f.akd && !f.akd_count);
+    hid_input_keyboard(&app.hid,&app.keyboard,0,up,f.now/1000,true);
+    steps(&app,&f,2);
+    CHECK(f.akd && !f.key); // Publish key-down before queued keycode.
+    steps(&app,&f,2);
+    CHECK(f.akd && f.key && f.key_data[0] == 0x0b && f.key_count == 1);
+    hid_input_keyboard(&app.hid,&app.keyboard,0,rollover,f.now/1000,true);
+    CHECK(hid_input_any_key_down(&app.hid)); // Malformed HID report is not release.
+    hid_input_keyboard(&app.hid,&app.keyboard,0,both,f.now/1000,true);
+    hid_input_keyboard(&app.hid,&app.keyboard,0,down,f.now/1000,true);
+    steps(&app,&f,4);
+    CHECK(f.akd && f.akd_count == 1 && f.key_count == 1);
+    hid_input_keyboard(&app.hid,&app.keyboard,0,empty,f.now/1000,true);
+    steps(&app,&f,2);
+    CHECK(!f.akd && f.akd_count == 2 && f.key); // Release bypasses busy mailbox.
+    f.now += UINT64_C(1000000) * 1000;
+    steps(&app,&f,4);
+    CHECK(app.keyboard.count == 2 && f.key_count == 1); // No repeat after release.
+    f.key = false;
+    steps(&app,&f,2);
+    CHECK(f.key_count == 2 && f.key_data[1] == 0x0a && !f.akd);
+    f.key = false;
+    steps(&app,&f,2);
+    hid_input_keyboard(&app.hid,&app.keyboard,0,unsupported,f.now/1000,true);
+    steps(&app,&f,4);
+    CHECK(!f.akd && f.akd_count == 2);
+    hid_input_keyboard(&app.hid,&app.keyboard,0,up,f.now/1000,true);
+    steps(&app,&f,4);
+    CHECK(f.akd && f.key);
+    hid_input_keyboard_removed(&app.hid);
+    steps(&app,&f,2);
+    CHECK(!f.akd && f.akd_count == 4 && f.key);
+}
+
 int main(int argc, char **argv)
 {
     static const struct { const char *name; void (*test)(void); } tests[] = {
         {"wire", test_wire}, {"mailbox", test_mailbox}, {"boot", test_boot},
-        {"faults", test_faults}, {"keyboard", test_keyboard}, {"hid", test_hid},
+        {"faults", test_faults}, {"keyboard", test_keyboard}, {"hid", test_hid}, {"akd", test_akd},
     };
     CHECK(argc == 2);
     const bool all = strcmp(argv[1], "all") == 0;

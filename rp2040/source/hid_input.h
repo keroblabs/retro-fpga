@@ -29,5 +29,6 @@ void hid_input_mouse(hid_input_t *input, uint8_t buttons, int8_t x, int8_t y,
 void hid_input_tick(hid_input_t *input, keyboard_t *queue, uint64_t now, bool enabled);
 void hid_input_keyboard_removed(hid_input_t *input);
 void hid_input_mouse_removed(hid_input_t *input);
+bool hid_input_any_key_down(const hid_input_t *input);
 uint8_t hid_input_buttons(const hid_input_t *input);
 #endif

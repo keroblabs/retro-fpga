@@ -10,6 +10,7 @@ module apple_system_iomem(
     input           AN3,    
 
     input           C01X_N,
+    input           C010_N,
     input           C06X_N,
     input           IOMEM_N,
     input           KBDSEL_n,
@@ -46,14 +47,14 @@ reg [7:0]       dbus_out_x;
 // sample a new asynchronous payload before its synchronized request.
 reg [6:0]       kbd_data_last;
 
-wire            D7_status_en        = ~(C01X_N & C06X_N & DHIRES_state_n);
+wire [6:0]      keyboard_read_data  = reg_kbd_pending_state ? reg_kbd_data : kbd_data_last;
+wire            D7_status_en        = ~(C06X_N & DHIRES_state_n);
 
 reg             dbus_en_int;
 reg             D7_status_line;
 
 always @(*) begin
-    if (~C01X_N)                D7_status_line          = D7_c01x;
-    else if (~C06X_N)           D7_status_line          = D7_c06x;
+    if (~C06X_N)                D7_status_line          = D7_c06x;
     else if (~DHIRES_state_n)   D7_status_line          = AN3;
     else                        D7_status_line          = 1'b0;
 end
@@ -95,21 +96,21 @@ always @(*) begin
     end else if(~KBDSEL_n) begin
         if (CPU_RW) begin
             dbus_en_int             = 1'b0;
-            //$display("kdb %x", reg_kbd_data);
-            dbus_out_x              = { reg_kbd_pending_state,
-                                              reg_kbd_pending_state ? reg_kbd_data : kbd_data_last };
+            dbus_out_x              = { reg_kbd_pending_state, keyboard_read_data };
         end
-    end else begin  
+    end else if (~C01X_N) begin
+        // C010 reads AKD in D7; C011-C01F read their status switch.
+        // All C00x/C01x reads retain the last keyboard character.
         if (CPU_RW) begin
-            if (D7_status_en) begin
-                dbus_out_x          = { D7_status_line, 7'b0 };
-                dbus_en_int         = 1'b0;
-            end
-        end else begin
-            if(~C01X_N && reg_kbd_pending_state) begin
-                reg_kbd_pending_clr = 1'b0;
-            end
+            dbus_en_int             = 1'b0;
+            dbus_out_x              = { D7_c01x, keyboard_read_data };
         end
+        // Reading C010 or writing any C01x consumes only the strobe.
+        if ((!CPU_RW || !C010_N) && reg_kbd_pending_state)
+            reg_kbd_pending_clr     = 1'b0;
+    end else if (CPU_RW && D7_status_en) begin
+        dbus_out_x                  = { D7_status_line, 7'b0 };
+        dbus_en_int                 = 1'b0;
     end
 end
 

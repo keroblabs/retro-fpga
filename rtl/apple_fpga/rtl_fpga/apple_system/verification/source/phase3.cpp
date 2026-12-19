@@ -26,7 +26,7 @@ void rx_flag(Driver& d,bool pending) {
     equal(d.read(0xc0f3),pending?128:0,"CPU RX ready");
 }
 void kbd_flag(Driver& d,bool pending) {
-    equal(d.read(0xc010),pending?128:0,"keyboard strobe");
+    equal(d.read(0xc000)&0x80,pending?128:0,"keyboard strobe");
 }
 void send_cpu(Driver& d,unsigned value) {
     d.write(0xc0f1,uint8_t(value));

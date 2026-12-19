@@ -159,7 +159,7 @@ injected through hierarchy. Phase 1 bus/memory assertions stay active.
 
 | Test | Coverage |
 | --- | --- |
-| keyboard_values | All 256 SPI bytes (low seven bits retained, D7 owned by RTL), all 16 keyboard mirrors and all C01x clear addresses, busy rejection and reset |
+| keyboard_values | All 256 SPI bytes (low seven bits retained, D7 owned by RTL), all 16 keyboard mirrors and all C01x status/clear addresses, independent AKD press/release, busy rejection and reset |
 | joystick_buttons | All 256 selector-8 bytes, all 8 button combinations, upper bits ignored, both mirrors, write isolation, cassette input, truncated frame and reset |
 | peripheral_publish | Keyboard and button frame commit at -4..+4 master edges around CPU fall; visibility and captured byte retention |
 | paddle_0 .. paddle_3 | 256 full measurements across four cases; every value 0..255 on each of four channels, both read mirrors, exact last-high/first-low CPU read on each channel |

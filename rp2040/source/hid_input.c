@@ -155,6 +155,20 @@ void hid_input_mouse_removed(hid_input_t *in)
         in->paddle[0] = in->paddle[1] = 128;
 }
 
+// Modifier-only keys, caps lock and host-only shortcuts do not generate
+// Apple keyboard matrix characters. Check every held key, not repeat_key.
+bool hid_input_any_key_down(const hid_input_t *in)
+{
+    if (in->modifiers & HID_GUI_MASK)
+        return false;
+    for (unsigned i = 0; i < 6; ++i) {
+        uint8_t apple;
+        if (hid_apple_key(in->keys[i], in->modifiers, in->caps_lock, &apple))
+            return true;
+    }
+    return false;
+}
+
 uint8_t hid_input_buttons(const hid_input_t *in)
 {
     return (uint8_t)(in->mouse_buttons |

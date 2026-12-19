@@ -46,11 +46,20 @@ Disconnect clears the mouse/keyboard buttons and centers the joystick
 The service coalesces changed input values and sends them through its
 single SPI scheduler, between idle IOMEM polls, with fair rotation between
 keyboard, paddles and buttons. Key delivery remains protected by pending bit 2.
+A physical AKD level update (selector 18) takes priority over queued keys and
+paddles/buttons after an idle poll, without waiting for the key mailbox.
+Mapped held keys contribute to AKD independently of repeat; modifiers alone,
+Caps Lock, unsupported keys and host shortcuts do not. Disconnection clears
+AKD. The legacy character-only UART cannot report physical key transitions,
+so UART input alone does not assert AKD.
 
 Hardware acceptance, using the matching new RTL and firmware:
 1. Boot with the keyboard/mouse receiver connected (and test connection
    after boot). Verify BASIC/ProDOS, type `PRINT 2+3`, punctuation, arrow keys,
    Escape, and Ctrl-C. Try Caps Lock, either Shift, and held-key repeat.
+   Run `10 PRINT PEEK(49168):GOTO 10`: an up arrow should report 139
+   while held and 11 on release; a down arrow should report 138 then 10.
+   Verify Copy II Plus menu navigation stops when the arrow key is released.
 2. In BASIC, read `PDL(0)` and `PDL(1)` (timing-derived, not direct raw
    register values). Move along both axes in paddle mode; verify bounds
    and persistent positions; Win+P should restore the center.
@@ -170,7 +179,7 @@ Initial mapping policy (confirm actual module sequences):
 - Ctrl-C 0x03 and ESC 0x1B are useful, but special host multibyte modifier/function-key sequences must be confirmed before enabling. Ignore unsupported control sequences, NUL and high-bit/non-ASCII data rather than forwarding arbitrary junk. In particular a historical user observed NUL prefix for Ctrl key combinations; do not assume every board firmware emits that prefix. Verify ordinary command typing first, then handle confirmed prefixes with bounded parser state/timeout, discarding the full unsupported sequence instead of leaking suffix into BASIC. No mapping for reset, mouse or buttons.
 - Pass only seven-bit key payload to FPGA. Never set Apple D7 explicitly in UART mapping.
 
-On each scheduler pass: while keyboard forwarding enabled, poll selector 5; if flag bit 2 clear and data queued, send selector 2 with current byte; wait until flag 2 clears before advancing to next. Observe the pre-frame status and use one SPI owner. Do not drop or resend a byte after a successful frame; pending can remain until Apple reads and clears strobe. The current RTL supplies D7=1 on key pending at the CPU keyboard read, D6..0 the payload, and retains last character after strobe clear. Apple's own ROM handles clear via qualified write in $C01x. It is not RP2040's responsibility to clear D7, manufacture memory reads, or route UART directly to CPU. Test back-to-back input, held key/repeat, backspace, return, overflow, and disconnection without deadlock. Keyboard provider is independent of IOMEM response mailbox and boot takes transport priority.
+On each scheduler pass: while keyboard forwarding enabled, poll selector 5; if flag bit 2 clear and data queued, send selector 2 with current byte; wait until flag 2 clears before advancing to next. Observe the pre-frame status and use one SPI owner. Do not drop or resend a byte after a successful frame; pending can remain until Apple reads and clears strobe. The current RTL supplies D7=1 on key pending at the CPU keyboard read, D6..0 the payload, and retains last character after strobe clear. Apple clears the strobe by reading $C010 or writing $C01x; this does not clear AKD or the retained seven-bit keycode. It is not RP2040's responsibility to clear D7, manufacture memory reads, or route UART directly to CPU. Test back-to-back input, held key/repeat, backspace, return, overflow, and disconnection without deadlock. Keyboard provider is independent of IOMEM response mailbox and boot takes transport priority.
 
 ## 3. Paddle register initialization
 

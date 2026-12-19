@@ -31,7 +31,7 @@ typedef struct {
     iomem_t iomem;
     keyboard_t keyboard;
     app_diagnostics_t diag;
-    bool key_slot_free, input_slot_free;
+    bool key_slot_free, input_slot_free, sent_akd;
     hid_input_t hid;
     uint8_t sent_input[3], input_cursor;
     uint64_t reset_until, cold_until;

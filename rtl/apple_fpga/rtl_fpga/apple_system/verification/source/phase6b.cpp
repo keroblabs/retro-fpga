@@ -302,7 +302,7 @@ void mapped(Dma& a) {
     for (unsigned address:{boot_prom::base-1,boot_prom::base,0xfeffu,0xff00u,0xfffcu,0xfffdu})
         a.rd(uint16_t(address));
     // Exercise IOU controls and every stable status byte (C010 keyboard
-    // strobe is tested separately with live peripherals).
+    // AKD/read-clear is tested separately with live peripherals).
     for (unsigned address=0xc050;address<=0xc05f;++address) {
         a.rd(uint16_t(address));
         a.wr(uint16_t(address));
@@ -415,9 +415,13 @@ void peripherals(Dma& a) {
     a.rd(0xc0f3,0x80);
     a.rd(0xc0f2,0xa5);
     a.rd(0xc0f3,0);
+    a.frame(18,1);
     a.rd(0xc000,0xd3);
-    a.wr(0xc010);
+    a.rd(0xc010,0xd3);
     a.rd(0xc000,0x53);
+    a.rd(0xc010,0xd3);
+    a.frame(18,0);
+    a.rd(0xc010,0x53);
     a.wr(0xc0f1,0x69);
     equal(a.frame(0).data,0x69,"DMA generated mailbox TX");
     equal(a.frame(5).status,0,"DMA mailbox completion");

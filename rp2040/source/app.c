@@ -70,6 +70,17 @@ static void service_input(firmware_app_t *app, uint64_t now_us)
     const uint8_t values[] = {app->hid.paddle[0], app->hid.paddle[1], buttons};
     const uint8_t selectors[] = {SPI_PDL0, SPI_PDL1, SPI_BUTTONS};
 
+    // Publish a changed physical key level even when the Apple strobe is
+    // still pending. Prioritize this over queued keycodes and mouse traffic.
+    const bool akd = hid_input_any_key_down(&app->hid);
+    if (akd != app->sent_akd) {
+        if (!transfer(app, SPI_KEYBOARD_AKD, akd ? 1 : 0, &reply))
+            fault(app, APP_FAULT_WIRE);
+        else
+            app->sent_akd = akd;
+        return;
+    }
+
     if (app->hid.reset != INPUT_RESET_NONE) {
         // Force SW0 before resetting, even if AltL was released quickly.
         if (app->sent_input[2] != buttons) {
@@ -181,6 +192,7 @@ void app_step(firmware_app_t *app, uint64_t now_us)
             const uint8_t buttons = hid_input_buttons(&app->hid) |
                 (now_us < app->cold_until ? 1u : 0u);
             app->input_slot_free = app->key_slot_free || app->hid.reset != INPUT_RESET_NONE ||
+                app->sent_akd != hid_input_any_key_down(&app->hid) ||
                 app->sent_input[0] != app->hid.paddle[0] ||
                 app->sent_input[1] != app->hid.paddle[1] || app->sent_input[2] != buttons;
         } else if (d->last_flags & SPI_FLAG_KEY)

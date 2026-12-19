@@ -138,7 +138,10 @@ uint8_t Driver::access(Request r,unsigned delay,bool premature) {
         if(bool(rtl.core_rdata_valid)!=(r.read && i>=due)) fail("read-valid timing");
         if(rtl.core_done) {
             ++completions; result=rtl.core_rdata;
-            if(r.read && expected && result!=*expected) {
+            // MMU/IOU status reference models D7; the keyboard tests
+            // separately verify the low seven bits of C011-C01F.
+            const unsigned mask=(r.address>=0xc011 && r.address<=0xc01f)?0x80:0xff;
+            if(r.read && expected && (result&mask)!=(*expected&mask)) {
                 std::cerr<<"Expected data $"<<hex(*expected)<<" actual $"<<hex(result)<<"\n";
                 fail("read data");
             }
