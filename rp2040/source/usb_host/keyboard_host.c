@@ -105,11 +105,14 @@ static const char *hid_key_name(uint8_t keycode)
     /* control / punctuation (high-confidence ids) */
     {0x28,"ENTER"},{0x29,"ESC"},{0x2a,"BACKSPACE"},{0x2b,"TAB"},{0x2c,"SPACE"},
     /* navigation */
-    {0x4a,"HOME"},{0x4d,"END"},{0x4b,"PGUP"},{0x4c,"PGDN"},
+    {0x4a,"HOME"},{0x4d,"END"},{0x4b,"PGUP"},{0x4e,"PGDN"},
     {0x4f,"RIGHT"},{0x50,"LEFT"},{0x51,"DOWN"},{0x52,"UP"},
+    {0x49,"INS"},{0x4c,"DEL"},{0x46,"PRINT"},{0x48,"PAUSE"},
+    {0x53,"NUMLOCK"},{0x47,"SCROLLLOCK"},
     /* function keys F1..F12 */
     {0x3a,"F1"},{0x3b,"F2"},{0x3c,"F3"},{0x3d,"F4"},{0x3e,"F5"},{0x3f,"F6"},
     {0x40,"F7"},{0x41,"F8"},{0x42,"F9"},{0x43,"F10"},{0x44,"F11"},{0x45,"F12"},
+    {0x39,"CAPSLOCK"},{0x65, "MENU"},
   };
   for (unsigned i = 0; i < sizeof(tbl)/sizeof(tbl[0]); i++)
     if (tbl[i].id == keycode) return tbl[i].name;
@@ -264,8 +267,8 @@ void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t instance,
     usb_host_diag.hid_mounts++;
     log_line("[HID] mounted dev=%u iface=%u VID:%04X PID:%04X protocol=%u",
              dev_addr, instance, vid, pid, protocol);
-    if (protocol != HID_ITF_PROTOCOL_KEYBOARD) {
-        log_line("[HID] non-keyboard interface not polled in this test");
+    if ((protocol != HID_ITF_PROTOCOL_KEYBOARD) && (protocol != HID_ITF_PROTOCOL_MOUSE)) {
+        log_line("[HID] unknown interface not polled in this test");
         return;
     }
     hid_slot_t *s = slot_claim(dev_addr, instance, protocol);
@@ -274,7 +277,7 @@ void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t instance,
         return;
     }
     usb_host_diag.keyboard_mounts++;
-    log_line("[HID] keyboard mode=%u descriptor length=%u",
+    log_line("[HID] protocol mode=%u descriptor length=%u",
              tuh_hid_get_protocol(dev_addr, instance), desc_len);
     if (configured_addr == dev_addr) request_poll(s);
 }
@@ -404,6 +407,7 @@ static void diagnostic_task(void)
         hid_slot_t *s = &slots[i];
         if (!s->valid || s->protocol != HID_ITF_PROTOCOL_KEYBOARD) continue;
         bool ready = tuh_hid_receive_ready(s->dev_addr, s->instance);
+        #ifdef USB_HOST_TASK_DIAGNOSTIC_LOGGING
         log_line("[POLL] iface=%u ready=%u requests=%lu reports=%lu fails=%lu frame=%lu",
                  s->instance, (unsigned)ready,
                  (unsigned long)usb_host_diag.poll_requests,
@@ -415,6 +419,7 @@ static void diagnostic_task(void)
                  (unsigned long)usb_host_diag.usb_int_ep_ctrl,
                  (unsigned long)usb_host_diag.usb_buf_status,
                  (unsigned long)usb_host_diag.usb_intr);
+        #endif
         if (ready && !s->poll_pending) request_poll(s);
     }
 }
