@@ -10,7 +10,10 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
+#include "hardware/address_mapped.h"
 #include "hardware/gpio.h"
+#include "hardware/structs/timer.h"
+#include "hardware/timer.h"
 #include "hardware/uart.h"
 #include "pico/stdlib.h"
 #include "tusb.h"
@@ -34,6 +37,7 @@ enum usb_test_stage {
  * report_seq is odd during snapshot update, even when complete. */
 volatile struct {
     uint32_t stage, initialized, attached, attach_count, detach_count;
+    uint32_t timer_dbgpause, loop_count, delay_calls, delay_completed, delay_active_ms;
     uint32_t device_mounts, hid_mounts, keyboard_mounts, hid_unmounts;
     uint32_t reports, keyboard_reports, bad_lengths, rollover_reports;
     uint32_t poll_failures, poll_recoveries, dropped_lines;
@@ -165,6 +169,18 @@ static hid_slot_t *slot_claim(uint8_t dev_addr, uint8_t instance, uint8_t protoc
 }
 
 static uint32_t now_ms(void) { return to_ms_since_boot(get_absolute_time()); }
+
+/* TinyUSB 0.18 normally implements this weak hook using sleep_ms().
+ * Match the qualified SRAM firmware's direct hardware-timer waits instead:
+ * enumeration runs in task context and must not depend on an alarm pool. */
+void tusb_time_delay_ms_api(uint32_t ms)
+{
+    usb_host_diag.delay_calls++;
+    usb_host_diag.delay_active_ms = ms;
+    busy_wait_ms(ms);
+    usb_host_diag.delay_active_ms = 0;
+    usb_host_diag.delay_completed++;
+}
 
 static void request_poll(hid_slot_t *s)
 {
@@ -390,6 +406,12 @@ static void led_task(void)
 
 int main(void)
 {
+    /* The SWD SRAM loader leaves core 1 halted. As in board_rp2040.c,
+     * do not let the halted second core freeze the shared TIMER.
+     * Preserve the core-0 debug-pause configuration. */
+    hw_clear_bits(&timer_hw->dbgpause, TIMER_DBGPAUSE_DBG1_BITS);
+    usb_host_diag.timer_dbgpause = timer_hw->dbgpause;
+
     gpio_init(PICO_DEFAULT_LED_PIN);
     gpio_set_dir(PICO_DEFAULT_LED_PIN, GPIO_OUT);
     gpio_put(PICO_DEFAULT_LED_PIN, 0);
@@ -397,6 +419,7 @@ int main(void)
     gpio_set_function(LOG_TX_PIN, GPIO_FUNC_UART);
     gpio_set_function(LOG_RX_PIN, GPIO_FUNC_UART);
     log_line("QMTECH RP2040 native USB host test, UART0 GP16/GP17");
+    log_line("[TIMER] DBGPAUSE=0x%08lX (core1 pause cleared)", (unsigned long)usb_host_diag.timer_dbgpause);
     log_drain();
 
     /* Native USB controller root port 0, not PIO port 1.
@@ -408,6 +431,7 @@ int main(void)
     usb_host_diag.initialized = tusb_init(0, &host_init);
     log_line("[USB] native host init=%u", (unsigned)usb_host_diag.initialized);
     while (true) {
+        usb_host_diag.loop_count++;
         if (usb_host_diag.initialized) {
             tuh_task_ext(0, false);
             retry_pending_polls();
