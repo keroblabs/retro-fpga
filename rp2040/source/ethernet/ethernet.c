@@ -2,6 +2,7 @@
 #include "eth_protocol.h"
 #include "eth_phy.h"
 #include "telnet_server.h"
+#include "network_time.h"
 #include "hardware/spi.h"
 #include "hardware/uart.h"
 #include "pico/stdlib.h"
@@ -367,8 +368,12 @@ static void ethernet_bridge_task(uint64_t now)
 // link failure. It never accesses the Apple IOMEM SPI bus directly.
 void ethernet_task(uint64_t now, firmware_app_t *app)
 {
+    network_time_tick(now);
     ethernet_bridge_task(now);
     if (!started) return;
+    const bool available=speed && signature_ok &&
+                         !ip4_addr_isany_val(*netif_ip4_addr(&netif));
+    network_time_task(available,netif_ip4_addr(&netif));
     console_context_t ctx={
         .app=app, .now=now, .speed=speed, .rx_frames=rx_frames,
         .rx_drops=rx_drops, .tx_frames=tx_frames, .tx_drops=tx_drops,
@@ -378,6 +383,6 @@ void ethernet_task(uint64_t now, firmware_app_t *app)
     ip4addr_ntoa_r(netif_ip4_netmask(&netif),ctx.mask,sizeof ctx.mask);
     ip4addr_ntoa_r(netif_ip4_gw(&netif),ctx.gateway,sizeof ctx.gateway);
     memcpy(ctx.mac,netif.hwaddr,sizeof ctx.mac);
-    telnet_server_task(&ctx, speed && signature_ok &&
-                       !ip4_addr_isany_val(*netif_ip4_addr(&netif)));
+    network_time_status(ctx.network_time,sizeof ctx.network_time);
+    telnet_server_task(&ctx,available);
 }

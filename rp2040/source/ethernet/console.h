@@ -9,6 +9,7 @@ typedef struct {
     uint64_t now;
     unsigned speed;
     char ip[16], mask[16], gateway[16];
+    char network_time[96];
     uint8_t mac[6];
     uint32_t rx_frames, rx_drops, tx_frames, tx_drops, mdio_fail;
 } console_context_t;

@@ -24,7 +24,9 @@
 #define CHECKSUM_GEN_TCP             1
 #define CHECKSUM_CHECK_TCP           1
 #define LWIP_DHCP                    1
-#define LWIP_DNS                     0
+#define LWIP_DNS                     1
+#define LWIP_DHCP_GET_NTP_SRV        1
+#define LWIP_DHCP_MAX_NTP_SERVERS    1
 #define LWIP_RAW                     0
 #define LWIP_NETCONN                 0
 #define LWIP_SOCKET                  0

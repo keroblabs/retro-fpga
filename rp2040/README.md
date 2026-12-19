@@ -93,7 +93,10 @@ See the [Ethernet bring-up and SPI1 ABI](../docs/rp2040-firmware/ethernet.md).
 Initialise the SDK's `lib/lwip` submodule as well as TinyUSB; Ethernet is ON
 by default for the normal Apple target. After DHCP, connect from the trusted
 LAN using `telnet <LAN address> 23`: `help`, `status`, `version`, `uptime`,
-`reset` (CPU only) and `quit`. The console is unauthenticated and unencrypted;
+`reset` (CPU only) and `quit`. The status command also shows UTC from
+NTP once acquired. Configure `-DRP2040_NTP_SERVER=hostname-or-ip` to
+override the DNS fallback (`pool.ntp.org`); DHCP NTP servers are preferred.
+The console is unauthenticated and unencrypted;
 never expose it to untrusted networks. Set `-DRP2040_ENABLE_ETHERNET=OFF`
 for the original non-network firmware profile.
 

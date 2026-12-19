@@ -37,8 +37,10 @@ int main(void)
     for (unsigned i=0;i<sizeof sub;i++) console_feed(&c,sub[i],&ctx);
     feed("hel"); feed("p\r"); expect("reset");
     feed("\n"); CHECK(c.output_off==c.output_len);
-    feed(" status  \r"); expect("192.168.0.42");
+    feed(" status  \r"); expect("Network time: not synchronized");
     console_feed(&c,0,&ctx); CHECK(c.output_off==c.output_len);
+    snprintf(ctx.network_time,sizeof ctx.network_time,"2026-12-19 19:00:01 UTC (NTP, age 1s)");
+    feed("status\n"); expect("Network time: 2026-12-19 19:00:01 UTC (NTP, age 1s)");
     feed("uptimx\b" "e\n"); expect("1 days 01:01:01");
     feed("version\n"); expect("v1");
     feed("notacommand\n"); expect("unknown command");

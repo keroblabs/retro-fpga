@@ -62,7 +62,8 @@ static void execute(console_t *c, const console_context_t *ctx)
                  "IPv4: %s mask %s gateway %s\r\n"
                  "RX: %lu accepted, %lu dropped\r\n"
                  "TX: %lu committed, %lu dropped\r\n"
-                 "MDIO errors: %lu\r\n" PROMPT,
+                 "MDIO errors: %lu\r\n"
+                 "Network time: %s\r\n" PROMPT,
                  a->diag.stage==APP_DOWNLOAD_COMPLETE?"ROM loaded":
                  a->diag.stage==APP_FAULT?"fault":"booting",(unsigned)a->diag.fault,
                  (unsigned long)a->diag.boot_bytes_consumed,(unsigned long)a->diag.boot_attempts,
@@ -72,7 +73,8 @@ static void execute(console_t *c, const console_context_t *ctx)
                  ctx->ip,ctx->mask,ctx->gateway,
                  (unsigned long)ctx->rx_frames,(unsigned long)ctx->rx_drops,
                  (unsigned long)ctx->tx_frames,(unsigned long)ctx->tx_drops,
-                 (unsigned long)ctx->mdio_fail);
+                 (unsigned long)ctx->mdio_fail,
+                 ctx->network_time[0]?ctx->network_time:"not synchronized");
         c->output_len=strlen((char *)c->output); c->output_off=0;
     } else if (!strcmp(word,"reset")) {
         if (app_request_cpu_reset(ctx->app,ctx->now)) {

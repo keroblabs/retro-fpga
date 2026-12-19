@@ -82,7 +82,7 @@ No retry by bridge; UDP/ARP/DHCP use lwIP and lost packets are normal.
 
 Pico SDK 2.2.0 pinned, initialise the SDK's existing lwIP submodule, not a
 new external dependency. lwIP NO_SYS on core 0, polling timeouts, DHCP
-client/ARP/ICMP/IPv4/UDP/TCP. TX queue two copied frames; RX one software buffer.
+client/ARP/ICMP/IPv4/UDP/TCP/DNS. TX queue two copied frames; RX one software buffer.
 TCP uses a 536-byte MSS, a 1072-byte receive window and a 1072-byte send buffer,
 with three active TCP PCB slots (one console session plus closing/rejected
 connections). Console input ring is one receive window; line buffer is 80
@@ -231,6 +231,63 @@ Physical acceptance:
    and confirm reset is refused. Check input and SD card operation afterward.
 5. Unplug/reconnect Ethernet, wait for DHCP, ping and open a new session.
    No hard reset, warm/cold boot, disk access, or memory access commands.
+
+## Network time (SNTP/NTP)
+
+After DHCP, the RP2040 starts a nonblocking SNTP v4 client on core 0.
+It prefers the first DHCP option 42 IPv4 server if offered; otherwise
+it resolves the build-time fallback using the DHCP-provided DNS servers.
+Default fallback is `pool.ntp.org`; select a local server or numeric IPv4
+address with `-DRP2040_NTP_SERVER=192.168.1.10` when configuring CMake.
+Outbound UDP port 123 is required, and DNS (UDP port 53) for a hostname.
+The example address is not a default or a discovered server.
+
+```text
+apple> status
+...
+Network time: 2026-12-19 19:00:01 UTC (NTP, age 1s)
+apple>
+```
+
+Until the first valid reply the console reports `not synchronized` and
+the current acquisition state. Once synchronized, the NTP transmit time
+(including fractional seconds) is anchored to the RP2040's 64-bit monotonic
+microsecond timer. The clock advances independently of the Apple CPU and
+its resets. It is read using `network_time_read(now_us, &unix_us)`, which
+returns false until the first valid sample, and is suitable as the future
+Clock Card time source. No Clock Card register/slot ROM or timezone policy
+is added in this change. Time is UTC; the RP2040 hardware scheduler timer
+is never changed.
+
+Refresh occurs hourly, and immediately after link/address recovery.
+A five-second response timeout triggers a fifteen-second retry delay;
+failed DHCP-provided server requests alternate with the DNS fallback.
+Invalid server/time responses back off 30 seconds, and Kiss-o'-Death
+responses 60 seconds. Source address/port, echoed transmit token, mode,
+version, stratum, leap alarm and transmit timestamp are checked before
+accepting a sample. NTP is not cryptographically authenticated; this is a
+trusted-network clock, not a security or precision time source. The client
+uses the received server transmit time directly (no round-trip compensation).
+The NTP era policy covers 2020 through 2104, including the 2036 rollover.
+
+On loss of network, the last valid sample continues in holdover; the
+console marks the time as holdover if disconnected or no valid refresh
+has arrived for two hours. A full RP2040 reset loses this volatile clock,
+and DHCP/NTP acquisition starts again. A plain Apple CPU reset does not.
+No new FPGA changes are needed.
+
+Hardware acceptance: boot, confirm the status line changes from waiting
+to UTC (compare against `date -u` on Tray), wait a few seconds and check
+that time advances. Issue `reset` and check that the timestamp keeps
+advancing in the same Telnet session. Test cable removal/reconnection and
+verify reacquisition. If no time is acquired, check DHCP DNS, option 42
+and outbound UDP/123 before configuring a local NTP server explicitly.
+
+Native integration `firmware.network_time_lwip_loopback` uses the pinned
+lwIP source and virtual DNS/NTP servers. It covers DNS fallback, DHCP
+selection, valid and invalid reply handling, timeout/retry, calendar/era
+conversion, holdover and link recovery. Physical NTP access and target
+SRAM build/size remain to be verified.
 
 ## Verification
 

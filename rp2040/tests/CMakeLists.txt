@@ -90,6 +90,7 @@ if(RP2040_TEST_LWIP_PATH)
         "${RP2040_TEST_LWIP_PATH}/src/core/ipv4/*.c")
     add_executable(telnet_lwip_unit test_telnet_lwip.c
         ../source/ethernet/console.c ../source/ethernet/telnet_server.c
+        ../source/ethernet/network_time.c ../source/ethernet/network_clock.c
         ${lwip_core} "${RP2040_TEST_LWIP_PATH}/src/netif/ethernet.c")
     target_include_directories(telnet_lwip_unit PRIVATE
         "${RP2040_DIR}/source/ethernet"
@@ -98,4 +99,13 @@ if(RP2040_TEST_LWIP_PATH)
     target_compile_definitions(telnet_lwip_unit PRIVATE LWIP_NETIF_LOOPBACK=1 MEM_ALIGNMENT=8)
     target_link_libraries(telnet_lwip_unit PRIVATE rp2040_service)
     add_test(NAME firmware.telnet_lwip_loopback COMMAND telnet_lwip_unit)
+    add_executable(network_time_unit test_network_time.c
+        ../source/ethernet/network_time.c ../source/ethernet/network_clock.c
+        ${lwip_core} "${RP2040_TEST_LWIP_PATH}/src/netif/ethernet.c")
+    target_include_directories(network_time_unit PRIVATE
+        "${RP2040_DIR}/source/ethernet"
+        "${RP2040_TEST_LWIP_PATH}/src/include"
+        "${RP2040_TEST_LWIP_PATH}/contrib/ports/unix/port/include")
+    target_compile_definitions(network_time_unit PRIVATE LWIP_NETIF_LOOPBACK=1 MEM_ALIGNMENT=8)
+    add_test(NAME firmware.network_time_lwip_loopback COMMAND network_time_unit)
 endif()
