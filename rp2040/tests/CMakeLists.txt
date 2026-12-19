@@ -35,7 +35,7 @@ target_compile_options(spi_wire_model PRIVATE -Wall -Wextra -Wpedantic)
 add_executable(firmware_unit test_firmware.c)
 target_link_libraries(firmware_unit PRIVATE spi_wire_model)
 target_compile_options(firmware_unit PRIVATE -Wall -Wextra -Wpedantic)
-foreach(case wire mailbox boot faults keyboard hid akd)
+foreach(case wire mailbox boot faults keyboard hid akd remote_reset)
     add_test(NAME firmware.native_${case} COMMAND firmware_unit ${case})
 endforeach()
 
@@ -73,3 +73,29 @@ add_executable(ethernet_phy_unit test_ethernet_phy.c)
 target_include_directories(ethernet_phy_unit PRIVATE "${RP2040_DIR}/source/ethernet")
 target_compile_options(ethernet_phy_unit PRIVATE -Wall -Wextra -Wpedantic)
 add_test(NAME firmware.ethernet_phy COMMAND ethernet_phy_unit)
+
+add_executable(console_unit test_console.c ../source/ethernet/console.c)
+target_include_directories(console_unit PRIVATE "${RP2040_DIR}/source/ethernet")
+target_link_libraries(console_unit PRIVATE rp2040_service)
+target_compile_options(console_unit PRIVATE -Wall -Wextra -Wpedantic)
+add_test(NAME firmware.ethernet_console COMMAND console_unit)
+
+set(RP2040_TEST_LWIP_PATH "" CACHE PATH "Pico SDK 2.2.0 lib/lwip checkout for native TCP loopback test")
+if(RP2040_TEST_LWIP_PATH)
+    if(NOT EXISTS "${RP2040_TEST_LWIP_PATH}/src/include/lwip/tcp.h")
+        message(FATAL_ERROR "RP2040_TEST_LWIP_PATH must point to the pinned lwIP checkout")
+    endif()
+    file(GLOB lwip_core CONFIGURE_DEPENDS
+        "${RP2040_TEST_LWIP_PATH}/src/core/*.c"
+        "${RP2040_TEST_LWIP_PATH}/src/core/ipv4/*.c")
+    add_executable(telnet_lwip_unit test_telnet_lwip.c
+        ../source/ethernet/console.c ../source/ethernet/telnet_server.c
+        ${lwip_core} "${RP2040_TEST_LWIP_PATH}/src/netif/ethernet.c")
+    target_include_directories(telnet_lwip_unit PRIVATE
+        "${RP2040_DIR}/source/ethernet"
+        "${RP2040_TEST_LWIP_PATH}/src/include"
+        "${RP2040_TEST_LWIP_PATH}/contrib/ports/unix/port/include")
+    target_compile_definitions(telnet_lwip_unit PRIVATE LWIP_NETIF_LOOPBACK=1 MEM_ALIGNMENT=8)
+    target_link_libraries(telnet_lwip_unit PRIVATE rp2040_service)
+    add_test(NAME firmware.telnet_lwip_loopback COMMAND telnet_lwip_unit)
+endif()

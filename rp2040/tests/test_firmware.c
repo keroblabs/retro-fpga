@@ -562,11 +562,65 @@ static void test_akd(void)
     CHECK(!f.akd && f.akd_count == 4 && f.key);
 }
 
+static void test_remote_reset(void)
+{
+    firmware_app_t app;
+    fixture_t f;
+    app_start(&app,&f,image());
+    CHECK(!app_request_cpu_reset(&app,0)); // boot not finished
+    finish_boot(&app,&f);
+    const unsigned pads=f.pad_count;
+    const unsigned boots=app.diag.boot_attempts;
+    // A pending keyboard byte must not block reset; do not inject buttons.
+    f.key=true;
+    CHECK(app_request_cpu_reset(&app,f.now/1000));
+    CHECK(!app_request_cpu_reset(&app,f.now/1000));
+    steps(&app,&f,4);
+    CHECK(f.reset_count==1 && app.remote_reset==APP_REMOTE_RESET_GUARD);
+    CHECK(f.pad_count==pads && !f.key && !app.keyboard.count);
+    f.now=(app.reset_until+1)*1000;
+    steps(&app,&f,4);
+    CHECK(app.remote_reset==APP_REMOTE_RESET_DONE);
+    CHECK(app.diag.stage==APP_DOWNLOAD_COMPLETE && app.diag.boot_attempts==boots);
+    CHECK(!app.cold_until && f.reset_count==1);
+
+    // SW0/SW1 physical buttons, including mouse, must not affect remote reset.
+    app.hid.mouse_buttons=1;
+    CHECK(!app_request_cpu_reset(&app,f.now/1000));
+    app.hid.mouse_buttons=0;
+    app.hid.modifiers=HID_ALT_RIGHT;
+    CHECK(!app_request_cpu_reset(&app,f.now/1000));
+    app.hid.modifiers=0;
+    CHECK(app_request_cpu_reset(&app,f.now/1000));
+    app.hid.modifiers=HID_ALT_LEFT; // arrives between request and service
+    steps(&app,&f,4);
+    CHECK(app.remote_reset==APP_REMOTE_RESET_FAILED && f.reset_count==1);
+    app.hid.modifiers=0;
+    steps(&app,&f,4);
+    // If the mailbox cannot become idle before the deadline, fail safely.
+    CHECK(app_request_cpu_reset(&app,f.now/1000));
+    app.input_slot_free=false;
+    app.iomem.phase=IOMEM_RECEIVE;
+    f.now=(app.remote_reset_deadline+1)*1000;
+    steps(&app,&f,1);
+    CHECK(app.remote_reset==APP_REMOTE_RESET_FAILED && f.reset_count==1);
+    app.iomem.phase=IOMEM_IDLE;
+    CHECK(app_request_cpu_reset(&app,f.now/1000));
+    steps(&app,&f,4);
+    CHECK(f.reset_count==2 && app.remote_reset==APP_REMOTE_RESET_GUARD);
+    // Even if the pulse was issued, a dead IOMEM link must not report success.
+    f.fail_at=11;
+    f.now=(app.reset_until+1)*1000;
+    steps(&app,&f,1);
+    CHECK(app.remote_reset==APP_REMOTE_RESET_FAILED && app.diag.stage==APP_FAULT);
+    CHECK(!app_request_cpu_reset(&app,f.now/1000));
+}
+
 int main(int argc, char **argv)
 {
     static const struct { const char *name; void (*test)(void); } tests[] = {
         {"wire", test_wire}, {"mailbox", test_mailbox}, {"boot", test_boot},
-        {"faults", test_faults}, {"keyboard", test_keyboard}, {"hid", test_hid}, {"akd", test_akd},
+        {"faults", test_faults}, {"keyboard", test_keyboard}, {"hid", test_hid}, {"akd", test_akd}, {"remote_reset", test_remote_reset},
     };
     CHECK(argc == 2);
     const bool all = strcmp(argv[1], "all") == 0;

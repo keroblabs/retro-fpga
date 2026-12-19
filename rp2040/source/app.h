@@ -24,6 +24,11 @@ typedef struct {
     uint64_t download_us;
 } app_diagnostics_t;
 
+typedef enum {
+    APP_REMOTE_RESET_IDLE, APP_REMOTE_RESET_PENDING, APP_REMOTE_RESET_GUARD,
+    APP_REMOTE_RESET_DONE, APP_REMOTE_RESET_FAILED,
+} app_remote_reset_t;
+
 typedef struct {
     spi_bus_t spi;
     app_uart_read_fn uart_read;
@@ -34,11 +39,15 @@ typedef struct {
     bool key_slot_free, input_slot_free, sent_akd;
     hid_input_t hid;
     uint8_t sent_input[3], input_cursor;
-    uint64_t reset_until, cold_until;
+    uint64_t reset_until, cold_until, remote_reset_deadline;
+    app_remote_reset_t remote_reset;
 } firmware_app_t;
 
 void app_init(firmware_app_t *app, spi_bus_t bus, rom_image_t image,
               app_uart_read_fn uart_read, void *uart_ctx);
+// Queue one plain CPU reset, never perform SPI from a network callback.
+// Refuse while booting/faulted, another reset is active, or SW0/SW1 are held.
+bool app_request_cpu_reset(firmware_app_t *app, uint64_t now_us);
 // One cooperative step. At most one frame; no mailbox wait inside a step.
 void app_step(firmware_app_t *app, uint64_t now_us);
 

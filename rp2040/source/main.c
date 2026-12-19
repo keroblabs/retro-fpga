@@ -54,13 +54,14 @@ int main(void)
             usb_host_task();
 #endif
 #ifdef RETRO_ENABLE_ETHERNET
-        if (rp2040_firmware.diag.stage == APP_DOWNLOAD_COMPLETE &&
-            rp2040_firmware.iomem.phase == IOMEM_IDLE) {
+        if ((rp2040_firmware.diag.stage == APP_DOWNLOAD_COMPLETE &&
+             rp2040_firmware.iomem.phase == IOMEM_IDLE) ||
+            (ethernet_started && rp2040_firmware.diag.stage == APP_FAULT)) {
             if (!ethernet_started) {
                 ethernet_init();
                 ethernet_started = true;
             }
-            ethernet_task(time_us_64());
+            ethernet_task(time_us_64(), &rp2040_firmware);
         }
 #endif
         tight_loop_contents();

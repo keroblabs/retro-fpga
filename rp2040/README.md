@@ -87,11 +87,14 @@ when Caps Lock is off. Win shortcuts never reach the Apple keyboard.
 See [input controls and test procedure](../docs/rp2040-firmware/04-keyboard-paddles.md#native-usb-input)
 for the complete mapping, modes and reset behavior.
 
-## Ethernet E1–E4 (experimental)
+## Ethernet E1–E6 (experimental)
 
 See the [Ethernet bring-up and SPI1 ABI](../docs/rp2040-firmware/ethernet.md).
 Initialise the SDK's `lib/lwip` submodule as well as TinyUSB; Ethernet is ON
-by default for the normal Apple target. Set `-DRP2040_ENABLE_ETHERNET=OFF`
+by default for the normal Apple target. After DHCP, connect from the trusted
+LAN using `telnet <LAN address> 23`: `help`, `status`, `version`, `uptime`,
+`reset` (CPU only) and `quit`. The console is unauthenticated and unencrypted;
+never expose it to untrusted networks. Set `-DRP2040_ENABLE_ETHERNET=OFF`
 for the original non-network firmware profile.
 
 ## Native USB host test (QMTECH, experimental)

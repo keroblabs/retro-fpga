@@ -6,6 +6,9 @@ static void fault(firmware_app_t *app, app_fault_t why)
 {
     app->diag.stage = APP_FAULT;
     app->diag.fault = why;
+    if (app->remote_reset == APP_REMOTE_RESET_PENDING ||
+        app->remote_reset == APP_REMOTE_RESET_GUARD)
+        app->remote_reset = APP_REMOTE_RESET_FAILED;
 }
 
 static bool transfer(void *ctx, uint8_t selector, uint8_t data, spi_reply_t *reply)
@@ -57,6 +60,39 @@ static app_fault_t event_fault(iomem_event_t event)
     }
 }
 
+static bool reset_conflict(const firmware_app_t *app, uint64_t now_us)
+{
+    return app->hid.reset != INPUT_RESET_NONE || app->reset_until ||
+        now_us < app->cold_until || (hid_input_buttons(&app->hid) & 3u) ||
+        (app->sent_input[2] & 3u);
+}
+
+bool app_request_cpu_reset(firmware_app_t *app, uint64_t now_us)
+{
+    if (app->diag.stage != APP_DOWNLOAD_COMPLETE ||
+        app->remote_reset == APP_REMOTE_RESET_PENDING ||
+        app->remote_reset == APP_REMOTE_RESET_GUARD ||
+        reset_conflict(app, now_us))
+        return false;
+    app->remote_reset = APP_REMOTE_RESET_PENDING;
+    app->remote_reset_deadline = now_us + 1000000u;
+    return true;
+}
+
+static bool issue_cpu_reset(firmware_app_t *app, uint64_t now_us)
+{
+    spi_reply_t reply;
+    if (!transfer(app, SPI_CPU_RESET, SPI_CPU_RESET_PULSE, &reply)) {
+        fault(app, APP_FAULT_WIRE);
+        return false;
+    }
+    app->hid.repeat_key = 0;
+    keyboard_flush(&app->keyboard);
+    // RTL clears the mailbox during a 16-CPU-period reset pulse.
+    app->reset_until = now_us + 1000u;
+    return true;
+}
+
 // Exactly one input frame after an idle IOMEM poll. Round-robin prevents
 // sustained motion from starving typing or button release.
 static void service_input(firmware_app_t *app, uint64_t now_us)
@@ -89,18 +125,18 @@ static void service_input(firmware_app_t *app, uint64_t now_us)
             else app->sent_input[2] = buttons;
             return;
         }
-        if (!transfer(app, SPI_CPU_RESET, SPI_CPU_RESET_PULSE, &reply)) {
-            fault(app, APP_FAULT_WIRE);
+        if (!issue_cpu_reset(app, now_us))
             return;
-        }
         if (app->hid.reset == INPUT_RESET_COLD)
             app->cold_until = now_us + 250000u;
         app->hid.reset = INPUT_RESET_NONE;
-        app->hid.repeat_key = 0;
-        keyboard_flush(&app->keyboard);
-        // RTL clears the mailbox while holding reset for 16 CPU periods.
-        // Wait well beyond the pulse before resuming IOMEM transactions.
-        app->reset_until = now_us + 1000u;
+        return;
+    }
+    if (app->remote_reset == APP_REMOTE_RESET_PENDING) {
+        if (reset_conflict(app, now_us))
+            app->remote_reset = APP_REMOTE_RESET_FAILED;
+        else if (issue_cpu_reset(app, now_us))
+            app->remote_reset = APP_REMOTE_RESET_GUARD;
         return;
     }
 
@@ -127,6 +163,9 @@ static void service_input(firmware_app_t *app, uint64_t now_us)
 void app_step(firmware_app_t *app, uint64_t now_us)
 {
     app_diagnostics_t *d = &app->diag;
+    if (app->remote_reset == APP_REMOTE_RESET_PENDING &&
+        (now_us >= app->remote_reset_deadline || reset_conflict(app, now_us)))
+        app->remote_reset = APP_REMOTE_RESET_FAILED;
     drain_uart(app, now_us);
     hid_input_tick(&app->hid, &app->keyboard, now_us,
                    d->stage == APP_DOWNLOAD_COMPLETE && !app->reset_until);
@@ -166,6 +205,12 @@ void app_step(firmware_app_t *app, uint64_t now_us)
         return; // No known link yet: constant MISO is not proof of readiness.
 
     const app_fault_t why = event_fault(event);
+    // Completion means the pulse was sent, its guard elapsed, and the
+    // first subsequent IOMEM poll returned a valid frame. It is not proof
+    // that the Apple CPU has executed its reset vector.
+    if (why == APP_NO_FAULT && app->remote_reset == APP_REMOTE_RESET_GUARD &&
+        !app->reset_until)
+        app->remote_reset = APP_REMOTE_RESET_DONE;
     if (why != APP_NO_FAULT)
         fault(app, why);
     else if (event == IOMEM_BOOT_STARTED) {
@@ -192,6 +237,7 @@ void app_step(firmware_app_t *app, uint64_t now_us)
             const uint8_t buttons = hid_input_buttons(&app->hid) |
                 (now_us < app->cold_until ? 1u : 0u);
             app->input_slot_free = app->key_slot_free || app->hid.reset != INPUT_RESET_NONE ||
+                app->remote_reset == APP_REMOTE_RESET_PENDING ||
                 app->sent_akd != hid_input_any_key_down(&app->hid) ||
                 app->sent_input[0] != app->hid.paddle[0] ||
                 app->sent_input[1] != app->hid.paddle[1] || app->sent_input[2] != buttons;

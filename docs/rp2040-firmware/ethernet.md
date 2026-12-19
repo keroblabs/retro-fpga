@@ -1,9 +1,10 @@
-# Ethernet first drop (E1–E4)
+# Ethernet management (E1–E6)
 
 Experimental on `apple-iie-ethernet-work`. First objective: obtain an IPv4
 lease from the existing LAN DHCP server and answer ARP and ICMP echo requests.
-No DHCP server, TCP, Telnet, CLI, Apple slot ROM, interrupts, or filesystem
-access in this drop. The Apple CPU, IOMEM, SDRAM, VGA, USB host and SD card
+E5 adds a single-session Telnet management console, and E6 adds plain
+Apple CPU reset. No DHCP server, Apple network slot ROM, interrupts, or
+filesystem access in this drop. The Apple CPU, IOMEM, SDRAM, VGA, USB host and SD card
 keep their existing interfaces and clocks.
 
 ## Hardware and reset
@@ -81,7 +82,12 @@ No retry by bridge; UDP/ARP/DHCP use lwIP and lost packets are normal.
 
 Pico SDK 2.2.0 pinned, initialise the SDK's existing lwIP submodule, not a
 new external dependency. lwIP NO_SYS on core 0, polling timeouts, DHCP
-client/ARP/ICMP/IPv4/UDP. TX queue two copied frames; RX one software buffer.
+client/ARP/ICMP/IPv4/UDP/TCP. TX queue two copied frames; RX one software buffer.
+TCP uses a 536-byte MSS, a 1072-byte receive window and a 1072-byte send buffer,
+with three active TCP PCB slots (one console session plus closing/rejected
+connections). Console input ring is one receive window; line buffer is 80
+bytes and output buffer is 512 bytes. No out-of-order TCP queue; lwIP handles
+retransmission. The same SRAM-only build and linker-map checks apply.
 No lwIP calls from interrupt or another core. USB and IOMEM run first in
 the main loop; Ethernet begins only after the ROM download is complete.
 Link loss disables MAC and DHCP; address cleared, negotiation resumes.
@@ -142,6 +148,90 @@ RX/TX counters and router lease list or Wireshark. Unplug/replug cable,
 test renewed DHCP, verify USB keys/arrows/reset and mouse paddle and SD
 boot still work. No physical tests are claimed here.
 
+## E5 — Telnet management console
+
+After the DHCP lease is visible, from Tray:
+
+```sh
+telnet <LAN address> 23
+```
+
+Only one client is accepted. Connections are limited to the directly connected
+IPv4 subnet, but **there is no authentication or encryption**. Use only on a
+trusted isolated development LAN; do not forward port 23, expose it on the
+Internet, or run it on shared/untrusted networks. A host on the allowed LAN
+can issue a CPU reset. Disable Ethernet in the build if management access
+must not be exposed.
+
+```text
+Kerob Labs Apple IIe
+Remote management console (trusted LAN only)
+Type help for commands.
+apple> help
+help     List commands
+status   Apple service and Ethernet status
+version  Firmware console revision
+uptime   RP2040 uptime
+reset    Plain Apple CPU reset
+quit     Close this session
+apple>
+```
+
+Commands are lower-case and accept surrounding spaces. The minimal NVT
+transport handles CR-LF, CR-NUL, LF, fragmented IAC negotiations, and
+subnegotiation; options are declined (client-local echo). Backspace/Delete
+edit the buffered command. Overlong lines are rejected rather than truncated
+and executed. This is a management console, not an Apple terminal or shell.
+
+The raw TCP callbacks only queue bounded input; the cooperative task parses
+up to 64 bytes and copies up to 256 output bytes per pass, respecting TCP
+window and send-buffer pressure. TCP owns accepted output until acknowledged;
+no application output is discarded on ERR_MEM. No blocking on TCP, UART,
+or IOMEM. Link loss or DHCP address/subnet change aborts the current TCP
+session; the listener accepts new connections after a valid lease returns.
+A second simultaneous connection is rejected. The console revision in
+`version` is a protocol/feature revision, not the Git commit hash. `status`
+reports observed ROM download, firmware fault and Ethernet counters, not
+unobservable CPU execution or USB attachment.
+
+## E6 — Remote plain CPU reset
+
+`reset` queues the existing IOMEM selector 17, data 01, through the same
+single-frame scheduler used by USB keyboard reset. No additional FPGA RTL
+or SPI1 register changes. It is serviced only after an idle IOMEM poll.
+While the reset is outstanding, subsequent console commands wait behind it.
+Requests are rejected during boot/fault, another reset, or if either Apple
+modifier button (including mapped mouse buttons) is asserted or still
+published to the FPGA. A conflicting physical reset/button event cancels a
+pending request; no mailbox becoming idle within one second also fails it.
+
+```text
+apple> reset
+CPU reset requested...
+CPU reset issued; guard elapsed; IOMEM responding.
+apple> status
+```
+
+The final message confirms a valid SPI reset frame, expiry of the existing
+1 ms software guard and a subsequent valid IOMEM poll. It does not prove
+that the 65C816 executed the reset vector. The reset uses the existing
+16-CPU-period FPGA reset logic and flushes pending keyboard input, but does
+not assert the FPGA hard reset, restart RP2040, reload ROM, clear SDRAM,
+or change the network configuration. An accepted reset is not cancelled by
+a TCP disconnect; do not blindly retry after disconnecting.
+
+Physical acceptance:
+1. Boot with the existing matching FPGA bitstream, obtain DHCP, ping.
+2. Connect via Telnet; exercise all read-only commands, unknown input and
+   reconnect after `quit`. Verify a second client is rejected.
+3. At the Apple prompt, issue `reset`; observe the CPU reset on the VGA
+   monitor, and verify the original Telnet session and IP lease survive, the
+   ROM-download count is unchanged, and uptime continues increasing without restarting.
+4. Repeat with USB keyboard/mouse connected; hold an Apple modifier button
+   and confirm reset is refused. Check input and SD card operation afterward.
+5. Unplug/reconnect Ethernet, wait for DHCP, ping and open a new session.
+   No hard reset, warm/cold boot, disk access, or memory access commands.
+
 ## Verification
 
 Native PHY policy test (also in rp2040/tests CTest):
@@ -166,8 +256,27 @@ rejection, minimum frame padding and independently calculated FCS.
 Required physical checks: Quartus timing and I/O report including the MII
 clocks and asynchronous boundaries, DHCP and ping, cable removal/reconnect,
 and Apple/USB/SD regression. This development environment has native GCC
-but no Icarus/Verilator, Quartus, Pico SDK checkout or Arm GNU build toolchain.
-The RTL simulation and target build remain outstanding on devel.
+but no Icarus/Verilator, Quartus or Arm GNU build toolchain. The pinned SDK
+checkout was retrieved for native lwIP verification. The RTL simulation and
+target build remain outstanding on devel.
+
+E5/E6 native regression: `firmware.native_remote_reset` and
+`firmware.ethernet_console` cover queueing, guard, post-reset wire failure,
+button conflicts, timeout, command parsing and output. To also run the
+production Telnet server against real lwIP TCP on a native loopback netif:
+
+```sh
+cmake -S rp2040/tests -B rp2040/build/native-tests \
+    -DRP2040_TEST_LWIP_PATH="$PICO_SDK_PATH/lib/lwip"
+cmake --build rp2040/build/native-tests --parallel 4
+ctest --test-dir rp2040/build/native-tests --output-on-failure
+```
+
+The loopback test covers segmented Telnet negotiation, pipelined commands,
+TCP receive-window backpressure, reset result ordering, graceful quit,
+abrupt loss and reconnection. It does not exercise the physical SPI1/MII
+bridge. Target firmware build/size and all hardware acceptance tests remain
+outstanding.
 
 ## First-fit timing closure follow-up
 

@@ -1,6 +1,7 @@
 #include "ethernet.h"
 #include "eth_protocol.h"
 #include "eth_phy.h"
+#include "telnet_server.h"
 #include "hardware/spi.h"
 #include "hardware/uart.h"
 #include "pico/stdlib.h"
@@ -324,7 +325,7 @@ void ethernet_init(void)
              (unsigned)netif.hwaddr[2],(unsigned)netif.hwaddr[3],(unsigned)netif.hwaddr[4],(unsigned)netif.hwaddr[5]);
     started=true;
 }
-void ethernet_task(uint64_t now)
+static void ethernet_bridge_task(uint64_t now)
 {
     drain_log();
     if (!started) return;
@@ -359,4 +360,24 @@ void ethernet_task(uint64_t now)
                  (unsigned long)mdio_fail);
         next_report=now+5000000u;
     }
+}
+
+
+// Keep the Telnet task independent of the bounded SPI1 work, including on
+// link failure. It never accesses the Apple IOMEM SPI bus directly.
+void ethernet_task(uint64_t now, firmware_app_t *app)
+{
+    ethernet_bridge_task(now);
+    if (!started) return;
+    console_context_t ctx={
+        .app=app, .now=now, .speed=speed, .rx_frames=rx_frames,
+        .rx_drops=rx_drops, .tx_frames=tx_frames, .tx_drops=tx_drops,
+        .mdio_fail=mdio_fail,
+    };
+    ip4addr_ntoa_r(netif_ip4_addr(&netif),ctx.ip,sizeof ctx.ip);
+    ip4addr_ntoa_r(netif_ip4_netmask(&netif),ctx.mask,sizeof ctx.mask);
+    ip4addr_ntoa_r(netif_ip4_gw(&netif),ctx.gateway,sizeof ctx.gateway);
+    memcpy(ctx.mac,netif.hwaddr,sizeof ctx.mac);
+    telnet_server_task(&ctx, speed && signature_ok &&
+                       !ip4_addr_isany_val(*netif_ip4_addr(&netif)));
 }

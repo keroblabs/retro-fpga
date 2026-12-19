@@ -1,0 +1,68 @@
+#include "console.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+#define CHECK(x) do { if (!(x)) { fprintf(stderr,"%d: %s\n",__LINE__,#x); exit(1); } } while (0)
+
+static console_t c;
+static firmware_app_t app;
+static console_context_t ctx={.app=&app,.now=UINT64_C(90061000000),
+    .speed=100,.ip="192.168.0.42",.mask="255.255.255.0",.gateway="192.168.0.1"};
+
+static void expect(const char *s)
+{
+    CHECK(c.output_len>c.output_off);
+    char msg[CONSOLE_OUTPUT_SIZE+1];
+    memcpy(msg,c.output,c.output_len);
+    msg[c.output_len]=0;
+    CHECK(strstr(msg,s)!=NULL);
+    c.output_off=c.output_len;
+}
+static void feed(const char *s)
+{
+    while (*s) console_feed(&c,(uint8_t)*s++,&ctx);
+}
+int main(void)
+{
+    app.diag.stage=APP_DOWNLOAD_COMPLETE;
+    console_init(&c);
+    expect("apple> ");
+    // Fragmented Telnet negotiation (WILL -> DONT), escaped IAC in SB.
+    const uint8_t neg[]={255,251,31};
+    for (unsigned i=0;i<sizeof neg;i++) console_feed(&c,neg[i],&ctx);
+    CHECK(c.output_len==3 && c.output[0]==255 && c.output[1]==254 && c.output[2]==31);
+    c.output_off=c.output_len;
+    const uint8_t sub[]={255,250,31,1,255,255,2,255,240};
+    for (unsigned i=0;i<sizeof sub;i++) console_feed(&c,sub[i],&ctx);
+    feed("hel"); feed("p\r"); expect("reset");
+    feed("\n"); CHECK(c.output_off==c.output_len);
+    feed(" status  \r"); expect("192.168.0.42");
+    console_feed(&c,0,&ctx); CHECK(c.output_off==c.output_len);
+    feed("uptimx\b" "e\n"); expect("1 days 01:01:01");
+    feed("version\n"); expect("v1");
+    feed("notacommand\n"); expect("unknown command");
+    feed("\x1b[Ahelp\n"); expect("List commands");
+    for (unsigned i=0;i<CONSOLE_LINE_SIZE+10;i++) console_feed(&c,'x',&ctx);
+    feed("\n"); expect("line too long");
+    feed("reset extra\n"); expect("unknown command");
+    CHECK(app.remote_reset==APP_REMOTE_RESET_IDLE);
+    feed("reset\n"); expect("requested");
+    CHECK(c.waiting_reset && app.remote_reset==APP_REMOTE_RESET_PENDING);
+    console_poll(&c,&ctx); CHECK(c.output_off==c.output_len);
+    app.remote_reset=APP_REMOTE_RESET_DONE;
+    console_poll(&c,&ctx); expect("guard elapsed");
+    CHECK(!c.waiting_reset);
+    app.hid.mouse_buttons=1;
+    feed("reset\n"); expect("unavailable");
+    app.hid.mouse_buttons=0;
+    feed("reset\n"); expect("requested");
+    app.remote_reset=APP_REMOTE_RESET_FAILED;
+    console_poll(&c,&ctx); expect("failed or timed out");
+    feed("quit\n"); expect("Bye");
+    CHECK(c.closing);
+    console_init(&c); expect("apple> ");
+    CHECK(!c.closing && !c.waiting_reset);
+    puts("Console tests passed");
+    return 0;
+}
