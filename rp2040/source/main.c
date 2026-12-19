@@ -5,6 +5,7 @@
 #include "pico/stdlib.h"
 #ifdef RETRO_ENABLE_ETHERNET
 #include "ethernet.h"
+#include "network_time.h"
 #endif
 #ifdef RETRO_USB_HOST_INTEGRATED
 #include "keyboard_host.h"
@@ -24,6 +25,9 @@ int main(void)
     board_led(led);
     uint64_t next_led = time_us_64() + 200000u;
     app_init(&rp2040_firmware, board_spi(), image, board_uart_read, NULL);
+#ifdef RETRO_ENABLE_ETHERNET
+    iomem_set_clock_source(&rp2040_firmware.iomem,network_time_read);
+#endif
     board_start_fpga();
 #ifdef RETRO_ENABLE_ETHERNET
     bool ethernet_started = false;

@@ -89,6 +89,11 @@ but clears the pending character and retained keycode.
 
 ### IOMEM command lifecycle
 
+Runtime opcode $20 (GET_CLOCK) uses the same byte/ACK handshake as
+BOOT_DOWNLOAD, returning a fresh high-bit-set clock string or empty NUL
+when unsynchronized; see [Clock Card](clock-card.md). This is an opcode,
+not a new FPGA selector or mailbox register.
+
 Idle polling has no timeout: Apple may be silent for hours. Once selector 0 receives 0x10 (BOOT_DOWNLOAD), ACK 0x60 via selector 1, wait for consumption, then run the one-byte-at-a-time response of document 03. Unknown opcode: response 0x55, wait consumed, return idle; no HDD or other commands registered. Do not ACK an unregistered command. The boot handler has one-byte request length including opcode; there are no parameter bytes. No concurrent commands.
 
 Active phase deadlines use monotonic time, not number of main-loop calls. Proposed initial defaults: 250 ms per active IOMEM byte/ACK wait; total download deadline 120 s (measure with conservative bitrate; adjust only on evidence). If image unavailable send error envelope where possible; malformed command handler state or active deadline expiry faults. Idle keyboard mailbox may remain pending for arbitrarily long while BASIC is not reading, so track keyboard backpressure separately from the IOMEM boot watchdog. Record progress and last flags. No timer expiry should create another SPI write. Reset both endpoints if framing/consumption uncertain. No automatic boot retry on the same partially downloaded memory.

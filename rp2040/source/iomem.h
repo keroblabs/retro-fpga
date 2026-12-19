@@ -3,9 +3,12 @@
 
 #include "rom_download.h"
 #include "spi_link.h"
+#include "protocol.h"
 
 typedef bool (*iomem_frame_fn)(void *ctx, uint8_t selector, uint8_t data,
                                spi_reply_t *reply);
+
+typedef bool (*iomem_clock_fn)(uint64_t now_us, uint64_t *unix_us);
 
 typedef enum {
     IOMEM_IDLE, IOMEM_RECEIVE, IOMEM_WAIT_FREE, IOMEM_SEND, IOMEM_WAIT_CONSUMED,
@@ -22,11 +25,15 @@ typedef struct {
     bool image_available;
     iomem_phase_t phase;
     uint8_t command, ack;
+    iomem_clock_fn clock_read;
+    uint8_t clock_response[CLOCK_RESPONSE_SIZE];
+    uint8_t clock_length;
     uint32_t commands, accepted, consumed, max_latency_us;
     uint64_t active_since, byte_since, written_at;
 } iomem_t;
 
 void iomem_init(iomem_t *io, rom_image_t image);
+void iomem_set_clock_source(iomem_t *io, iomem_clock_fn read);
 iomem_event_t iomem_deadline(const iomem_t *io, uint64_t now_us);
 iomem_event_t iomem_step(iomem_t *io, uint64_t now_us, iomem_frame_fn frame,
                          void *ctx);

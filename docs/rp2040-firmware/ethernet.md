@@ -255,9 +255,9 @@ the current acquisition state. Once synchronized, the NTP transmit time
 microsecond timer. The clock advances independently of the Apple CPU and
 its resets. It is read using `network_time_read(now_us, &unix_us)`, which
 returns false until the first valid sample, and is suitable as the future
-Clock Card time source. No Clock Card register/slot ROM or timezone policy
-is added in this change. Time is UTC; the RP2040 hardware scheduler timer
-is never changed.
+Clock Card time source. The [Slot 4 Clock Card](clock-card.md) uses this
+API via the fixed IOMEM mailbox. Time is UTC; the RP2040 hardware scheduler
+timer is never changed.
 
 Refresh occurs hourly, and immediately after link/address recovery.
 A five-second response timeout triggers a fifteen-second retry delay;

@@ -72,7 +72,8 @@ cmake -S rp2040 -B rp2040/build/usb-apple -DCMAKE_BUILD_TYPE=Debug \
 cmake --build rp2040/build/usb-apple --parallel 4
 ```
 
-Use `RP2040_ENABLE_SDCARD_ROM=OFF` for BASIC without external slots.
+Use `RP2040_ENABLE_SDCARD_ROM=OFF` and `RP2040_ENABLE_CLOCK_ROM=OFF` for BASIC without external slots.
+The normal Ethernet build includes the Slot 4 [Clock Card](../docs/rp2040-firmware/clock-card.md).
 The SD profile requires the existing XA assembler tooling. Keep GPIO3
 as the FPGA hard reset; do not wire a second reset GPIO. The native host
 has external VBUS, one directly connected device (including a composite

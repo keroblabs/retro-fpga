@@ -23,7 +23,18 @@ target_link_libraries(rom_parity PRIVATE rp2040_service)
 target_compile_options(rom_parity PRIVATE -Wall -Wextra -Wpedantic)
 add_test(NAME firmware.rom_parity COMMAND rom_parity
     "${RP2040_GENERATED}/rom-backing.bin" "${RP2040_GENERATED}/boot-download-v1.bin"
-    ${RP2040_SLOT_ROM_INPUTS})
+    ${RP2040_SLOT_ROM_ASSIGNMENTS})
+if(RP2040_ENABLE_CLOCK_ROM)
+    set(EMU "${RP2040_DIR}/../emulators/apple_iie/emulator")
+    add_executable(clock_rom_unit test_clock_rom.c
+        "${EMU}/rtl_cpu_65816/rtl_cpu_65816.c" "${EMU}/disasm_65816/disasm_816.c")
+    target_include_directories(clock_rom_unit PRIVATE
+        "${EMU}/rtl_cpu_65816" "${EMU}/disasm_65816"
+        "${RP2040_DIR}/../host_common/system" "${RP2040_DIR}/../host_common/framework")
+    target_link_libraries(clock_rom_unit PRIVATE rp2040_service)
+    add_test(NAME firmware.clock_rom_cpu COMMAND clock_rom_unit
+        "${clock_slot_rom}" "${RP2040_GENERATED}/apple-system.bin")
+endif()
 add_test(NAME firmware.rom_generator COMMAND "${Python3_EXECUTABLE}" -B -m unittest discover
     -s "${CMAKE_CURRENT_SOURCE_DIR}" -p test_prepare_rom.py)
 add_test(NAME firmware.keyboard_swd_probe COMMAND "${Python3_EXECUTABLE}" -B -m unittest discover
@@ -35,7 +46,7 @@ target_compile_options(spi_wire_model PRIVATE -Wall -Wextra -Wpedantic)
 add_executable(firmware_unit test_firmware.c)
 target_link_libraries(firmware_unit PRIVATE spi_wire_model)
 target_compile_options(firmware_unit PRIVATE -Wall -Wextra -Wpedantic)
-foreach(case wire mailbox boot faults keyboard hid akd remote_reset)
+foreach(case wire mailbox boot faults keyboard hid akd remote_reset clock)
     add_test(NAME firmware.native_${case} COMMAND firmware_unit ${case})
 endforeach()
 
@@ -90,7 +101,7 @@ if(RP2040_TEST_LWIP_PATH)
         "${RP2040_TEST_LWIP_PATH}/src/core/ipv4/*.c")
     add_executable(telnet_lwip_unit test_telnet_lwip.c
         ../source/ethernet/console.c ../source/ethernet/telnet_server.c
-        ../source/ethernet/network_time.c ../source/ethernet/network_clock.c
+        ../source/ethernet/network_time.c
         ${lwip_core} "${RP2040_TEST_LWIP_PATH}/src/netif/ethernet.c")
     target_include_directories(telnet_lwip_unit PRIVATE
         "${RP2040_DIR}/source/ethernet"

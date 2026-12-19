@@ -31,10 +31,11 @@ static bool leap(unsigned year)
     return year%4==0 && (year%100!=0 || year%400==0);
 }
 
-void network_clock_format(uint64_t unix_us, char *out, size_t size)
+void network_clock_calendar(uint64_t unix_us, network_calendar_t *calendar)
 {
     const uint64_t seconds=unix_us/1000000u;
     uint64_t days=seconds/86400u;
+    const unsigned weekday=(unsigned)((days+4u)%7u); // 1970-01-01 Thursday
     unsigned year=1970, month=1;
     // Valid sample dates are limited by the NTP era policy. Gregorian
     // conversion is independent of libc time_t width and local timezone.
@@ -44,7 +45,14 @@ void network_clock_format(uint64_t unix_us, char *out, size_t size)
         days-=lengths[month-1]+(month==2 && leap(year));
         month++;
     }
-    snprintf(out,size,"%04u-%02u-%02u %02u:%02u:%02u UTC",year,month,
-             (unsigned)days+1,(unsigned)(seconds/3600u%24u),
-             (unsigned)(seconds/60u%60u),(unsigned)(seconds%60u));
+    *calendar=(network_calendar_t){year,month,(unsigned)days+1,weekday,
+         (unsigned)(seconds/3600u%24u),(unsigned)(seconds/60u%60u),(unsigned)(seconds%60u)};
+}
+
+void network_clock_format(uint64_t unix_us, char *out, size_t size)
+{
+    network_calendar_t c;
+    network_clock_calendar(unix_us,&c);
+    snprintf(out,size,"%04u-%02u-%02u %02u:%02u:%02u UTC",
+             c.year,c.month,c.day,c.hour,c.minute,c.second);
 }

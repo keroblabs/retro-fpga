@@ -616,11 +616,67 @@ static void test_remote_reset(void)
     CHECK(!app_request_cpu_reset(&app,f.now/1000));
 }
 
+static bool clock_valid;
+static uint64_t clock_value;
+static unsigned clock_reads;
+static bool clock_source(uint64_t now, uint64_t *utc)
+{
+    (void)now;
+    ++clock_reads;
+    *utc=clock_value;
+    return clock_valid;
+}
+
+static void test_clock(void)
+{
+    firmware_app_t app;
+    fixture_t f;
+    app_start(&app,&f,image());
+    iomem_set_clock_source(&app.iomem,clock_source);
+    finish_boot(&app,&f);
+    CHECK(app.diag.stage==APP_DOWNLOAD_COMPLETE);
+    const unsigned boot_count=app.diag.boot_bytes_consumed;
+    f.replies_count=0;
+    clock_valid=false; clock_reads=0;
+    request(&f,IOMEM_GET_CLOCK);
+    steps(&app,&f,20);
+    CHECK(f.replies_count==2 && f.replies[0]==IOMEM_ACK && f.replies[1]==0);
+    CHECK(app.iomem.phase==IOMEM_IDLE && clock_reads==1 && app.diag.boot_attempts==1);
+    clock_valid=true; clock_value=UINT64_C(1797710109000000);
+    f.replies_count=0; f.auto_consume=false;
+    request(&f,IOMEM_GET_CLOCK);
+    steps(&app,&f,10);
+    CHECK(f.replies_count==1 && f.response && f.replies[0]==IOMEM_ACK);
+    // Stall the ACK and change the time source: response must be one snapshot.
+    clock_value+=UINT64_C(86400000000);
+    steps(&app,&f,15);
+    CHECK(f.replies_count==1 && clock_reads==2);
+    f.response=false; f.auto_consume=true;
+    steps(&app,&f,100);
+    CHECK(f.replies_count==1+CLOCK_RESPONSE_SIZE && app.iomem.phase==IOMEM_IDLE);
+    const char expected[]="12,06,19,19,55,09";
+    for (unsigned j=0;j<CLOCK_TEXT_LENGTH;j++)
+        CHECK(f.replies[j+1]==((uint8_t)expected[j]|0x80u));
+    CHECK(f.replies[CLOCK_RESPONSE_SIZE]==0 && clock_reads==2);
+    CHECK(app.diag.stage==APP_DOWNLOAD_COMPLETE && app.diag.boot_bytes_consumed==boot_count);
+    f.replies_count=0;
+    request(&f,IOMEM_GET_CLOCK);
+    steps(&app,&f,100);
+    const char tomorrow[]="12,00,20,19,55,09";
+    for (unsigned j=0;j<CLOCK_TEXT_LENGTH;j++)
+        CHECK(f.replies[j+1]==((uint8_t)tomorrow[j]|0x80u));
+    CHECK(f.replies[CLOCK_RESPONSE_SIZE]==0 && clock_reads==3);
+    // Reset path remains operational after a complete clock transaction.
+    CHECK(app_request_cpu_reset(&app,f.now/1000));
+    steps(&app,&f,4);
+    CHECK(f.reset_count==1);
+}
+
 int main(int argc, char **argv)
 {
     static const struct { const char *name; void (*test)(void); } tests[] = {
         {"wire", test_wire}, {"mailbox", test_mailbox}, {"boot", test_boot},
-        {"faults", test_faults}, {"keyboard", test_keyboard}, {"hid", test_hid}, {"akd", test_akd}, {"remote_reset", test_remote_reset},
+        {"faults", test_faults}, {"keyboard", test_keyboard}, {"hid", test_hid}, {"akd", test_akd}, {"remote_reset", test_remote_reset}, {"clock", test_clock},
     };
     CHECK(argc == 2);
     const bool all = strcmp(argv[1], "all") == 0;
