@@ -24,8 +24,8 @@ localparam PADDLE_STATE_RELEASE = 2'b10;
 
 // Preserve thirteen CPU periods per paddle count at either VGA clock.
 localparam integer CPU_DIV = (CLOCK_HZ == 50_350_000) ? 48 : 96;
-localparam integer DIV_WIDTH = $clog2(13*CPU_DIV);
-localparam integer PADDLE_DIVIDER_TERMINAL_INT = 13*CPU_DIV-1;
+localparam integer DIV_WIDTH = $clog2(11*CPU_DIV);
+localparam integer PADDLE_DIVIDER_TERMINAL_INT = 11*CPU_DIV-1;
 localparam [DIV_WIDTH-1:0] PADDLE_DIVIDER_TERMINAL = PADDLE_DIVIDER_TERMINAL_INT[DIV_WIDTH-1:0];
 
 reg [7:0] paddle_count;

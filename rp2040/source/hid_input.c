@@ -15,9 +15,11 @@ bool hid_apple_key(uint8_t key, uint8_t mods, bool caps, uint8_t *apple)
     if (key >= 0x04 && key <= 0x1d)
         ch = (uint8_t)((caps || shift ? 'A' : 'a') + key - 0x04);
     else if (key >= 0x1e && key <= 0x27)
-        ch = (uint8_t)(shift ? "!@#$%^&*()"[key - 0x1e] : "1234567890"[key - 0x1e]);
+        ch = (uint8_t)(shift ? "!\"#$%^&*()"[key - 0x1e] : "1234567890"[key - 0x1e]);
     else if (key >= 0x2d && key <= 0x38)
-        ch = (uint8_t)(shift ? "_+{}|~:\"~<>?"[key - 0x2d] : "-=[]\\#;'\x60,./"[key - 0x2d]);
+        ch = (uint8_t)(shift ? "_+{}~~:@~<>?"[key - 0x2d] : "-=[]##;'\x60,./"[key - 0x2d]);
+    else if (key == 0x64)
+        ch = (uint8_t)(shift ? '|' : '\\');
     else if (key >= 0x59 && key <= 0x62)
         ch = (uint8_t)("1234567890"[key - 0x59]);
     else switch (key) {

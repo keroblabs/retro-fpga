@@ -85,4 +85,4 @@ done
 echo "Build artifacts: $result"
 echo "Remote workspace: $remote"
 echo "Review pin assignments and timing before programming."
-printf 'On the Tray: bash program-cyclonev.sh --sram %q\n' "$remote/artifacts"
+printf 'On the Tray:\nbash program-cyclonev.sh --sram %q\n' "$remote/artifacts"

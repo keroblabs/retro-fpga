@@ -37,18 +37,20 @@ export PICO_SDK_PATH="$HOME/Tools/pico-sdk-2.2.0"
 export PICO_TOOLCHAIN_PATH="$HOME/Tools/gcc_toolchain_arm"
 export PATH="$PICO_TOOLCHAIN_PATH/bin:$PATH"
 
-FW_BUILD=rp2040/build/auto-reset-2mhz
-cmake -S rp2040 -B "$FW_BUILD" \
-	-DCMAKE_BUILD_TYPE=Debug \
-	-DPICO_SDK_PATH="$PICO_SDK_PATH" \
-	-DPICO_TOOLCHAIN_PATH="$PICO_TOOLCHAIN_PATH" \
-	-DRP2040_ENABLE_KEYBOARD_UART=ON \
-    -DRP2040_ENABLE_SDCARD_ROM=ON \
-	-DRP2040_KEYBOARD_BAUD=9600 \
-	-DRP2040_SPI_HZ=2000000 &&
-	cmake --build "$FW_BUILD" --parallel 4 &&
-	arm-none-eabi-readelf -h -lW "$FW_BUILD/rp2040_bringup.elf" &&
-	sha256sum "$FW_BUILD/rp2040_bringup.elf" scripts/program-cyclonev.sh scripts/program-rp2040.sh
+FW_BUILD=rp2040/build/usb-apple
+
+cmake -S rp2040 -B rp2040/build/usb-apple \
+    -DCMAKE_BUILD_TYPE=Debug \
+    -DPICO_SDK_PATH="$PICO_SDK_PATH" \
+    -DRP2040_BUILD_USB_HOST_TEST=OFF \
+    -DRP2040_ENABLE_USB_HOST=ON \
+    -DRP2040_ENABLE_KEYBOARD_UART=OFF \
+    -DRP2040_ENABLE_SDCARD_ROM=ON
+
+cmake --build $FW_BUILD --parallel 4
+
+arm-none-eabi-readelf -h -lW "$FW_BUILD/rp2040_bringup.elf" &&
+sha256sum "$FW_BUILD/rp2040_bringup.elf" scripts/program-cyclonev.sh scripts/program-rp2040.sh
 ```
 
 Check that the ELF has a Thumb entry and all LOAD ranges are in RP2040 SRAM (0x20000000–0x20041fff). Keep the printed SHA-256 values for Tray. **Do not copy the default, keyboard-disabled ELF:** it can reach Applesoft just as quickly, but it does not listen on GPIO18.
