@@ -40,7 +40,7 @@ For a **headless smoke test only** (no keyboard RX), from the retro-fpga root:
 ```sh
 cmake -S rp2040 -B rp2040/build -DCMAKE_BUILD_TYPE=Debug \
     -DPICO_SDK_PATH="$PICO_SDK_PATH" -DRP2040_ENABLE_KEYBOARD_UART=OFF \
-    -DRP2040_ENABLE_USB_HOST=OFF
+    -DRP2040_ENABLE_USB_HOST=OFF -DRP2040_ENABLE_ETHERNET=OFF
 cmake --build rp2040/build --parallel 4
 arm-none-eabi-size rp2040/build/rp2040_bringup.elf
 arm-none-eabi-readelf -h -lW rp2040/build/rp2040_bringup.elf
@@ -64,7 +64,7 @@ Use the branch-matched FPGA bitstream (new SPI CPU-reset selector 17) and
 SRAM firmware. Initialise the TinyUSB submodule in the SDK checkout:
 
 ```sh
-git -C "$PICO_SDK_PATH" submodule update --init lib/tinyusb
+git -C "$PICO_SDK_PATH" submodule update --init lib/tinyusb lib/lwip
 cmake -S rp2040 -B rp2040/build/usb-apple -DCMAKE_BUILD_TYPE=Debug \
     -DPICO_SDK_PATH="$PICO_SDK_PATH" -DRP2040_BUILD_USB_HOST_TEST=OFF \
     -DRP2040_ENABLE_USB_HOST=ON -DRP2040_ENABLE_KEYBOARD_UART=OFF \
@@ -76,8 +76,7 @@ Use `RP2040_ENABLE_SDCARD_ROM=OFF` for BASIC without external slots.
 The SD profile requires the existing XA assembler tooling. Keep GPIO3
 as the FPGA hard reset; do not wire a second reset GPIO. The native host
 has external VBUS, one directly connected device (including a composite
-keyboard/mouse receiver), and no hub support. GPIO16/17 UART diagnostic
-logging is deliberately disabled in the integrated image. The standalone
+keyboard/mouse receiver), and no hub support. USB-specific UART logging is disabled in the integrated image; the Ethernet branch uses GPIO16 TX for network diagnostics at 115200 baud. The standalone
 USB diagnostic target remains available with its existing UART logs.
 
 Default input is paddle mode, both axes centered. Caps Lock starts ON
@@ -87,6 +86,13 @@ into the seven-bit keyboard queue. Shift makes letters uppercase even
 when Caps Lock is off. Win shortcuts never reach the Apple keyboard.
 See [input controls and test procedure](../docs/rp2040-firmware/04-keyboard-paddles.md#native-usb-input)
 for the complete mapping, modes and reset behavior.
+
+## Ethernet E1–E4 (experimental)
+
+See the [Ethernet bring-up and SPI1 ABI](../docs/rp2040-firmware/ethernet.md).
+Initialise the SDK's `lib/lwip` submodule as well as TinyUSB; Ethernet is ON
+by default for the normal Apple target. Set `-DRP2040_ENABLE_ETHERNET=OFF`
+for the original non-network firmware profile.
 
 ## Native USB host test (QMTECH, experimental)
 
@@ -166,7 +172,7 @@ Fedora) for the bundled XA assembler in addition to the Arm cross-toolchain.
 ```sh
 cmake -S rp2040 -B rp2040/build/direct-sd -DCMAKE_BUILD_TYPE=Debug \
     -DPICO_SDK_PATH="$PICO_SDK_PATH" -DRP2040_ENABLE_SDCARD_ROM=ON \
-    -DRP2040_ENABLE_KEYBOARD_UART=ON -DRP2040_ENABLE_USB_HOST=OFF
+    -DRP2040_ENABLE_KEYBOARD_UART=ON -DRP2040_ENABLE_USB_HOST=OFF -DRP2040_ENABLE_ETHERNET=OFF
 cmake --build rp2040/build/direct-sd --parallel 4
 ```
 

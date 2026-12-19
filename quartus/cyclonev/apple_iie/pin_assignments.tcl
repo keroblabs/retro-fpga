@@ -272,7 +272,7 @@ set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {AN2}
 # JP1 pin 10 / J2_IO53
 set_location_assignment PIN_R5 -to {AN3}
 set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {AN3}
-# J3_IO26 / U5 pin 26; park PHY in reset
+# J3_IO26 / U5 pin 26; Ethernet PHY reset
 set_location_assignment PIN_F15 -to {PHY_RESET_N}
 set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {PHY_RESET_N}
 # J9 SPI: J3 mates core U5. DAT1 and DAT2 stay unassigned.
@@ -296,3 +296,55 @@ for {set bit 0} {$bit < 32} {incr bit} {
     set_instance_assignment -name FAST_INPUT_REGISTER ON \
         -to [format {SD_data[%d]} $bit]
 }
+# RTL8211EG MII, and dedicated RP2040 hardware SPI1 (GPIO8..11).
+set_location_assignment PIN_C18 -to {PHY_MDC}
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {PHY_MDC}
+set_location_assignment PIN_C19 -to {PHY_MDIO}
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {PHY_MDIO}
+set_location_assignment PIN_B13 -to {PHY_GTX_CLK}
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {PHY_GTX_CLK}
+set_location_assignment PIN_A14 -to {PHY_TXEN}
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {PHY_TXEN}
+set_location_assignment PIN_C16 -to {PHY_TXCLK}
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {PHY_TXCLK}
+set_location_assignment PIN_A18 -to {PHY_TXER}
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {PHY_TXER}
+set_location_assignment PIN_A9 -to {PHY_RXDV}
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {PHY_RXDV}
+set_location_assignment PIN_D12 -to {PHY_RXCLK}
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {PHY_RXCLK}
+set_location_assignment PIN_A12 -to {PHY_RXER}
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {PHY_RXER}
+set_location_assignment PIN_AB10 -to {eth_spi_miso}
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {eth_spi_miso}
+set_location_assignment PIN_AB11 -to {eth_spi_cs}
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {eth_spi_cs}
+set_location_assignment PIN_AB13 -to {eth_spi_clk}
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {eth_spi_clk}
+set_location_assignment PIN_AB12 -to {eth_spi_mosi}
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {eth_spi_mosi}
+set_location_assignment PIN_A15 -to {PHY_TXD[0]}
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {PHY_TXD[0]}
+set_location_assignment PIN_E15 -to {PHY_TXD[1]}
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {PHY_TXD[1]}
+set_location_assignment PIN_B15 -to {PHY_TXD[2]}
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {PHY_TXD[2]}
+set_location_assignment PIN_C15 -to {PHY_TXD[3]}
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {PHY_TXD[3]}
+set_location_assignment PIN_B16 -to {PHY_TXD[4]}
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {PHY_TXD[4]}
+set_location_assignment PIN_B17 -to {PHY_TXD[5]}
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {PHY_TXD[5]}
+set_location_assignment PIN_B18 -to {PHY_TXD[6]}
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {PHY_TXD[6]}
+set_location_assignment PIN_A17 -to {PHY_TXD[7]}
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {PHY_TXD[7]}
+set_location_assignment PIN_A10 -to {PHY_RXD[0]}
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {PHY_RXD[0]}
+set_location_assignment PIN_G12 -to {PHY_RXD[1]}
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {PHY_RXD[1]}
+set_location_assignment PIN_H11 -to {PHY_RXD[2]}
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {PHY_RXD[2]}
+set_location_assignment PIN_E12 -to {PHY_RXD[3]}
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {PHY_RXD[3]}
+set_instance_assignment -name WEAK_PULL_UP_RESISTOR ON -to eth_spi_cs

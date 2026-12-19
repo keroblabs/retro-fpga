@@ -60,3 +60,17 @@ set_max_delay -to [get_ports {VGA_R[*] VGA_G[*] VGA_B[*] VGA_HSYNC_N VGA_VSYNC_N
 # These budgets are provisional, not measured card setup/hold constraints.
 set_max_delay -to [get_ports {SD_CARD_CLK SD_CARD_CMD SD_CARD_DAT3}] 10.0
 set_max_delay -from [get_ports SD_CARD_DAT0] 8.0
+
+# MII PHY clock inputs (worst case 100 Mb/s). At 10 Mb/s these are 2.5 MHz.
+create_clock -name eth_rx_clk -period 40.000 [get_ports PHY_RXCLK]
+create_clock -name eth_tx_clk -period 40.000 [get_ports PHY_TXCLK]
+# Bundled frame data/length are protected by ownership toggles and
+# dual-clock RAM; all single-bit control crossings are synchronized.
+set_clock_groups -asynchronous -group [get_clocks eth_rx_clk] -group [get_clocks eth_tx_clk] -group $system_clk
+# Provisional board+PHY interface bounds; confirm in first TimeQuest fit.
+set_input_delay -clock eth_rx_clk -max 12.0 [get_ports {PHY_RXD[*] PHY_RXDV PHY_RXER}]
+set_input_delay -clock eth_rx_clk -min 0.0 [get_ports {PHY_RXD[*] PHY_RXDV PHY_RXER}]
+set_output_delay -clock eth_tx_clk -max 12.0 [get_ports {PHY_TXD[3] PHY_TXD[2] PHY_TXD[1] PHY_TXD[0] PHY_TXEN}]
+set_output_delay -clock eth_tx_clk -min -2.0 [get_ports {PHY_TXD[3] PHY_TXD[2] PHY_TXD[1] PHY_TXD[0] PHY_TXEN}]
+set_false_path -from [get_ports {eth_spi_cs eth_spi_clk eth_spi_mosi PHY_MDIO}]
+set_max_delay -to [get_ports {eth_spi_miso PHY_MDC PHY_MDIO PHY_RESET_N}] $period_ns

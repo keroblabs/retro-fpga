@@ -25,6 +25,13 @@ module apple_iie_cyclonev_top #(
     output wire [1:0]  SD_ba,
     output wire        SD_cs, SD_we, SD_ras, SD_cas, SD_cke, SD_clk,
     output wire        PHY_RESET_N,
+    output wire        PHY_MDC, PHY_GTX_CLK, PHY_TXEN, PHY_TXER,
+    inout  wire        PHY_MDIO,
+    input  wire        PHY_TXCLK, PHY_RXCLK, PHY_RXDV, PHY_RXER,
+    output wire [7:0]  PHY_TXD,
+    input  wire [3:0]  PHY_RXD,
+    input  wire        eth_spi_cs, eth_spi_clk, eth_spi_mosi,
+    output wire        eth_spi_miso,
     output wire        SD_CARD_CLK,
     output wire        SD_CARD_CMD,
     output wire        SD_CARD_DAT3,
@@ -78,9 +85,18 @@ module apple_iie_cyclonev_top #(
     assign VGA_HSYNC_N = reset_n ? hsync_n : 1'b1;
     assign VGA_VSYNC_N = reset_n ? vsync_n : 1'b1;
 
-    // The PHY is unused. SD DAT1/DAT2 remain unused/tri-stated, with
-    // their board pull-ups; DAT0/DAT3/CMD are routed for SPI mode only.
-    assign PHY_RESET_N = 1'b0;
+    // Independent 10/100 full-duplex MAC; no CPU or SDRAM arbitration.
+    assign PHY_GTX_CLK = 1'b0;
+    assign PHY_TXER = 1'b0;
+    assign PHY_TXD[7:4] = 4'b0;
+    eth_controller #(.CLOCK_HZ(CLOCK_HZ)) u_eth (
+        .clk(clk), .reset_n(reset_n),
+        .spi_cs(eth_spi_cs), .spi_clk(eth_spi_clk),
+        .spi_mosi(eth_spi_mosi), .spi_miso(eth_spi_miso),
+        .phy_reset_n(PHY_RESET_N), .mdc(PHY_MDC), .mdio(PHY_MDIO),
+        .rxclk(PHY_RXCLK), .rxdv(PHY_RXDV), .rxer(PHY_RXER), .rxd(PHY_RXD),
+        .txclk(PHY_TXCLK), .txen(PHY_TXEN), .txd(PHY_TXD[3:0])
+    );
 
     wire sdram_controller_clk;
     // Match the verified same-phase SDRAM contract. Do not create a

@@ -3,6 +3,9 @@
 #include "boot-download-v1.h"
 #include "protocol.h"
 #include "pico/stdlib.h"
+#ifdef RETRO_ENABLE_ETHERNET
+#include "ethernet.h"
+#endif
 #ifdef RETRO_USB_HOST_INTEGRATED
 #include "keyboard_host.h"
 #endif
@@ -22,6 +25,9 @@ int main(void)
     uint64_t next_led = time_us_64() + 200000u;
     app_init(&rp2040_firmware, board_spi(), image, board_uart_read, NULL);
     board_start_fpga();
+#ifdef RETRO_ENABLE_ETHERNET
+    bool ethernet_started = false;
+#endif
 #ifdef RETRO_USB_HOST_INTEGRATED
     // Initialize after the FPGA is released; do not run potentially blocking
     // USB enumeration while the boot loader has an active mailbox deadline.
@@ -46,6 +52,16 @@ int main(void)
         }
         if (usb_started && rp2040_firmware.iomem.phase == IOMEM_IDLE)
             usb_host_task();
+#endif
+#ifdef RETRO_ENABLE_ETHERNET
+        if (rp2040_firmware.diag.stage == APP_DOWNLOAD_COMPLETE &&
+            rp2040_firmware.iomem.phase == IOMEM_IDLE) {
+            if (!ethernet_started) {
+                ethernet_init();
+                ethernet_started = true;
+            }
+            ethernet_task(time_us_64());
+        }
 #endif
         tight_loop_contents();
     }

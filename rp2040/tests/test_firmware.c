@@ -433,10 +433,11 @@ static void test_hid(void)
         CHECK(hid_apple_key(4 + i, 0x20, false, &code) && code == 'A' + i);
         CHECK(hid_apple_key(4 + i, 0x11, false, &code) && code == i + 1);
     }
-    static const uint8_t usages[] = {0x1f,0x2d,0x2e,0x2f,0x30,0x31,0x32,0x33,0x34,0x35,0x36,0x37,0x38};
-    const char *shifted = "@_+{}|~:\"~<>?";
+    static const uint8_t usages[] = {0x1f,0x2d,0x2e,0x2f,0x30,0x31,0x32,0x33,0x34,0x35,0x36,0x37,0x38,0x64};
+    const char *shifted = "\"_+{}~~:@~<>?|";
     for (unsigned i = 0; i < sizeof(usages); ++i)
         CHECK(hid_apple_key(usages[i], 2, true, &code) && code == shifted[i]);
+    CHECK(hid_apple_key(0x64,0,true,&code) && code == '\\');
     CHECK(hid_apple_key(0x4f,0,true,&code) && code == 0x15);
     CHECK(hid_apple_key(0x50,0,true,&code) && code == 8);
     CHECK(hid_apple_key(0x51,0,true,&code) && code == 10);

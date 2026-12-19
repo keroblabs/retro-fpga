@@ -13,6 +13,9 @@ set_parameter -name CLOCK_HZ 50350000
 
 # Explicit Phase 6D source manifest (no test harnesses or emulator macros).
 set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/board/apple_iie_cyclonev_top.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/ethernet/eth_controller.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/ethernet/eth_mdio.v
+set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/ethernet/eth_mii_mac.v
 set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/apple_fpga_cpu_top.v
 set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/apple_fpga_cpu_adapter.v
 set_global_assignment -name VERILOG_FILE ../../../rtl/apple_fpga/rtl_fpga/apple_fpga_core.v
