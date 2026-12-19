@@ -20,10 +20,6 @@
 #include "tusb.h"
 #include "host/hcd.h"
 
-#ifndef RP2040_USB_HID_REPORT_PROTOCOL
-#define RP2040_USB_HID_REPORT_PROTOCOL 0
-#endif
-
 #define LOG_UART_ID uart0
 #define LOG_TX_PIN 16u
 #define LOG_RX_PIN 17u
@@ -258,6 +254,8 @@ void tuh_umount_cb(uint8_t dev_addr)
 void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t instance,
                       uint8_t const *desc_report, uint16_t desc_len)
 {
+    (void)desc_report;
+    (void)desc_len;
     uint8_t protocol = tuh_hid_interface_protocol(dev_addr, instance);
     uint16_t vid = 0, pid = 0;
     tuh_vid_pid_get(dev_addr, &vid, &pid);
@@ -278,15 +276,6 @@ void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t instance,
     usb_host_diag.keyboard_mounts++;
     log_line("[HID] keyboard mode=%u descriptor length=%u",
              tuh_hid_get_protocol(dev_addr, instance), desc_len);
-    if (desc_report) {
-        for (unsigned offset = 0; offset < desc_len && offset < 128u; offset += 16u) {
-            char hex[49] = "";
-            unsigned n = desc_len - offset < 16u ? desc_len - offset : 16u;
-            for (unsigned i = 0; i < n; ++i)
-                snprintf(hex + i * 3u, sizeof(hex) - i * 3u, "%02X ", desc_report[offset + i]);
-            log_line("[DESC] %03u: %s", offset, hex);
-        }
-    }
     if (configured_addr == dev_addr) request_poll(s);
 }
 
@@ -339,17 +328,12 @@ void tuh_hid_report_received_cb(uint8_t dev_addr, uint8_t instance,
     if (!s) return;
     usb_host_diag.reports++;
     capture_report(dev_addr, instance, s->protocol, report, len);
-    if (RP2040_USB_HID_REPORT_PROTOCOL || (!s->seen_report && usb_host_diag.reports <= 4u)) {
+    if (!s->seen_report && usb_host_diag.reports <= 4u) {
         char raw[64] = "";
         unsigned n = len < 16u ? len : 16u;
         for (unsigned i = 0; i < n; ++i)
             snprintf(raw + i * 3u, sizeof(raw) - i * 3u, "%02X ", report[i]);
         log_line("[HID] raw report len=%u: %s", len, raw);
-    }
-    if (RP2040_USB_HID_REPORT_PROTOCOL) {
-        /* Do not decode arbitrary report protocol as boot keyboard bytes. */
-        if (len) s->seen_report = true;
-        goto rearm;
     }
     if (s->protocol == HID_ITF_PROTOCOL_KEYBOARD) {
         if (len != sizeof(hid_keyboard_report_t)) {
@@ -431,13 +415,6 @@ static void diagnostic_task(void)
                  (unsigned long)usb_host_diag.usb_int_ep_ctrl,
                  (unsigned long)usb_host_diag.usb_buf_status,
                  (unsigned long)usb_host_diag.usb_intr);
-        for (unsigned ep = 0; ep < 15u; ++ep) {
-            if (!(usb_host_diag.usb_int_ep_ctrl & (1u << (ep + 1u)))) continue;
-            log_line("[EP%u] ADDR=%08lX CTRL=%08lX BUF=%08lX", ep + 1u,
-                     (unsigned long)usb_hw->int_ep_addr_ctrl[ep],
-                     (unsigned long)usbh_dpram->int_ep_ctrl[ep].ctrl,
-                     (unsigned long)usbh_dpram->int_ep_buffer_ctrl[ep].ctrl);
-        }
         if (ready && !s->poll_pending) request_poll(s);
     }
 }
@@ -506,10 +483,7 @@ int main(void)
         .speed = TUSB_SPEED_AUTO
     };
     usb_host_diag.initialized = tusb_init(0, &host_init);
-    if (usb_host_diag.initialized)
-        tuh_hid_set_default_protocol(RP2040_USB_HID_REPORT_PROTOCOL ? HID_PROTOCOL_REPORT : HID_PROTOCOL_BOOT);
-    log_line("[USB] native host init=%u protocol=%s", (unsigned)usb_host_diag.initialized,
-             RP2040_USB_HID_REPORT_PROTOCOL ? "report (raw)" : "boot");
+    log_line("[USB] native host init=%u", (unsigned)usb_host_diag.initialized);
     while (true) {
         usb_host_diag.loop_count++;
         if (usb_host_diag.initialized) {
