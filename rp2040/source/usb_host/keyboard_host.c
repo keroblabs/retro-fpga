@@ -13,6 +13,7 @@
 #include "hardware/address_mapped.h"
 #include "hardware/gpio.h"
 #include "hardware/structs/timer.h"
+#include "hardware/structs/usb.h"
 #include "hardware/timer.h"
 #include "hardware/uart.h"
 #include "pico/stdlib.h"
@@ -40,7 +41,8 @@ volatile struct {
     uint32_t timer_dbgpause, loop_count, delay_calls, delay_completed, delay_active_ms;
     uint32_t device_mounts, hid_mounts, keyboard_mounts, hid_unmounts;
     uint32_t reports, keyboard_reports, bad_lengths, rollover_reports;
-    uint32_t poll_failures, poll_recoveries, dropped_lines;
+    uint32_t poll_requests, poll_failures, poll_recoveries, dropped_lines;
+    uint32_t usb_frame, usb_sie_status, usb_int_ep_ctrl, usb_buf_status, usb_intr;
     uint32_t report_seq, last_dev, last_instance, last_protocol, last_length;
     uint32_t last_vid, last_pid;
     uint8_t last_report[64];
@@ -143,6 +145,7 @@ typedef struct {
     hid_keyboard_report_t prev;
 } hid_slot_t;
 static hid_slot_t slots[HID_STATE_MAX];
+static uint8_t configured_addr;
 
 static hid_slot_t *slot_find(uint8_t dev_addr, uint8_t instance)
 {
@@ -185,6 +188,9 @@ void tusb_time_delay_ms_api(uint32_t ms)
 static void request_poll(hid_slot_t *s)
 {
     if (tuh_hid_receive_report(s->dev_addr, s->instance)) {
+        usb_host_diag.poll_requests++;
+        if (!s->seen_report && usb_host_diag.poll_requests == 1)
+            log_line("[HID] first keyboard interrupt IN request accepted");
         if (s->poll_pending) {
             usb_host_diag.poll_recoveries++;
             log_line("[HID] polling resumed");
@@ -226,11 +232,17 @@ void tuh_event_hook_cb(uint8_t rhport, uint32_t eventid, bool in_isr)
 void tuh_mount_cb(uint8_t dev_addr)
 {
     usb_host_diag.device_mounts++;
+    configured_addr = dev_addr;
     log_line("[USB] configured dev=%u", dev_addr);
+    /* Start interrupt polling only after all interfaces are configured. */
+    for (unsigned i = 0; i < HID_STATE_MAX; ++i)
+        if (slots[i].valid && slots[i].dev_addr == dev_addr)
+            request_poll(&slots[i]);
 }
 
 void tuh_umount_cb(uint8_t dev_addr)
 {
+    if (configured_addr == dev_addr) configured_addr = 0;
     for (unsigned i = 0; i < HID_STATE_MAX; ++i)
         if (slots[i].valid && slots[i].dev_addr == dev_addr)
             memset(&slots[i], 0, sizeof(slots[i]));
@@ -252,8 +264,8 @@ void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t instance,
     usb_host_diag.hid_mounts++;
     log_line("[HID] mounted dev=%u iface=%u VID:%04X PID:%04X protocol=%u",
              dev_addr, instance, vid, pid, protocol);
-    if (protocol != HID_ITF_PROTOCOL_KEYBOARD && protocol != HID_ITF_PROTOCOL_MOUSE) {
-        log_line("[HID] non-boot interface ignored");
+    if (protocol != HID_ITF_PROTOCOL_KEYBOARD) {
+        log_line("[HID] non-keyboard interface not polled in this test");
         return;
     }
     hid_slot_t *s = slot_claim(dev_addr, instance, protocol);
@@ -261,8 +273,10 @@ void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t instance,
         log_line("[HID] state table full");
         return;
     }
-    if (protocol == HID_ITF_PROTOCOL_KEYBOARD) usb_host_diag.keyboard_mounts++;
-    request_poll(s);
+    usb_host_diag.keyboard_mounts++;
+    log_line("[HID] keyboard mode=%u descriptor length=%u",
+             tuh_hid_get_protocol(dev_addr, instance), desc_len);
+    if (configured_addr == dev_addr) request_poll(s);
 }
 
 void tuh_hid_umount_cb(uint8_t dev_addr, uint8_t instance)
@@ -314,6 +328,13 @@ void tuh_hid_report_received_cb(uint8_t dev_addr, uint8_t instance,
     if (!s) return;
     usb_host_diag.reports++;
     capture_report(dev_addr, instance, s->protocol, report, len);
+    if (!s->seen_report && usb_host_diag.reports <= 4u) {
+        char raw[64] = "";
+        unsigned n = len < 16u ? len : 16u;
+        for (unsigned i = 0; i < n; ++i)
+            snprintf(raw + i * 3u, sizeof(raw) - i * 3u, "%02X ", report[i]);
+        log_line("[HID] raw report len=%u: %s", len, raw);
+    }
     if (s->protocol == HID_ITF_PROTOCOL_KEYBOARD) {
         if (len != sizeof(hid_keyboard_report_t)) {
             usb_host_diag.bad_lengths++;
@@ -363,6 +384,39 @@ void tuh_hid_report_received_cb(uint8_t dev_addr, uint8_t instance,
     }
 rearm:
     request_poll(s);
+}
+
+/* Observe the native host and endpoint state without altering USB registers.
+ * The LED still reflects the original five test stages. */
+static void diagnostic_task(void)
+{
+    static uint32_t last_ms;
+    uint32_t now = now_ms();
+    if (now - last_ms < 2000u) return;
+    last_ms = now;
+    usb_host_diag.usb_frame = usb_hw->sof_rd;
+    usb_host_diag.usb_sie_status = usb_hw->sie_status;
+    usb_host_diag.usb_int_ep_ctrl = usb_hw->int_ep_ctrl;
+    usb_host_diag.usb_buf_status = usb_hw->buf_status;
+    usb_host_diag.usb_intr = usb_hw->intr;
+    if (!configured_addr) return;
+    for (unsigned i = 0; i < HID_STATE_MAX; ++i) {
+        hid_slot_t *s = &slots[i];
+        if (!s->valid || s->protocol != HID_ITF_PROTOCOL_KEYBOARD) continue;
+        bool ready = tuh_hid_receive_ready(s->dev_addr, s->instance);
+        log_line("[POLL] iface=%u ready=%u requests=%lu reports=%lu fails=%lu frame=%lu",
+                 s->instance, (unsigned)ready,
+                 (unsigned long)usb_host_diag.poll_requests,
+                 (unsigned long)usb_host_diag.reports,
+                 (unsigned long)usb_host_diag.poll_failures,
+                 (unsigned long)usb_host_diag.usb_frame);
+        log_line("[REG] SIE=%08lX INT_EP=%08lX BUF=%08lX INTR=%08lX",
+                 (unsigned long)usb_host_diag.usb_sie_status,
+                 (unsigned long)usb_host_diag.usb_int_ep_ctrl,
+                 (unsigned long)usb_host_diag.usb_buf_status,
+                 (unsigned long)usb_host_diag.usb_intr);
+        if (ready && !s->poll_pending) request_poll(s);
+    }
 }
 
 static void led_task(void)
@@ -437,6 +491,7 @@ int main(void)
             retry_pending_polls();
         }
         led_task();
+        diagnostic_task();
         log_drain();
         tight_loop_contents();
     }
