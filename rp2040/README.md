@@ -7,8 +7,9 @@ TimaOS remains an independent development track; it is not a dependency
 of the FPGA bring-up. `rp2040_bringup` keeps the GPIO25 heartbeat and
 serves the FPGA bootstrap over GPIO4–7. On a coordinated boot it sets
 the paddles to 128, 128, 200, 100, clears the buttons, and streams the
-pinned project Apple ROM with all external slots blank by default. It does not
-configure USB or storage, use FPGA DMA, or send keyboard input during boot.
+pinned project Apple ROM with all external slots blank by default. It uses
+native USB keyboard/mouse after the ROM download by default,
+and does not use FPGA DMA or send keyboard input during boot.
 
 See the [firmware design and bring-up guide](../docs/rp2040-firmware/readme.md)
 and the [SWD transfer and backup workflow](../docs/rp2040-workflow.md).
@@ -38,7 +39,8 @@ For a **headless smoke test only** (no keyboard RX), from the retro-fpga root:
 
 ```sh
 cmake -S rp2040 -B rp2040/build -DCMAKE_BUILD_TYPE=Debug \
-    -DPICO_SDK_PATH="$PICO_SDK_PATH" -DRP2040_ENABLE_KEYBOARD_UART=OFF
+    -DPICO_SDK_PATH="$PICO_SDK_PATH" -DRP2040_ENABLE_KEYBOARD_UART=OFF \
+    -DRP2040_ENABLE_USB_HOST=OFF
 cmake --build rp2040/build --parallel 4
 arm-none-eabi-size rp2040/build/rp2040_bringup.elf
 arm-none-eabi-readelf -h -lW rp2040/build/rp2040_bringup.elf
@@ -51,10 +53,40 @@ The build produces a linker map and generates its ROM artifacts under
 `build/generated` (ignored). It requires Python 3.8+ on the build host;
 no assembler or external ROM download is needed for that default. The firmware keeps one
 57,363-byte const payload in SRAM and uses a 64-byte keyboard queue and a
-2 KiB core-0 stack reservation. There are no dynamic allocations in the
+4 KiB core-0 stack reservation in the USB build (2 KiB headless/UART). There are no dynamic allocations in the
 application. The map and `readelf` output describe the complete SDK and
 application memory footprint.
 
+
+## Integrated Apple IIe USB keyboard and mouse
+
+Use the branch-matched FPGA bitstream (new SPI CPU-reset selector 17) and
+SRAM firmware. Initialise the TinyUSB submodule in the SDK checkout:
+
+```sh
+git -C "$PICO_SDK_PATH" submodule update --init lib/tinyusb
+cmake -S rp2040 -B rp2040/build/usb-apple -DCMAKE_BUILD_TYPE=Debug \
+    -DPICO_SDK_PATH="$PICO_SDK_PATH" -DRP2040_BUILD_USB_HOST_TEST=OFF \
+    -DRP2040_ENABLE_USB_HOST=ON -DRP2040_ENABLE_KEYBOARD_UART=OFF \
+    -DRP2040_ENABLE_SDCARD_ROM=ON
+cmake --build rp2040/build/usb-apple --parallel 4
+```
+
+Use `RP2040_ENABLE_SDCARD_ROM=OFF` for BASIC without external slots.
+The SD profile requires the existing XA assembler tooling. Keep GPIO3
+as the FPGA hard reset; do not wire a second reset GPIO. The native host
+has external VBUS, one directly connected device (including a composite
+keyboard/mouse receiver), and no hub support. GPIO16/17 UART diagnostic
+logging is deliberately disabled in the integrated image. The standalone
+USB diagnostic target remains available with its existing UART logs.
+
+Default input is paddle mode, both axes centered. Caps Lock starts ON
+(software state; no physical Caps Lock LED synchronization).
+Use the US/Apple ANSI mapping; Ctrl letters, arrows and Escape go straight
+into the seven-bit keyboard queue. Shift makes letters uppercase even
+when Caps Lock is off. Win shortcuts never reach the Apple keyboard.
+See [input controls and test procedure](../docs/rp2040-firmware/04-keyboard-paddles.md#native-usb-input)
+for the complete mapping, modes and reset behavior.
 
 ## Native USB host test (QMTECH, experimental)
 
@@ -65,8 +97,7 @@ same SDK project. It replaces the experimental PIO USB design in
 It uses the RP2040 dedicated USB_DP/USB_DM pins at J4 in **fixed host mode**
 (TinyUSB root port 0), not PIO, and the SDK's pinned TinyUSB submodule.
 No Apple ROM, FPGA SPI/reset service, Hobbytronics GPIO18 RX, USB CDC,
-or background flash programming is included. The normal Apple target
-is unchanged. Initial qualification is a directly attached boot-protocol
+or background flash programming is included. The diagnostic image is separate from the integrated Apple target. Initial qualification is a directly attached boot-protocol
 keyboard (low/full speed); hub and arbitrary HID-report support are deferred.
 
 ### Build on devel
@@ -135,7 +166,7 @@ Fedora) for the bundled XA assembler in addition to the Arm cross-toolchain.
 ```sh
 cmake -S rp2040 -B rp2040/build/direct-sd -DCMAKE_BUILD_TYPE=Debug \
     -DPICO_SDK_PATH="$PICO_SDK_PATH" -DRP2040_ENABLE_SDCARD_ROM=ON \
-    -DRP2040_ENABLE_KEYBOARD_UART=ON
+    -DRP2040_ENABLE_KEYBOARD_UART=ON -DRP2040_ENABLE_USB_HOST=OFF
 cmake --build rp2040/build/direct-sd --parallel 4
 ```
 

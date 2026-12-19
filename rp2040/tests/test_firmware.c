@@ -22,8 +22,8 @@ typedef struct {
     uint8_t flags, request_data;
     uint8_t replies[1 + ROM_RESPONSE_SIZE], key_data[KEYBOARD_CAPACITY];
     unsigned replies_count, key_count;
-    uint8_t pads[5][2];
-    unsigned pad_count;
+    uint8_t pads[64][2];
+    unsigned pad_count, reset_count;
     uint8_t uart[128];
     unsigned uart_read, uart_write;
 } fixture_t;
@@ -54,11 +54,16 @@ static void commit(fixture_t *f)
         f->key_data[f->key_count++] = data;
         f->key = true;
         break;
+    case SPI_CPU_RESET:
+        CHECK(data == SPI_CPU_RESET_PULSE);
+        ++f->reset_count;
+        f->key = f->response = f->request = false;
+        break;
     case SPI_POLL:
         CHECK(data == 0);
         break;
     default:
-        CHECK(selector <= SPI_BUTTONS && f->pad_count < 5);
+        CHECK(selector <= SPI_BUTTONS && f->pad_count < sizeof(f->pads) / sizeof(f->pads[0]));
         f->pads[f->pad_count][0] = selector;
         f->pads[f->pad_count++][1] = data;
         break;
@@ -409,11 +414,107 @@ static void test_keyboard(void)
     CHECK(app.keyboard.delivered == 4 && app.keyboard.count == 0);
 }
 
+static void test_hid(void)
+{
+    hid_input_t h;
+    keyboard_t kb = {0};
+    hid_input_init(&h);
+    uint8_t code;
+    CHECK(h.caps_lock && h.mode == INPUT_PADDLE && h.paddle[0] == 128);
+    for (unsigned i = 0; i < 26; ++i) {
+        CHECK(hid_apple_key(4 + i, 0, true, &code) && code == 'A' + i);
+        CHECK(hid_apple_key(4 + i, 0, false, &code) && code == 'a' + i);
+        CHECK(hid_apple_key(4 + i, 0x20, false, &code) && code == 'A' + i);
+        CHECK(hid_apple_key(4 + i, 0x11, false, &code) && code == i + 1);
+    }
+    static const uint8_t usages[] = {0x1f,0x2d,0x2e,0x2f,0x30,0x31,0x32,0x33,0x34,0x35,0x36,0x37,0x38};
+    const char *shifted = "@_+{}|~:\"~<>?";
+    for (unsigned i = 0; i < sizeof(usages); ++i)
+        CHECK(hid_apple_key(usages[i], 2, true, &code) && code == shifted[i]);
+    CHECK(hid_apple_key(0x4f,0,true,&code) && code == 0x15);
+    CHECK(hid_apple_key(0x50,0,true,&code) && code == 8);
+    CHECK(hid_apple_key(0x51,0,true,&code) && code == 10);
+    CHECK(hid_apple_key(0x52,0,true,&code) && code == 11);
+    CHECK(hid_apple_key(0x29,0,true,&code) && code == 27);
+    CHECK(hid_apple_key(0x2c,1,true,&code) && code == 0);
+    CHECK(!hid_apple_key(0x3a,0,true,&code));
+    const uint8_t a[6]={4}, caps[6]={0x39}, empty[6]={0}, j[6]={0x0d}, p[6]={0x13}, r[6]={0x15};
+    hid_input_keyboard(&h,&kb,0,a,0,true);
+    hid_input_keyboard(&h,&kb,0,a,1,true);
+    CHECK(kb.count == 1 && keyboard_front(&kb) == 'A');
+    hid_input_tick(&h,&kb,HID_REPEAT_DELAY_US,true);
+    CHECK(kb.count == 2);
+    hid_input_keyboard(&h,&kb,0,empty,600000,true);
+    hid_input_tick(&h,&kb,700000,true);
+    CHECK(kb.count == 2);
+    hid_input_keyboard(&h,&kb,0,caps,700001,true);
+    hid_input_keyboard(&h,&kb,0,caps,700002,true);
+    CHECK(!h.caps_lock && kb.count == 2);
+    hid_input_keyboard(&h,&kb,0,empty,700003,true);
+    hid_input_keyboard(&h,&kb,0,a,700004,true);
+    CHECK(kb.count == 3 && kb.queue[2] == 'a');
+    hid_input_mouse(&h,1,-128,127,700005,true);
+    CHECK(h.paddle[0] == 0 && h.paddle[1] == 255);
+    hid_input_mouse(&h,1,-1,10,700006,true);
+    CHECK(h.paddle[0] == 0 && h.paddle[1] == 255);
+    hid_input_keyboard(&h,&kb,0x40,empty,700007,true);
+    CHECK(hid_input_buttons(&h) == 3);
+    hid_input_mouse_removed(&h);
+    CHECK(hid_input_buttons(&h) == 2);
+    hid_input_keyboard_removed(&h);
+    CHECK(hid_input_buttons(&h) == 0);
+    hid_input_keyboard(&h,&kb,8,j,700008,true);
+    CHECK(h.mode == INPUT_JOYSTICK && h.paddle[0] == 128 && kb.count == 3);
+    hid_input_mouse(&h,0,-11,11,700009,true);
+    CHECK(h.paddle[0] == 0 && h.paddle[1] == 255);
+    hid_input_mouse(&h,0,2,-2,700010,true);
+    CHECK(h.paddle[0] == 152 && h.paddle[1] == 104);
+    hid_input_tick(&h,&kb,750010,true);
+    CHECK(h.paddle[0] == 128 && h.paddle[1] == 128);
+    hid_input_keyboard(&h,&kb,8,p,750011,true);
+    CHECK(h.mode == INPUT_PADDLE);
+    hid_input_mouse(&h,0,20,-20,750012,true);
+    CHECK(h.paddle[0] == 148 && h.paddle[1] == 108);
+    hid_input_keyboard(&h,&kb,8,empty,750013,true);
+    hid_input_keyboard(&h,&kb,8,p,750014,true);
+    CHECK(h.paddle[0] == 128 && h.paddle[1] == 128);
+    hid_input_keyboard(&h,&kb,12,r,750015,true);
+    CHECK(h.reset == INPUT_RESET_COLD && kb.count == 3);
+
+    firmware_app_t app;
+    fixture_t f;
+    app_start(&app,&f,image());
+    finish_boot(&app,&f);
+    hid_input_mouse(&app.hid,1,5,-5,f.now/1000,true);
+    hid_input_keyboard(&app.hid,&app.keyboard,0x40,a,f.now/1000,true);
+    steps(&app,&f,8);
+    CHECK(f.pad_count == 8 && f.key_count == 1 && f.key_data[0] == 'A');
+    CHECK(f.pads[5][0] == SPI_PDL0 && f.pads[5][1] == 133);
+    CHECK(f.pads[6][0] == SPI_PDL1 && f.pads[6][1] == 123);
+    CHECK(f.pads[7][0] == SPI_BUTTONS && f.pads[7][1] == 3);
+    // Mouse/Alt release comes through even while Apple has not consumed A.
+    hid_input_mouse_removed(&app.hid);
+    hid_input_keyboard_removed(&app.hid);
+    steps(&app,&f,4);
+    CHECK(f.pads[8][0] == SPI_BUTTONS && f.pads[8][1] == 0);
+    hid_input_keyboard(&app.hid,&app.keyboard,12,r,f.now/1000,true);
+    hid_input_keyboard(&app.hid,&app.keyboard,0,empty,f.now/1000,true);
+    steps(&app,&f,6);
+    CHECK(f.reset_count == 1 && app.reset_until && app.cold_until && !app.keyboard.count);
+    CHECK(f.pads[9][0] == SPI_BUTTONS && f.pads[9][1] == 1);
+    f.now = (app.cold_until + 1) * 1000;
+    steps(&app,&f,4);
+    CHECK(f.pads[10][0] == SPI_BUTTONS && f.pads[10][1] == 0);
+    hid_input_keyboard(&app.hid,&app.keyboard,8,r,f.now/1000,true);
+    steps(&app,&f,4);
+    CHECK(f.reset_count == 2 && app.diag.stage == APP_DOWNLOAD_COMPLETE);
+}
+
 int main(int argc, char **argv)
 {
     static const struct { const char *name; void (*test)(void); } tests[] = {
         {"wire", test_wire}, {"mailbox", test_mailbox}, {"boot", test_boot},
-        {"faults", test_faults}, {"keyboard", test_keyboard},
+        {"faults", test_faults}, {"keyboard", test_keyboard}, {"hid", test_hid},
     };
     CHECK(argc == 2);
     const bool all = strcmp(argv[1], "all") == 0;

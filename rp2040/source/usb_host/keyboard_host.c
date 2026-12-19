@@ -3,7 +3,8 @@
  * HID event decoding adapted from Claudomiro's rp2040-usb-host-test
  * (itself based on Pico-PIO-USB host_hid_to_device_cdc, MIT).
  * Single core: TinyUSB task, nonblocking UART drain, LED diagnostics.
- * No FPGA reset/transport, no Hobbytronics RX, no flash writes.
+ * Diagnostic target is standalone; integrated target forwards validated HID
+ * reports to the portable service without UART logging or direct SPI access.
  */
 #include <stdbool.h>
 #include <stdint.h>
@@ -15,10 +16,19 @@
 #include "hardware/structs/timer.h"
 #include "hardware/structs/usb.h"
 #include "hardware/timer.h"
+#ifndef RETRO_USB_HOST_INTEGRATED
 #include "hardware/uart.h"
+#endif
 #include "pico/stdlib.h"
 #include "tusb.h"
 #include "host/hcd.h"
+#ifdef RETRO_USB_HOST_INTEGRATED
+#include "keyboard_host.h"
+static firmware_app_t *service;
+static bool input_enabled(void) {
+    return service && service->diag.stage == APP_DOWNLOAD_COMPLETE && !service->reset_until;
+}
+#endif
 
 #define LOG_UART_ID uart0
 #define LOG_TX_PIN 16u
@@ -49,6 +59,7 @@ volatile struct {
     uint8_t modifiers, keys[6];
 } usb_host_diag;
 
+#ifndef RETRO_USB_HOST_INTEGRATED
 static char log_ring[LOG_RING_SIZE];
 static unsigned log_head, log_tail, log_count;
 
@@ -91,6 +102,12 @@ static void log_drain(void)
     }
 }
 
+#else
+#define log_line(...) ((void)0)
+#define log_drain() ((void)0)
+#endif
+
+#ifndef RETRO_USB_HOST_INTEGRATED
 static const char *hid_key_name(uint8_t keycode)
 {
   static const struct { uint8_t id; const char *name; } tbl[] = {
@@ -140,6 +157,8 @@ static void log_modifiers(uint8_t mods)
 }
 
 
+
+#endif
 
 typedef struct {
     bool valid, poll_pending, len_warned, seen_report;
@@ -193,7 +212,7 @@ static void request_poll(hid_slot_t *s)
     if (tuh_hid_receive_report(s->dev_addr, s->instance)) {
         usb_host_diag.poll_requests++;
         if (!s->seen_report && usb_host_diag.poll_requests == 1)
-            log_line("[HID] first keyboard interrupt IN request accepted");
+            log_line("[HID] first interrupt IN request accepted");
         if (s->poll_pending) {
             usb_host_diag.poll_recoveries++;
             log_line("[HID] polling resumed");
@@ -246,6 +265,12 @@ void tuh_mount_cb(uint8_t dev_addr)
 void tuh_umount_cb(uint8_t dev_addr)
 {
     if (configured_addr == dev_addr) configured_addr = 0;
+#ifdef RETRO_USB_HOST_INTEGRATED
+    if (service) {
+        hid_input_keyboard_removed(&service->hid);
+        hid_input_mouse_removed(&service->hid);
+    }
+#endif
     for (unsigned i = 0; i < HID_STATE_MAX; ++i)
         if (slots[i].valid && slots[i].dev_addr == dev_addr)
             memset(&slots[i], 0, sizeof(slots[i]));
@@ -271,12 +296,16 @@ void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t instance,
         log_line("[HID] unknown interface not polled in this test");
         return;
     }
+#ifdef RETRO_USB_HOST_INTEGRATED
+    for (unsigned i = 0; i < HID_STATE_MAX; ++i)
+        if (slots[i].valid && slots[i].protocol == protocol) return;
+#endif
     hid_slot_t *s = slot_claim(dev_addr, instance, protocol);
     if (!s) {
         log_line("[HID] state table full");
         return;
     }
-    usb_host_diag.keyboard_mounts++;
+    if (protocol == HID_ITF_PROTOCOL_KEYBOARD) usb_host_diag.keyboard_mounts++;
     log_line("[HID] protocol mode=%u descriptor length=%u",
              tuh_hid_get_protocol(dev_addr, instance), desc_len);
     if (configured_addr == dev_addr) request_poll(s);
@@ -286,6 +315,12 @@ void tuh_hid_umount_cb(uint8_t dev_addr, uint8_t instance)
 {
     hid_slot_t *s = slot_find(dev_addr, instance);
     if (s) {
+#ifdef RETRO_USB_HOST_INTEGRATED
+        if (service && s->protocol == HID_ITF_PROTOCOL_KEYBOARD)
+            hid_input_keyboard_removed(&service->hid);
+        if (service && s->protocol == HID_ITF_PROTOCOL_MOUSE)
+            hid_input_mouse_removed(&service->hid);
+#endif
         if (s->protocol == HID_ITF_PROTOCOL_KEYBOARD) {
             usb_host_diag.modifiers = 0;
             for (unsigned i = 0; i < 6; ++i) usb_host_diag.keys[i] = 0;
@@ -296,6 +331,7 @@ void tuh_hid_umount_cb(uint8_t dev_addr, uint8_t instance)
     log_line("[HID] unmounted dev=%u iface=%u", dev_addr, instance);
 }
 
+#ifndef RETRO_USB_HOST_INTEGRATED
 static bool find_key_in_report(const hid_keyboard_report_t *r, uint8_t kc)
 {
     for (unsigned i = 0; i < 6; ++i) if (r->keycode[i] == kc) return true;
@@ -310,6 +346,8 @@ static void log_modifier_diff(uint8_t old, uint8_t cur)
             log_line("[MOD] %s %s", cur & bit ? "PRESS" : "UP", modifier_names[b]);
     }
 }
+
+#endif
 
 static void capture_report(uint8_t dev, uint8_t instance, uint8_t protocol,
                            uint8_t const *report, uint16_t len)
@@ -359,6 +397,11 @@ void tuh_hid_report_received_cb(uint8_t dev_addr, uint8_t instance,
         usb_host_diag.keyboard_reports++;
         usb_host_diag.modifiers = cur.modifier;
         for (unsigned i = 0; i < 6; ++i) usb_host_diag.keys[i] = cur.keycode[i];
+#ifdef RETRO_USB_HOST_INTEGRATED
+        if (service)
+            hid_input_keyboard(&service->hid, &service->keyboard, cur.modifier,
+                               cur.keycode, time_us_64(), input_enabled());
+#else
         for (unsigned i = 0; i < 6; ++i) {
             uint8_t kc = cur.keycode[i];
             if (kc && !find_key_in_report(&s->prev, kc)) {
@@ -372,6 +415,7 @@ void tuh_hid_report_received_cb(uint8_t dev_addr, uint8_t instance,
                 log_line("[KBD] UP    %-10s", hid_key_name(kc));
         }
         log_modifier_diff(s->prev.modifier, cur.modifier);
+#endif
         s->prev = cur;
     } else {
         /* Boot mouse minimum is buttons, X, Y. Optional wheel may follow. */
@@ -380,9 +424,16 @@ void tuh_hid_report_received_cb(uint8_t dev_addr, uint8_t instance,
             if (!s->len_warned) log_line("[HID] short mouse report %u", len);
             s->len_warned = true;
         } else {
+#ifdef RETRO_USB_HOST_INTEGRATED
+            s->seen_report = true;
+            if (service)
+                hid_input_mouse(&service->hid, report[0], (int8_t)report[1],
+                                (int8_t)report[2], time_us_64(), input_enabled());
+#else
             log_line("[MOUSE] buttons=%02X x=%d y=%d wheel=%d", report[0],
                      (int8_t)report[1], (int8_t)report[2],
                      len >= 4u ? (int8_t)report[3] : 0);
+#endif
         }
     }
 rearm:
@@ -405,7 +456,7 @@ static void diagnostic_task(void)
     if (!configured_addr) return;
     for (unsigned i = 0; i < HID_STATE_MAX; ++i) {
         hid_slot_t *s = &slots[i];
-        if (!s->valid || s->protocol != HID_ITF_PROTOCOL_KEYBOARD) continue;
+        if (!s->valid) continue;
         bool ready = tuh_hid_receive_ready(s->dev_addr, s->instance);
         #ifdef USB_HOST_TASK_DIAGNOSTIC_LOGGING
         log_line("[POLL] iface=%u ready=%u requests=%lu reports=%lu fails=%lu frame=%lu",
@@ -463,6 +514,26 @@ static void led_task(void)
     gpio_put(PICO_DEFAULT_LED_PIN, on);
 }
 
+#ifdef RETRO_USB_HOST_INTEGRATED
+void usb_host_start(firmware_app_t *app)
+{
+    service = app;
+    usb_host_diag.timer_dbgpause = timer_hw->dbgpause;
+    tusb_rhport_init_t host_init = {.role = TUSB_ROLE_HOST, .speed = TUSB_SPEED_AUTO};
+    usb_host_diag.initialized = tusb_init(0, &host_init);
+}
+
+void usb_host_task(void)
+{
+    ++usb_host_diag.loop_count;
+    if (usb_host_diag.initialized) {
+        tuh_task_ext(0, false);
+        retry_pending_polls();
+    }
+    diagnostic_task();
+    if (input_enabled()) led_task();
+}
+#else
 int main(void)
 {
     /* The SWD SRAM loader leaves core 1 halted. As in board_rp2040.c,
@@ -501,3 +572,5 @@ int main(void)
         tight_loop_contents();
     }
 }
+
+#endif

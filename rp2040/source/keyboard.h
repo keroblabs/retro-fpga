@@ -22,6 +22,7 @@ typedef struct {
 void keyboard_flush(keyboard_t *kbd);
 void keyboard_input(keyboard_t *kbd, uint8_t ch, uint8_t errors, uint64_t now_us,
                     bool enabled);
+void keyboard_enqueue(keyboard_t *kbd, uint8_t ch);
 bool keyboard_poll(keyboard_t *kbd, bool pending);
 uint8_t keyboard_front(const keyboard_t *kbd);
 

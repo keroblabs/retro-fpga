@@ -10,7 +10,7 @@ module boot_map_tb;
     wire [7:0] core_rdata;
     wire core_rdata_valid,core_done;
     reg core_halted=0;
-    wire core_halt_request;
+    wire core_halt_request, core_reset_n;
     wire [23:0] cpu_addr;
     wire cpu_sdram_n,cpu_rw,cpu_m1;
     wire [7:0] cpu_wdata;
@@ -102,6 +102,38 @@ module boot_map_tb;
         cpu_ready=1;
     endtask
 
+    // Deliver a real 13-bit SPI command plus legacy preamble/trailer.
+    // Bus phases are advanced separately to prove reset waits for a fall.
+    task automatic spi_bit(input bit value);
+        spi_mosi=value;
+        repeat (6) @(negedge clk);
+        spi_clk=1;
+        repeat (6) @(negedge clk);
+        spi_clk=0;
+        repeat (6) @(negedge clk);
+    endtask
+
+    task automatic spi_write(input [4:0] sel,input [7:0] data);
+        reg [12:0] word_data;
+        word_data={sel,data};
+        repeat (5) spi_bit(0);
+        spi_cs=0;
+        repeat (6) @(negedge clk);
+        for (int i=12;i>=0;i--) spi_bit(word_data[i]);
+        spi_bit(0);
+        spi_cs=1;
+        repeat (6) @(negedge clk);
+    endtask
+
+    task automatic physical_cycle;
+        cpu_rise_ce=1;
+        @(negedge clk); cpu_rise_ce=0;
+        repeat (5) @(negedge clk);
+        cpu_fall_ce=1;
+        @(negedge clk); cpu_fall_ce=0;
+        repeat (5) @(negedge clk);
+    endtask
+
     initial begin
         $readmemh("boot_rom.hex", boot_image);
         reset_system();
@@ -156,6 +188,32 @@ module boot_map_tb;
         access_cpu(16'hcfff,1,0,1,24'h106fff,8'h03);
         access_cpu(16'hc800,1,0,0,0,0);
         access_cpu(16'hc300,1,0,1,24'h10c300,8'h04);
+        // Select LC RAM, AUX, and a live button before the local reset.
+        sw(16'hc009); sw(16'hc005);
+        access_cpu(16'hc080,1,0,0,0,0);
+        core_valid=0;
+        spi_write(5'd8,8'h01);
+        spi_write(5'd2,8'h41);
+        physical_cycle();
+        spi_write(5'd17,8'h00);
+        physical_cycle();
+        if (!core_reset_n) $fatal(1,"invalid reset payload accepted");
+        spi_write(5'd17,8'h01);
+        if (!core_reset_n) $fatal(1,"CPU reset asserted away from falling edge");
+        physical_cycle();
+        if (core_reset_n) $fatal(1,"CPU reset did not assert");
+        repeat (15) begin
+            physical_cycle();
+            if (core_reset_n) $fatal(1,"CPU reset released too soon");
+        end
+        physical_cycle();
+        if (!core_reset_n) $fatal(1,"CPU reset did not release");
+        core_valid=1;
+        // Local reset must not reload the overlay, lose the ROM map or SW0.
+        access_cpu(16'hfffc,1,0,1,24'h10fffc,8'h34);
+        access_cpu(16'h0200,1,0,1,24'h000200,8'h42);
+        access_cpu(16'hc061,1,0,0,0,8'h80);
+        access_cpu(16'hc000,1,0,0,0,8'h00);
         reset_system();
         access_cpu(16'hfee0,1,0,0,0,boot_image[0],1);
         sw(16'hc005); sw(16'hc073,8'h0f);

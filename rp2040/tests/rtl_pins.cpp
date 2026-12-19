@@ -32,7 +32,7 @@ struct Boundary {
 
     void reset()
     {
-        p.reset = 0; advance(13);
+        p.reset = 0; p.cpu_reset_n = 1; advance(13);
         p.reset = 1; advance(11);
     }
 

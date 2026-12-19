@@ -32,7 +32,7 @@ static void drain_uart(firmware_app_t *app, uint64_t now_us)
         // Bound the work even on a noisy link or with a buffered adapter.
         for (unsigned n = 0; n < 32 && app->uart_read(app->uart_ctx, &data, &errors); ++n)
             keyboard_input(&app->keyboard, data, errors, now_us,
-                           app->diag.stage == APP_DOWNLOAD_COMPLETE);
+                           app->diag.stage == APP_DOWNLOAD_COMPLETE && !app->reset_until);
     }
 }
 
@@ -41,6 +41,8 @@ void app_init(firmware_app_t *app, spi_bus_t bus, rom_image_t image,
 {
     *app = (firmware_app_t){.spi = bus, .uart_read = uart_read, .uart_ctx = uart_ctx};
     iomem_init(&app->iomem, image);
+    hid_input_init(&app->hid);
+    app->sent_input[0] = app->sent_input[1] = 128;
 }
 
 static app_fault_t event_fault(iomem_event_t event)
@@ -55,10 +57,72 @@ static app_fault_t event_fault(iomem_event_t event)
     }
 }
 
+// Exactly one input frame after an idle IOMEM poll. Round-robin prevents
+// sustained motion from starving typing or button release.
+static void service_input(firmware_app_t *app, uint64_t now_us)
+{
+    spi_reply_t reply;
+    const bool key_free = app->key_slot_free;
+    app->key_slot_free = app->input_slot_free = false;
+    uint8_t buttons = hid_input_buttons(&app->hid);
+    if (app->hid.reset == INPUT_RESET_COLD || now_us < app->cold_until)
+        buttons |= 1;
+    const uint8_t values[] = {app->hid.paddle[0], app->hid.paddle[1], buttons};
+    const uint8_t selectors[] = {SPI_PDL0, SPI_PDL1, SPI_BUTTONS};
+
+    if (app->hid.reset != INPUT_RESET_NONE) {
+        // Force SW0 before resetting, even if AltL was released quickly.
+        if (app->sent_input[2] != buttons) {
+            if (!transfer(app, SPI_BUTTONS, buttons, &reply))
+                fault(app, APP_FAULT_WIRE);
+            else app->sent_input[2] = buttons;
+            return;
+        }
+        if (!transfer(app, SPI_CPU_RESET, SPI_CPU_RESET_PULSE, &reply)) {
+            fault(app, APP_FAULT_WIRE);
+            return;
+        }
+        if (app->hid.reset == INPUT_RESET_COLD)
+            app->cold_until = now_us + 250000u;
+        app->hid.reset = INPUT_RESET_NONE;
+        app->hid.repeat_key = 0;
+        keyboard_flush(&app->keyboard);
+        // RTL clears the mailbox while holding reset for 16 CPU periods.
+        // Wait well beyond the pulse before resuming IOMEM transactions.
+        app->reset_until = now_us + 1000u;
+        return;
+    }
+
+    for (unsigned n = 0; n < 4; ++n) {
+        const unsigned i = (app->input_cursor + n) % 4;
+        if (i < 3) {
+            if (values[i] == app->sent_input[i]) continue;
+            if (!transfer(app, selectors[i], values[i], &reply))
+                fault(app, APP_FAULT_WIRE);
+            else app->sent_input[i] = values[i];
+        } else {
+            if (!key_free || !app->keyboard.count) continue;
+            if (!transfer(app, SPI_KEYBOARD, keyboard_front(&app->keyboard), &reply))
+                fault(app, APP_FAULT_WIRE);
+            else if (reply.flags & SPI_FLAG_KEY)
+                fault(app, APP_FAULT_PENDING);
+            else app->keyboard.in_flight = true;
+        }
+        app->input_cursor = (uint8_t)((i + 1) % 4);
+        return;
+    }
+}
+
 void app_step(firmware_app_t *app, uint64_t now_us)
 {
     app_diagnostics_t *d = &app->diag;
     drain_uart(app, now_us);
+    hid_input_tick(&app->hid, &app->keyboard, now_us,
+                   d->stage == APP_DOWNLOAD_COMPLETE && !app->reset_until);
+    if (app->reset_until) {
+        if (now_us < app->reset_until) return;
+        app->reset_until = 0;
+    }
     if (d->stage == APP_FAULT)
         return;
 
@@ -79,15 +143,8 @@ void app_step(firmware_app_t *app, uint64_t now_us)
         return;
     }
 
-    if (app->key_slot_free) {
-        // Authorized by the previous idle status poll, never during IOMEM.
-        app->key_slot_free = false;
-        if (!transfer(app, SPI_KEYBOARD, keyboard_front(&app->keyboard), &reply))
-            fault(app, APP_FAULT_WIRE);
-        else if (reply.flags & SPI_FLAG_KEY)
-            fault(app, APP_FAULT_PENDING);
-        else
-            app->keyboard.in_flight = true;
+    if (app->input_slot_free) {
+        service_input(app, now_us);
         return;
     }
 
@@ -119,9 +176,14 @@ void app_step(firmware_app_t *app, uint64_t now_us)
         else
             fault(app, APP_FAULT_IMAGE);
     } else if (event == IOMEM_IDLE_POLL) {
-        if (d->stage == APP_DOWNLOAD_COMPLETE)
+        if (d->stage == APP_DOWNLOAD_COMPLETE) {
             app->key_slot_free = keyboard_poll(&app->keyboard, (d->last_flags & SPI_FLAG_KEY) != 0);
-        else if (d->last_flags & SPI_FLAG_KEY)
+            const uint8_t buttons = hid_input_buttons(&app->hid) |
+                (now_us < app->cold_until ? 1u : 0u);
+            app->input_slot_free = app->key_slot_free || app->hid.reset != INPUT_RESET_NONE ||
+                app->sent_input[0] != app->hid.paddle[0] ||
+                app->sent_input[1] != app->hid.paddle[1] || app->sent_input[2] != buttons;
+        } else if (d->last_flags & SPI_FLAG_KEY)
             fault(app, APP_FAULT_RESTART);
     }
 }

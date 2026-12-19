@@ -41,15 +41,16 @@ The 19 clocks/frame plus guards take about 10.5 µs at 2 MHz before CPU/FIFO ove
 | 0 | 00 | APL2CTRL | Consume an Apple-written byte only when advertised flag bit 0 is set; absent byte returns FF, not proof of data |
 | 1 | 01 | CTRL2APL | Write one response byte only if previous pending cleared; flag bit 1 |
 | 2 | 02 | KEYBOARD | Write one seven-bit ASCII character; pending flag bit 2 |
-| 3 | 03 | PDL0 | fixed 128 / 80 hex |
-| 4 | 04 | PDL1 | fixed 128 / 80 hex |
+| 3 | 03 | PDL0 | boot default 128; dynamic 0–255 |
+| 4 | 04 | PDL1 | boot default 128; dynamic 0–255 |
 | 5 | 05 | NONE | status-only, non-destructive poll |
 | 6 | 06 | PDL2 | fixed 200 / C8 hex |
 | 7 | 07 | PDL3 | fixed 100 / 64 hex |
-| 8 | 08 | Buttons | write 00, all three deasserted |
+| 8 | 08 | Buttons | bit 0 SW0, bit 1 SW1, bit 2 SW2; boot default 00 |
 | 9–13 | 09–0D | DMA staging/control | unused, prohibited in this firmware |
 | 14 | 0E | reserved | unused |
 | 15/16 | 0F/10 | DMA data/status read | not required, reserved for separate verification |
+| 17 | 11 | CPU reset | data 01 requests a phase-aligned CPU reset; other data ignored |
 
 Note that selector 5 is **not** paddle 2. Slot command opcode 0x10 is an IOMEM byte, not SPI selector 16. Do not infer pending flag indexing from paddle selectors. Only flags 0/1/2 are meaningful.
 
@@ -87,3 +88,16 @@ Active phase deadlines use monotonic time, not number of main-loop calls. Propos
 ## Required transport proof
 
 Check edge count, idle, polarity, timing, MSB order and low-phase samples against the assembled PIO words. Use the same nominal pin timing with a test-only wire adapter against the Verilated FPGA and production IOMEM service. At both profiles include 0x00, 0xFF, 0xA5, 0x5A payloads; all mailbox busy/clear states; no stale consume; keyboard and paddle writes; and reset with CS held low followed by safe rearm at idle. See [05](05-verification-bringup.md).
+
+### CPU reset (USB branch)
+
+Selector 17 with data 01 requests local reset; no extra GPIO. After the
+bootstrap overlay has exited, RTL asserts reset only at a physical CPU fall,
+holds it for 16 CPU periods, and releases at a later physical fall. CPU and
+Apple control/translation state (including the language card, DMA and
+mailboxes) reset; the loaded ROM/RAM, SDRAM controller, PLL, VGA timebase,
+SPI receiver, SD engine, and stored paddle/button values are not hard reset.
+The firmware pauses transfers for 1 ms and drops pre-reset queued keys.
+A system reset still uses GPIO3 and requires a new coordinated ROM download.
+For Open-Apple cold start, firmware first publishes SW0, sends reset, and
+holds SW0 for at least 250 ms even if AltL is released immediately.

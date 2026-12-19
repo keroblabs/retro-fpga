@@ -11,6 +11,7 @@ module apple_system #(
     /* verilator lint_on SYNCASYNCNET */
     // From apple_vga_memory; all enables are synchronous to clk.
     input wire cpu_ready, cpu_rise_ce, cpu_fall_ce,
+    output wire core_reset_n,
     // CPU core side: stable from before rise through fall.
     input wire [15:0] core_addr,
     input wire core_rw, core_m1,
@@ -65,22 +66,22 @@ module apple_system #(
 
     // Mux 1: CPU-side bus master. A stopped CPU must not issue a cycle
     // even in the interval before DMA grant.
-    wire core_selected = !dma_granted && !core_halted;
+    wire core_selected = core_reset_n && !dma_granted && !core_halted;
     wire core_bus_selected = core_selected && core_valid;
-    wire sys_selected = core_bus_selected || (dma_cpu_sel && dma_cycle);
+    wire sys_selected = core_reset_n && (core_bus_selected || (dma_cpu_sel && dma_cycle));
     wire [15:0] sys_addr = dma_cpu_sel ? dma_addr[15:0] : core_addr;
     wire sys_rw = dma_cpu_sel ? dma_rw : core_rw;
     wire sys_m1 = dma_cpu_sel ? dma_m1 : core_m1;
     wire [7:0] sys_wdata = dma_cpu_sel ? dma_wdata : core_wdata;
-    wire rise = dma_cpu_sel ? dma_rise_ce :
-                (core_bus_selected && physical_rise);
+    wire rise = core_reset_n && (dma_cpu_sel ? dma_rise_ce :
+                (core_bus_selected && physical_rise));
 
     reg cycle_started;
     wire fall = cycle_started && (dma_cpu_sel ? dma_fall_ce :
                                    (core_selected && physical_fall));
 
     always @(posedge clk) begin
-        if (!reset_n)
+        if (!core_reset_n)
             cycle_started <= 1'b0;
         else if (rise)
             cycle_started <= 1'b1;
@@ -97,10 +98,36 @@ module apple_system #(
     assign core_done        = core_bus_selected && sys_done;
 
     reg boot_active;
+    wire cpu_reset_request;
+    reg cpu_reset_pending;
+    reg [4:0] reset_cycles;
+    assign core_reset_n = reset_n && (reset_cycles == 0);
+
+    // Finish the current physical high phase before asserting reset.
+    // Release on a falling phase after 16 full CPU periods. Do not
+    // re-enable the bootstrap overlay, reset SDRAM, PLL or SPI.
+    always @(posedge clk) begin
+        if (!reset_n) begin
+            cpu_reset_pending <= 1'b0;
+            reset_cycles <= 5'd0;
+        end else if (boot_active) begin
+            cpu_reset_pending <= 1'b0;
+        end else begin
+            if (cpu_reset_request) cpu_reset_pending <= 1'b1;
+            if (physical_fall) begin
+                if (reset_cycles != 0)
+                    reset_cycles <= reset_cycles - 1'b1;
+                else if (cpu_reset_pending || cpu_reset_request) begin
+                    reset_cycles <= 5'd16;
+                    cpu_reset_pending <= 1'b0;
+                end
+            end
+        end
+    end
 
     apple_system_dma u_dma (
         .clk             (clk),
-        .reset_n         (reset_n),
+        .reset_n         (core_reset_n),
         .dma_addr_l      (dma_addr_l),
         .dma_addr_h      (dma_addr_h),
         .dma_addr_bank   (dma_addr_bank),
@@ -155,7 +182,7 @@ module apple_system #(
     wire SW_RAMRD,SW_RAMWR,SW_SLOTXROM,SW_SLOT3ROM,SW_ALTZP,SW_80STORE,page2_raw;
     wire EXP16_BANK,EXP16_RAM,EXP16_WRITE;
     apple_system_mmu u_mmu (
-        .clk(clk),.reset_n(reset_n),.cpu_fall_ce(fall),.address(sys_addr),
+        .clk(clk),.reset_n(core_reset_n),.cpu_fall_ce(fall),.address(sys_addr),
         .rw(sys_rw),.C073_BANK_DATA(sys_wdata[3:0]),.boot_active(boot_active),
         .EXP16_BANK(EXP16_BANK),.EXP16_RAM(EXP16_RAM),.EXP16_WRITE(EXP16_WRITE),
         .SW_RAMRD(SW_RAMRD),.SW_RAMWR(SW_RAMWR),.SW_80STORE(SW_80STORE),
@@ -173,7 +200,7 @@ module apple_system #(
     assign cpu_rw      = dma_memory_sel ? dma_rw : sys_rw;
     assign cpu_m1      = dma_memory_sel ? dma_m1 : sys_m1;
     assign cpu_wdata   = dma_memory_sel ? dma_wdata : sys_wdata;
-    assign cpu_sdram_n = dma_memory_sel ? (!dma_cycle || !cpu_ready) :
+    assign cpu_sdram_n = dma_memory_sel ? (!dma_cycle || !cpu_ready || !core_reset_n) :
                                           sys_sdram_n;
 
     // Raw PAGE2 remains visible to MMU/status, but 80STORE forces video page 1.
@@ -193,7 +220,7 @@ module apple_system #(
     wire [7:0] io_rdata;
     wire io_select_n;
     apple_system_io u_io (
-        .clk(clk),.reset_n(reset_n),.cpu_fall_ce(fall),.rw(sys_rw),
+        .clk(clk),.reset_n(core_reset_n),.cpu_fall_ce(fall),.rw(sys_rw),
         .C0XX_N(C0XX_N),.address(sys_addr[7:0]),
         .KBD_PENDING_IN(reg_kbd_pending_state),.VIDEO_VLB(~v_blanking),.CAS_IN(CAS_IN),
         .SW0(reg_sw0),.SW1(reg_sw1),.SW2(reg_sw2),
@@ -208,7 +235,7 @@ module apple_system #(
         .SW_80COL(SW_80COL),.SW_ALTCHAR(SW_ALTCHAR),.AN0(AN0),.AN1(AN1),.AN2(AN2),.AN3(AN3)
     );
     apple_system_iomem u_iomem (
-        .RESET(reset_n),.clk(clk),.cpu_rise_ce(rise),.CPU_RW(sys_rw),
+        .RESET(core_reset_n),.clk(clk),.cpu_rise_ce(rise),.CPU_RW(sys_rw),
         .ADDR(sys_addr[1:0]),.D7_c01x(D7_c01x),.D7_c06x(D7_c06x),.AN3(AN3),
         .C01X_N(C01X_N),.C06X_N(C06X_N),.IOMEM_N(IOMEM_N),.KBDSEL_n(KBDSEL_n),
         .DHIRES_state_n(DHIRES_state_n),.dbus_in(sys_wdata),.dbus_out(io_rdata),
@@ -220,6 +247,7 @@ module apple_system #(
     );
     apple_system_spi u_spi (
         .reset(reset_n),.clk(clk),.cpu_rise_ce(rise),.cpu_fall_ce(physical_fall),
+        .cpu_reset_n(core_reset_n),.cpu_reset_request(cpu_reset_request),
         .spi_cs(spi_cs),.spi_clk(spi_clk),.spi_mosi(spi_mosi),.spi_miso(spi_miso),
         .reg_wr_data(reg_wr_data),.reg_rd_data(reg_rd_data),.reg_kbd_data(reg_kbd_data),
         .reg_paddle_0(reg_paddle_0),.reg_paddle_1(reg_paddle_1),
@@ -266,7 +294,7 @@ module apple_system #(
     // next rise so the CPU can sample at the end of the high phase.
     reg memory_cycle, read_cycle, boot_read_pending;
     always @(posedge clk) begin
-        if (!reset_n) begin
+        if (!core_reset_n) begin
             memory_cycle <= 1'b0;
             boot_read_pending <= 1'b0;
             read_cycle <= 1'b0;

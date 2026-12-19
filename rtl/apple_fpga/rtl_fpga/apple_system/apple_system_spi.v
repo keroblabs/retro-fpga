@@ -3,6 +3,8 @@ module apple_system_spi (
     input           clk,
     input           cpu_rise_ce,
     input           cpu_fall_ce,
+    input           cpu_reset_n,
+    output reg      cpu_reset_request,
 
     input           spi_cs,
     input           spi_clk,
@@ -187,6 +189,7 @@ always @(posedge clk) begin
         dma_data_in    <= 8'd0;
         dma_control    <= 8'd0;
         dma_control_wr <= 1'b0;
+        cpu_reset_request <= 1'b0;
 
         reg_rd_data_int <= 8'd0;
         reg_kbd_data_int <= 7'd0;
@@ -219,6 +222,7 @@ always @(posedge clk) begin
     end else begin
         // A complete CONTROL frame produces one master-clock pulse.
         dma_control_wr <= 1'b0;
+        cpu_reset_request <= 1'b0;
 
         spi_cs_sync <= {spi_cs_sync[0], spi_cs};
         spi_clk_sync <= {spi_clk_sync[0], spi_clk};
@@ -343,11 +347,35 @@ always @(posedge clk) begin
                         5'd12: dma_addr_bank <= rx_shifter_x[7:0];
                         5'd13: dma_data_in   <= rx_shifter_x[7:0];
                         // 14 reserved; 15/16 are non-destructive reads.
+                        // CPU reset is a one-shot, not the FPGA hard reset.
+                        5'd17: if (rx_shifter_x[7:0] == 8'h01)
+                            cpu_reset_request <= 1'b1;
                         default: begin
                         end
                     endcase
                 end
             end
+        end
+        // Clear outstanding CPU mailboxes during a local reset without
+        // resetting the SPI receiver or staged paddle/button values.
+        if (!cpu_reset_n) begin
+            reg_wr_pending_ext <= 1'b0;
+            reg_rd_pending_ext <= 1'b0;
+            reg_kbd_pending_ext <= 1'b0;
+            reg_wr_pending_int <= 1'b0;
+            reg_rd_pending_int <= 1'b0;
+            reg_kbd_pending_int <= 1'b0;
+            reg_wr_pending_int_cpu <= 1'b0;
+            reg_rd_pending_int_cpu <= 1'b0;
+            reg_kbd_pending_int_cpu <= 1'b0;
+            reg_wr_pending_ext_sync <= 2'b00;
+            reg_rd_pending_ext_sync <= 2'b00;
+            reg_kbd_pending_ext_sync <= 2'b00;
+            reg_wr_pending_set_latched <= 1'b0;
+            reg_rd_pending_clr_latched <= 1'b0;
+            reg_kbd_pending_clr_latched <= 1'b0;
+            reg_rd_data_int <= 8'd0;
+            reg_kbd_data_int <= 7'd0;
         end
     end
 end

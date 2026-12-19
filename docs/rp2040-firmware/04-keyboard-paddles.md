@@ -1,5 +1,75 @@
 # 04 — Hobbytronics keyboard and paddles
 
+## Native USB input
+
+The following is the current integrated USB behavior. The UART sections
+below are retained as the legacy bring-up reference; Hobbytronics RX is
+disabled by default. USB starts only when the initial ROM download is complete,
+so enumeration cannot interfere with the boot mailbox timeout. The existing
+boot-HID polling path handles one keyboard interface and one mouse interface,
+typically on a composite receiver. New presses, not repeated identical HID
+reports, generate keys. A held ordinary key repeats after 500 ms, every 75 ms;
+release or disconnect stops repeat. Only seven-bit characters are queued.
+Caps Lock starts on; software toggles it per key-down (no LED output report).
+Shift affects letters and punctuation; the selected layout is US/Apple ANSI.
+
+| PC key | Apple payload |
+| --- | --- |
+| Enter | 0D |
+| Esc | 1B |
+| Backspace / Left | 08 |
+| Right | 15 |
+| Down / Up | 0A / 0B |
+| Tab | 09 |
+| Delete | 7F |
+| Ctrl+A..Z | 01..1A |
+
+Unmapped keys are ignored. Ctrl+Space and Ctrl+@ can send NUL. Win
+combinations are consumed locally. Left/right Alt independently contribute
+to the two Apple button states, OR'ed with the mouse buttons.
+
+| Control | Result |
+| --- | --- |
+| Win+P | Paddle mode; recenter to 128/128, even if already selected |
+| Win+J | Joystick mode; recenter |
+| Win+R | CPU reset (no ROM reload) |
+| Win+Left Alt+R | Apple cold start via SW0 plus CPU reset |
+| Mouse left / Left Alt | SW0 / Open Apple |
+| Mouse right / Right Alt | SW1 / Closed Apple |
+
+Paddle mode accumulates signed mouse X/Y deltas, clamping each raw input
+to 0–255. Joystick mode uses clamp(128 + delta × 12), not accumulation;
+zero deltas center the relevant axes. A 50 ms no-report timeout returns
+both axes to 128 even when the mouse emits no stationary reports.
+Disconnect clears the mouse/keyboard buttons and centers the joystick
+(paddle positions are retained). PDL2 and PDL3 keep their boot values.
+The service coalesces changed input values and sends them through its
+single SPI scheduler, between idle IOMEM polls, with fair rotation between
+keyboard, paddles and buttons. Key delivery remains protected by pending bit 2.
+
+Hardware acceptance, using the matching new RTL and firmware:
+1. Boot with the keyboard/mouse receiver connected (and test connection
+   after boot). Verify BASIC/ProDOS, type `PRINT 2+3`, punctuation, arrow keys,
+   Escape, and Ctrl-C. Try Caps Lock, either Shift, and held-key repeat.
+2. In BASIC, read `PDL(0)` and `PDL(1)` (timing-derived, not direct raw
+   register values). Move along both axes in paddle mode; verify bounds
+   and persistent positions; Win+P should restore the center.
+3. Win+J: move and stop; verify output returns to center. Observe raw
+   `rp2040_firmware.hid.paddle` over SWD if BASIC samples too slowly.
+4. Check `PEEK(49249)` and `PEEK(49250)` bit 7 for left and right buttons,
+   including simultaneous mouse/Alt presses and independent release.
+5. With no disk write active, test Win+R and then Win+AltL+R; neither should
+   trigger the FPGA bootstrap prompt. Verify the cold-start path and retained
+   ROM, and exercise the normal FPGA hard-reset workflow separately.
+   Do not reset during active disk writes.
+
+Native host tests cover the key translation, queue, repeat, mouse modes,
+button OR, reset dispatch and existing boot/mailbox regressions.
+The RTL bootstrap-map bench now covers the local reset pulse, preserved
+button, cleared keyboard and reset vector mapping. Hardware behavior
+still requires the matching FPGA build and physical acceptance.
+
+
 ## 1. Keyboard architecture
 
 Use the owner's Hobbytronics USB host board with its Keyboard-to-ASCII software, not TinyUSB on RP2040. The host board handles USB device enumeration, HID report decoding, modifiers and character generation. Physical USB keyboard plugs into that host. RP2040 only receives asynchronous TTL UART bytes, normalizes ASCII and forwards them to FPGA keyboard mailbox. This preserves the clean separation between peripheral and FPGA.

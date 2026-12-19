@@ -11,6 +11,8 @@ enum {
     SPI_PDL2 = 6,
     SPI_PDL3 = 7,
     SPI_BUTTONS = 8,
+    SPI_CPU_RESET = 17,
+    SPI_CPU_RESET_PULSE = 1,
     SPI_FLAG_REQUEST = 1u << 0,
     SPI_FLAG_RESPONSE = 1u << 1,
     SPI_FLAG_KEY = 1u << 2,

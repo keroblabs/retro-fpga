@@ -35,7 +35,7 @@ target_compile_options(spi_wire_model PRIVATE -Wall -Wextra -Wpedantic)
 add_executable(firmware_unit test_firmware.c)
 target_link_libraries(firmware_unit PRIVATE spi_wire_model)
 target_compile_options(firmware_unit PRIVATE -Wall -Wextra -Wpedantic)
-foreach(case wire mailbox boot faults keyboard)
+foreach(case wire mailbox boot faults keyboard hid)
     add_test(NAME firmware.native_${case} COMMAND firmware_unit ${case})
 endforeach()
 

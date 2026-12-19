@@ -43,6 +43,7 @@ add_library(rp2040_service STATIC
     "${RP2040_DIR}/source/app.c"
     "${RP2040_DIR}/source/iomem.c"
     "${RP2040_DIR}/source/keyboard.c"
+    "${RP2040_DIR}/source/hid_input.c"
     "${RP2040_DIR}/source/paddles.c"
     "${RP2040_DIR}/source/rom_download.c"
     "${RP2040_ROM_C}")

@@ -3,6 +3,7 @@
 
 #include "iomem.h"
 #include "keyboard.h"
+#include "hid_input.h"
 
 typedef bool (*app_uart_read_fn)(void *ctx, uint8_t *data, uint8_t *errors);
 
@@ -30,7 +31,10 @@ typedef struct {
     iomem_t iomem;
     keyboard_t keyboard;
     app_diagnostics_t diag;
-    bool key_slot_free;
+    bool key_slot_free, input_slot_free;
+    hid_input_t hid;
+    uint8_t sent_input[3], input_cursor;
+    uint64_t reset_until, cold_until;
 } firmware_app_t;
 
 void app_init(firmware_app_t *app, spi_bus_t bus, rom_image_t image,

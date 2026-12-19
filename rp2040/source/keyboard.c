@@ -66,6 +66,15 @@ void keyboard_input(keyboard_t *kbd, uint8_t ch, uint8_t errors, uint64_t now_us
         return;
     }
 
+    keyboard_enqueue(kbd, ch);
+}
+
+void keyboard_enqueue(keyboard_t *kbd, uint8_t ch)
+{
+    if (ch >= 0x80) {
+        ++kbd->unsupported;
+        return;
+    }
     if (kbd->count == KEYBOARD_CAPACITY) {
         ++kbd->dropped;
         return;
