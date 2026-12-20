@@ -354,6 +354,7 @@ static void ethernet_bridge_task(uint64_t now)
         if (rx && (!tx || prefer_rx)) { receive_step(); prefer_rx=false; }
         else if (tx) { transmit_step(); prefer_rx=true; }
     }
+    #ifdef ETHERNET_PERIODIC_REPORT
     if (now>=next_report) {
         log_line("[ETH] rx=%lu drop=%lu bad8=%u full8=%u tx=%lu drop=%lu mdioerr=%lu",
                  (unsigned long)rx_frames,(unsigned long)rx_drops,read_reg(ETH_RX_BAD),
@@ -361,6 +362,7 @@ static void ethernet_bridge_task(uint64_t now)
                  (unsigned long)mdio_fail);
         next_report=now+5000000u;
     }
+    #endif
 }
 
 
