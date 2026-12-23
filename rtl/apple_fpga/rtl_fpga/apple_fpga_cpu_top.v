@@ -84,16 +84,32 @@ module apple_fpga_cpu_top #(
 );
     wire core_reset_n;
     apple_fpga_cpu_adapter u_cpu_bus (
-        .clk(clk), .reset_n(core_reset_n),
-        .cpu_ready(cpu_ready), .cpu_rise_ce(cpu_rise_ce), .cpu_fall_ce(cpu_fall_ce),
-        .irq_n(irq_n), .nmi_n(nmi_n), .abort_n(abort_n),
-        .cpu_address24(cpu_address24), .core_addr(core_addr),
-        .core_rw(core_rw), .core_m1(core_m1), .core_valid(core_valid),
-        .core_wdata(core_wdata), .core_rdata(core_rdata),
-        .core_rdata_valid(core_rdata_valid), .core_done(core_done),
-        .core_halt_request(core_halt_request), .core_halted(core_halted),
-        .core_vpa(core_vpa), .core_vda(core_vda), .core_mlb(core_mlb), .core_vpb(core_vpb),
-        .cpu_ce(cpu_ce), .cpu_retire(cpu_retire), .cpu_bus_error(cpu_bus_error)
+        .clk(clk), 
+        .reset_n(core_reset_n),
+        .cpu_ready(cpu_ready), 
+        .cpu_rise_ce(cpu_rise_ce), 
+        .cpu_fall_ce(cpu_fall_ce),
+        .irq_n(irq_n), 
+        .nmi_n(nmi_n), 
+        .abort_n(abort_n),
+        .cpu_address24(cpu_address24), 
+        .core_addr(core_addr),
+        .core_rw(core_rw), 
+        .core_m1(core_m1), 
+        .core_valid(core_valid),
+        .core_wdata(core_wdata), 
+        .core_rdata(core_rdata),
+        .core_rdata_valid(core_rdata_valid), 
+        .core_done(core_done),
+        .core_halt_request(core_halt_request), 
+        .core_halted(core_halted),
+        .core_vpa(core_vpa), 
+        .core_vda(core_vda), 
+        .core_mlb(core_mlb), 
+        .core_vpb(core_vpb),
+        .cpu_ce(cpu_ce), 
+        .cpu_retire(cpu_retire), 
+        .cpu_bus_error(cpu_bus_error)
     );
 
     apple_fpga_core #(
