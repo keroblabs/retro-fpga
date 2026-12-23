@@ -2,16 +2,31 @@
 
 ## Native USB input
 
-The following is the current integrated USB behavior. The UART sections
-below are retained as the legacy bring-up reference; Hobbytronics RX is
-disabled by default. USB starts only when the initial ROM download is complete,
-so enumeration cannot interfere with the boot mailbox timeout. The existing
-boot-HID polling path handles one keyboard interface and one mouse interface,
-typically on a composite receiver. New presses, not repeated identical HID
-reports, generate keys. A held ordinary key repeats after 500 ms, every 75 ms;
-release or disconnect stops repeat. Only seven-bit characters are queued.
-Caps Lock starts on; software toggles it per key-down (no LED output report).
-Shift affects letters and punctuation; the selected layout is US/Apple ANSI.
+The integrated USB firmware starts after the initial ROM download, so USB
+enumeration cannot interfere with the boot mailbox timeout. The legacy UART
+sections below are retained as a bring-up reference only; Hobbytronics RX is
+disabled by default. TinyUSB 0.18 (Pico SDK 2.2.0) uses native RP2040 root
+port 0 in full-speed host mode. One externally powered hub is supported:
+four non-hub devices, six HID interfaces, with no PIO USB. Direct connection
+also remains supported. The RP2040 interrupt endpoint pool has capacity for
+the hub, composite receiver, standalone boot mouse and F310 IN/OUT endpoints.
+
+### E1/E2: hub, keyboard and mouse
+
+Each interface is keyed by device address and HID instance, and polled only
+after its own device completes configuration. Start, rearm and retry polling
+independently. A composite receiver's keyboard and mouse interfaces coexist
+with the wired Raspberry Pi boot mouse. Multiple keyboards share modifiers
+and up to six distinct ordinary keys; multiple mice share button levels,
+and each mouse's relative X/Y/wheel report is captured independently.
+Unplugging a device clears only its contributions; TinyUSB recursively
+unmounts downstream devices when their hub is unplugged.
+
+New presses, not repeated identical HID reports, generate keys. A held
+ordinary key repeats after 500 ms, every 75 ms; release or disconnect stops
+repeat. Only seven-bit characters are queued. Caps Lock starts on; software
+toggles it per key-down (no LED output report). The current key translation
+and UK punctuation mapping are unchanged.
 
 | PC key | Apple payload |
 | --- | --- |
@@ -25,59 +40,96 @@ Shift affects letters and punctuation; the selected layout is US/Apple ANSI.
 | Ctrl+A..Z | 01..1A |
 
 Unmapped keys are ignored. Ctrl+Space and Ctrl+@ can send NUL. Win
-combinations are consumed locally. Left/right Alt independently contribute
-to the two Apple button states, OR'ed with the mouse buttons.
+combinations are consumed locally. Win+R requests CPU reset; Win+Left Alt+R
+requests Apple cold start via SW0 plus CPU reset. Win+P/J are no longer
+active: the mouse has no paddle or Apple pushbutton linkage.
 
-| Control | Result |
-| --- | --- |
-| Win+P | Paddle mode; recenter to 128/128, even if already selected |
-| Win+J | Joystick mode; recenter |
-| Win+R | CPU reset (no ROM reload) |
-| Win+Left Alt+R | Apple cold start via SW0 plus CPU reset |
-| Mouse left / Left Alt | SW0 / Open Apple |
-| Mouse right / Right Alt | SW1 / Closed Apple |
+The firmware handles boot-protocol mouse reports (buttons, signed relative
+X/Y, optional wheel). The latest report and aggregate mouse button level
+are available in the integrated firmware and diagnostics. There is **no
+Apple Slot 5 mouse-card transport** in this firmware; this work qualifies
+the USB input path, not an Apple mouse peripheral or cursor.
 
-Paddle mode accumulates signed mouse X/Y deltas, clamping each raw input
-to 0–255. Joystick mode uses clamp(128 + delta × 12), not accumulation;
-zero deltas center the relevant axes. A 50 ms no-report timeout returns
-both axes to 128 even when the mouse emits no stationary reports.
-Disconnect clears the mouse/keyboard buttons and centers the joystick
-(paddle positions are retained). PDL2 and PDL3 keep their boot values.
-The service coalesces changed input values and sends them through its
-single SPI scheduler, between idle IOMEM polls, with fair rotation between
-keyboard, paddles and buttons. Key delivery remains protected by pending bit 2.
-A physical AKD level update (selector 18) takes priority over queued keys and
-paddles/buttons after an idle poll, without waiting for the key mailbox.
-Mapped held keys contribute to AKD independently of repeat; modifiers alone,
-Caps Lock, unsupported keys and host shortcuts do not. Disconnection clears
-AKD. The legacy character-only UART cannot report physical key transitions,
-so UART input alone does not assert AKD.
+### E3/E4: Logitech F310 DirectInput
 
-Hardware acceptance, using the matching new RTL and firmware:
-1. Boot with the keyboard/mouse receiver connected (and test connection
-   after boot). Verify BASIC/ProDOS, type `PRINT 2+3`, punctuation, arrow keys,
-   Escape, and Ctrl-C. Try Caps Lock, either Shift, and held-key repeat.
-   Run `10 PRINT PEEK(49168):GOTO 10`: an up arrow should report 139
-   while held and 11 on release; a down arrow should report 138 then 10.
-   Verify Copy II Plus menu navigation stops when the arrow key is released.
-2. In BASIC, read `PDL(0)` and `PDL(1)` (timing-derived, not direct raw
-   register values). Move along both axes in paddle mode; verify bounds
-   and persistent positions; Win+P should restore the center.
-3. Win+J: move and stop; verify output returns to center. Observe raw
-   `rp2040_firmware.hid.paddle` over SWD if BASIC samples too slowly.
-4. Check `PEEK(49249)` and `PEEK(49250)` bit 7 for left and right buttons,
-   including simultaneous mouse/Alt presses and independent release.
-5. With no disk write active, test Win+R and then Win+AltL+R; neither should
-   trigger the FPGA bootstrap prompt. Verify the cold-start path and retained
-   ROM, and exercise the normal FPGA hard-reset workflow separately.
-   Do not reset during active disk writes.
+Switch the controller to D (DirectInput), VID:PID 046d:c216. Its 99-byte
+HID report descriptor from the owner's Linux system declares a joystick
+with four unsigned 8-bit absolute axes (X, Y, Z, Rz), a 4-bit hat,
+12 button bits, 16 vendor-defined input bits and no report ID. Firmware
+checks VID/PID and the captured descriptor before decoding exactly eight
+input bytes. XInput or a different descriptor is not supported.
 
-Native host tests cover the key translation, queue, repeat, mouse modes,
-button OR, reset dispatch and existing boot/mailbox regressions.
-The RTL bootstrap-map bench now covers the local reset pulse, preserved
-button, cleared keyboard and reset vector mapping. Hardware behavior
-still requires the matching FPGA build and physical acceptance.
+| HID input | F310 physical control | Apple | SPI selector |
+| --- | --- | --- | --- |
+| Byte 2, Z | Right stick X | PDL0 ($C064) | 3 |
+| Byte 3, Rz | Right stick Y | PDL1 ($C065) | 4 |
+| Byte 0, X | Left stick X | PDL2 ($C066) | 6 |
+| Byte 1, Y | Left stick Y | PDL3 ($C067) | 7 |
+| Button 5 (byte 5 bit 0) | LB | SW0 ($C061) | 8 bit 0 |
+| Button 6 (byte 5 bit 1) | RB | SW1 ($C062) | 8 bit 1 |
 
+X: left 0 / right 255; Y: forward 0 / back 255. Center is nominally
+128; no dead zone, scaling, inversion or idle timeout is applied. All four
+axes initialize to 128, and remain so until a valid gamepad report arrives.
+On gamepad removal, center all axes and release gamepad buttons unless
+another reporting F310 is available. The first reporting controller owns the
+game port until removed. Left/right Alt remain independent SW0/SW1 sources
+and are OR'ed with LB/RB. Mouse clicks never affect SW0/SW1. Hat and all
+12 buttons are diagnosed but only the two bumpers are mapped. Physical
+button numbering and axis polarity must be verified on hardware.
+
+The portable service coalesces changed input values and sends them between
+idle IOMEM polls through its single SPI scheduler. A six-position fair
+rotation includes PDL0–3, buttons and the keyboard queue. Key delivery
+remains protected by pending bit 2. AKD level updates (selector 18) take
+priority over queued keys and paddles/buttons after an idle poll, without
+waiting for the key mailbox. Mapped held keys contribute to AKD
+independently of repeat; modifiers alone, Caps Lock, unsupported keys and
+host shortcuts do not. The legacy character-only UART cannot report
+physical key transitions, so UART input alone does not assert AKD.
+
+### Hardware acceptance
+
+Use the existing matching FPGA bitstream; no RTL changes are required for E1–E4.
+Build the integrated firmware and the optional standalone USB diagnostic
+target following [the RP2040 README](../../rp2040/README.md).
+
+1. **E1:** boot with the powered hub and Tecknet receiver, then connect in
+   the reverse order. Verify BASIC/ProDOS: type `PRINT 2+3`, punctuation,
+   arrows, Escape, Ctrl-C; test Caps Lock, Shift and repeat. Run
+   `10 PRINT PEEK(49168):GOTO 10`: up arrow should report 139 while held and
+   11 on release; down arrow 138 then 10. Copy II Plus navigation should stop
+   on key release. Verify the receiver also works directly.
+2. **E2:** plug in the Raspberry Pi mouse and verify independent mouse
+   reports and keyboard typing through the hub. With the standalone diagnostic
+   ELF, monitor `[MOUSE]` lines (device/instance, buttons, signed X/Y/wheel).
+   Integrated SWD symbols `usb_host_diag.mouse_reports`,
+   `usb_host_diag.active_mice`, and `rp2040_firmware.hid.mouse_x` etc.
+   provide the same evidence. Test both mouse interfaces and hot-plug.
+3. **E3:** plug in the F310, D mode. Verify `[F310]` diagnostic lines
+   or `usb_host_diag.gamepad_axes` (PDL order), `gamepad_hat` and
+   `gamepad_buttons` (button 1 = bit 0). Move one stick axis at a time
+   through full travel and centre; verify actual LB=bit 4 and RB=bit 5.
+   Interleaved keyboard/mouse reports must not overwrite the gamepad snapshot.
+4. **E4:** in BASIC read `PDL(0)` through `PDL(3)` (timing measurements,
+   not raw register values). Test all four axes, static positions and
+   `PEEK(49249)` / `PEEK(49250)` bit 7 for LB/RB. Hold AltL while releasing
+   LB, and vice versa; repeat for AltR/RB. Mouse movement and clicks must
+   never affect the game port. Disconnect the gamepad while a stick and
+   bumper are held: all four paddles return to 128, only gamepad button
+   contributions clear. Unplug/reconnect keyboard, mouse, gamepad and
+   the whole hub in different orders; check no stuck keys/AKD or buttons.
+5. With no disk write active, test Win+R and Win+AltL+R. Neither should
+   trigger FPGA bootstrap. Verify cold-start behavior, retained ROM and
+   Ethernet/clock operation. Do not reset during active disk writes.
+
+The native firmware tests cover the captured-report decoder, independent
+switch ownership, four-paddle scheduler, keyboard and mailbox regressions.
+The native USB callback test uses mock TinyUSB/hardware calls to exercise
+configuration, rearming/retries, device isolation and recursive removal
+callback sequences. These mocks do **not** validate electrical hub behavior
+or the real Raspberry Pi mouse report format. Actual hardware acceptance
+remains required.
 
 ## 1. Keyboard architecture
 
@@ -189,16 +241,16 @@ The board must begin with known virtual analog values, not use the FPGA reset de
 | --- | ---: | ---: | --- | --- |
 | PDL0 | 3 | 128 | 80 | $C064 |
 | PDL1 | 4 | 128 | 80 | $C065 |
-| PDL2 | 6 | 200 | C8 | $C066 |
-| PDL3 | 7 | 100 | 64 | $C067 |
+| PDL2 | 6 | 128 | 80 | $C066 |
+| PDL3 | 7 | 128 | 80 | $C067 |
 
-Set selector 8 data 00 (no buttons pressed). No writes to selector 5 except status polls. The controller need not continuously refresh these values; FPGA publishes staged values on CPU falling enable, then snapshots them at paddle trigger ($C070 qualifies a measurement). Trigger/pulse duration and sense bit 7 are RTL-owned; no software delay loop on RP2040 and no IOMEM paddle opcode. There is no SPI read-back of raw paddle values, so test with actual CPU sense/timing and BASIC. Test high/low pulse duration, relative ordering, zero/255 edge cases and update-during-measurement behavior in simulation; fixed production settings must remain exactly as specified.
+Set selector 8 data 00 (no buttons pressed). No writes to selector 5 except status polls. The controller need not continuously refresh these values; FPGA publishes staged values on CPU falling enable, then snapshots them at paddle trigger ($C070 qualifies a measurement). Trigger/pulse duration and sense bit 7 are RTL-owned; no software delay loop on RP2040 and no IOMEM paddle opcode. There is no SPI read-back of raw paddle values, so test with actual CPU sense/timing and BASIC. Test high/low pulse duration, relative ordering, zero/255 edge cases and update-during-measurement behavior in simulation; the boot defaults now center all four channels.
 
-[apple_system_paddle.v](../../rtl/apple_fpga/rtl_fpga/apple_system/apple_system_paddle.v) divides by 13 CPU periods per count (96 or 48 master clocks per CPU period). With ~1.049 MHz CPU rate this is ~12.39 us/count; expected nominal times for raw 128/128/200/100 are ~1.59/1.59/2.48/1.24 ms (edge/trigger quantization applies). Full charge cycle advances through 255 before accepting a new trigger. Spacing between BASIC tests should allow the prior cycle to finish.
+[apple_system_paddle.v](../../rtl/apple_fpga/rtl_fpga/apple_system/apple_system_paddle.v) divides by 13 CPU periods per count (96 or 48 master clocks per CPU period). With ~1.049 MHz CPU rate this is ~12.39 us/count; expected nominal times for raw 128/128/128/128 are ~1.59 ms each (edge/trigger quantization applies). Full charge cycle advances through 255 before accepting a new trigger. Spacing between BASIC tests should allow the prior cycle to finish.
 
-**PDL() is a measurement, not a direct register read.** The bundled Apple ROM at $FB1E starts measurement then loops on $C064 indexed by paddle number. For a high sense bit, the repeated LDA absolute,X/BPL-not-taken/INY/BNE-taken path is nominally 11 CPU cycles; FPGA timer advances every 13. Initial approximation raw * 13/11 suggests PDL(0) and PDL(1) ~151, PDL(2) ~236, PDL(3) ~118, subject to trigger/loop phases and real CPU clock/behavior. These are engineering estimates, not pass/fail golden numbers. Confirm by exercising actual Applesoft ROM and actual hardware CPU simulation with production firmware; capture exact expected counts for each profile. If values differ from desired raw settings, do not silently recalibrate firmware or alter the RTL timer. First establish reproducible agreement between simulation and physical behavior; discuss calibration separately if needed. Reference for PREAD: [Inside the Apple IIe, monitor subroutine table](https://vintageapple.org/apple_ii/pdf/Inside_The_Apple_IIe_1985.pdf#page=86).
+**PDL() is a measurement, not a direct register read.** The bundled Apple ROM at $FB1E starts measurement then loops on $C064 indexed by paddle number. For a high sense bit, the repeated LDA absolute,X/BPL-not-taken/INY/BNE-taken path is nominally 11 CPU cycles; FPGA timer advances every 13. Initial approximation raw * 13/11 suggests all four PDL() readings ~151, subject to trigger/loop phases and real CPU clock/behavior. These are engineering estimates, not pass/fail golden numbers. Confirm by exercising actual Applesoft ROM and actual hardware CPU simulation with production firmware; capture exact expected counts for each profile. If values differ from desired raw settings, do not silently recalibrate firmware or alter the RTL timer. First establish reproducible agreement between simulation and physical behavior; discuss calibration separately if needed. Reference for PREAD: [Inside the Apple IIe, monitor subroutine table](https://vintageapple.org/apple_ii/pdf/Inside_The_Apple_IIe_1985.pdf#page=86).
 
-The [verification record](05-verification-bringup.md#acceptance-record) gives the measured BASIC reference of **151 / 151 / 236 / 118** at both simulated clocks. The owner confirmed all four `PDL()` commands worked on the physical board; exact physical readings were not reported.
+The historical [verification record](05-verification-bringup.md#acceptance-record) gives the measured BASIC reference of **151 / 151 / 236 / 118** for the previous raw settings 128/128/200/100 at both simulated clocks. For the new centered configuration, the expected reference is 151 on all four; re-run the RTL bench to qualify this change. The owner confirmed all four `PDL()` commands worked on the physical board; exact physical readings were not reported.
 
 ## 4. Manual owner acceptance
 
@@ -212,4 +264,4 @@ Marcio types each line separately on the physical keyboard, presses RETURN, read
     PRINT PDL(2)
     PRINT PDL(3)
 
-Arithmetic must return 5. All paddle readings must be numeric 0–255 and match the simulated reference of the same image and clock profile within an explained quantization tolerance; repeat readings (separate lines) and record actuals. PDL0 and PDL1 should agree, PDL2 highest, PDL3 lowest. The acceptance record must include raw settings and actual BASIC results without falsely claiming direct equality. Test editing a line using BACKSPACE and RETURN before final readings. No hard-coded response values are permitted.
+Arithmetic must return 5. All paddle readings must be numeric 0–255 and match the simulated reference of the same image and clock profile within an explained quantization tolerance; repeat readings (separate lines) and record actuals. With no controller connected, all four PDL readings should agree within measurement tolerance. The acceptance record must include raw settings and actual BASIC results without falsely claiming direct equality. Test editing a line using BACKSPACE and RETURN before final readings. No hard-coded response values are permitted.

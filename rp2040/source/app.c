@@ -45,7 +45,7 @@ void app_init(firmware_app_t *app, spi_bus_t bus, rom_image_t image,
     *app = (firmware_app_t){.spi = bus, .uart_read = uart_read, .uart_ctx = uart_ctx};
     iomem_init(&app->iomem, image);
     hid_input_init(&app->hid);
-    app->sent_input[0] = app->sent_input[1] = 128;
+    for (unsigned i = 0; i < 4; ++i) app->sent_input[i] = 128;
 }
 
 static app_fault_t event_fault(iomem_event_t event)
@@ -64,7 +64,7 @@ static bool reset_conflict(const firmware_app_t *app, uint64_t now_us)
 {
     return app->hid.reset != INPUT_RESET_NONE || app->reset_until ||
         now_us < app->cold_until || (hid_input_buttons(&app->hid) & 3u) ||
-        (app->sent_input[2] & 3u);
+        (app->sent_input[4] & 3u);
 }
 
 bool app_request_cpu_reset(firmware_app_t *app, uint64_t now_us)
@@ -103,11 +103,12 @@ static void service_input(firmware_app_t *app, uint64_t now_us)
     uint8_t buttons = hid_input_buttons(&app->hid);
     if (app->hid.reset == INPUT_RESET_COLD || now_us < app->cold_until)
         buttons |= 1;
-    const uint8_t values[] = {app->hid.paddle[0], app->hid.paddle[1], buttons};
-    const uint8_t selectors[] = {SPI_PDL0, SPI_PDL1, SPI_BUTTONS};
+    const uint8_t values[] = {app->hid.paddle[0], app->hid.paddle[1],
+                              app->hid.paddle[2], app->hid.paddle[3], buttons};
+    const uint8_t selectors[] = {SPI_PDL0, SPI_PDL1, SPI_PDL2, SPI_PDL3, SPI_BUTTONS};
 
     // Publish a changed physical key level even when the Apple strobe is
-    // still pending. Prioritize this over queued keycodes and mouse traffic.
+    // still pending. Prioritize this over queued keycodes and gamepad traffic.
     const bool akd = hid_input_any_key_down(&app->hid);
     if (akd != app->sent_akd) {
         if (!transfer(app, SPI_KEYBOARD_AKD, akd ? 1 : 0, &reply))
@@ -119,10 +120,10 @@ static void service_input(firmware_app_t *app, uint64_t now_us)
 
     if (app->hid.reset != INPUT_RESET_NONE) {
         // Force SW0 before resetting, even if AltL was released quickly.
-        if (app->sent_input[2] != buttons) {
+        if (app->sent_input[4] != buttons) {
             if (!transfer(app, SPI_BUTTONS, buttons, &reply))
                 fault(app, APP_FAULT_WIRE);
-            else app->sent_input[2] = buttons;
+            else app->sent_input[4] = buttons;
             return;
         }
         if (!issue_cpu_reset(app, now_us))
@@ -140,9 +141,9 @@ static void service_input(firmware_app_t *app, uint64_t now_us)
         return;
     }
 
-    for (unsigned n = 0; n < 4; ++n) {
-        const unsigned i = (app->input_cursor + n) % 4;
-        if (i < 3) {
+    for (unsigned n = 0; n < 6; ++n) {
+        const unsigned i = (app->input_cursor + n) % 6;
+        if (i < 5) {
             if (values[i] == app->sent_input[i]) continue;
             if (!transfer(app, selectors[i], values[i], &reply))
                 fault(app, APP_FAULT_WIRE);
@@ -155,7 +156,7 @@ static void service_input(firmware_app_t *app, uint64_t now_us)
                 fault(app, APP_FAULT_PENDING);
             else app->keyboard.in_flight = true;
         }
-        app->input_cursor = (uint8_t)((i + 1) % 4);
+        app->input_cursor = (uint8_t)((i + 1) % 6);
         return;
     }
 }
@@ -240,7 +241,9 @@ void app_step(firmware_app_t *app, uint64_t now_us)
                 app->remote_reset == APP_REMOTE_RESET_PENDING ||
                 app->sent_akd != hid_input_any_key_down(&app->hid) ||
                 app->sent_input[0] != app->hid.paddle[0] ||
-                app->sent_input[1] != app->hid.paddle[1] || app->sent_input[2] != buttons;
+                app->sent_input[1] != app->hid.paddle[1] ||
+                app->sent_input[2] != app->hid.paddle[2] ||
+                app->sent_input[3] != app->hid.paddle[3] || app->sent_input[4] != buttons;
         } else if (d->last_flags & SPI_FLAG_KEY)
             fault(app, APP_FAULT_RESTART);
     }

@@ -9,11 +9,18 @@
 ProDOS ROM in the same envelope. The Apple CPU accesses SD directly through
 the FPGA; the RP2040 still does not serve disk requests.
 
+**USB hub/gamepad follow-up (E1–E4):** see [native USB input](04-keyboard-paddles.md#native-usb-input)
+for the current USB host, F310 and mouse-report design. The original fixed
+paddle values below are historical; the current firmware initializes all
+four to 128 and updates them from the gamepad. The existing FPGA ABI is
+unchanged. The native callback and service tests are separate from hardware
+acceptance.
+
 ## 1. Objective
 
 Make the QMTECH Cyclone V Apple IIe boot from its own FPGA bootstrap PROM, obtain the Apple IIe system ROM from the RP2040 via the existing SPI/IOMEM protocol, execute the downloaded Apple ROM, and reach an interactive Applesoft BASIC prompt on the VGA monitor. Marcio must be able to type BASIC commands on the physical USB keyboard attached to the Hobbytronics USB host and obtain the four paddle readings himself.
 
-Initial firmware paddle settings are PDL0=128, PDL1=128, PDL2=200, PDL3=100. These are exact register settings, not a guarantee that the original ROM's time-counting PDL() routine returns the same numbers. Record the reference BASIC results in simulation before the hardware test (see document 04).
+Original baseline firmware paddle settings were PDL0=128, PDL1=128, PDL2=200, PDL3=100. These are exact register settings, not a guarantee that the original ROM's time-counting PDL() routine returns the same numbers. Record the reference BASIC results in simulation before the hardware test (see document 04).
 
 No slot 7 firmware, HDD command handlers, disk image, SD, Ethernet, mouse, RTC, Apple interrupt support, TinyUSB, multicore startup or TimaOS in this milestone. The startup follow-up adds GPIO3 FPGA reset and 2 MHz SPI on PIO1; optional GPIO18 keyboard RX stays on PIO0. Nothing in the ROM stream may require slot 7 to boot. Other external slots also start empty; future slots are gathered by the host tooling without changing the boot envelope.
 

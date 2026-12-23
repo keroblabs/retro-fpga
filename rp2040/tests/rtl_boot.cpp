@@ -23,7 +23,7 @@ constexpr unsigned BOOT_BASE = 0xfee0;
 constexpr rom_image_t image{boot_download_v1, BOOT_DOWNLOAD_V1_LENGTH,
                             BOOT_DOWNLOAD_V1_CRC32, BOOT_DOWNLOAD_V1_SOURCE_ID};
 constexpr std::array<uint8_t, 6> handoff{0x9c, 0x46, 0xc0, 0x6c, 0xfc, 0xff};
-constexpr std::array<uint8_t, 5> pads{128, 128, 200, 100, 0};
+constexpr std::array<uint8_t, 5> pads{128, 128, 128, 128, 0};
 constexpr std::array<uint8_t, 5> pad_selectors{3, 4, 6, 7, 8};
 
 struct Hardware {
@@ -466,7 +466,7 @@ void basic()
             else readings[n] = v;
         }
     }
-    h.check(readings == std::array<int, 4>{151, 151, 236, 118}, "BASIC paddle reference readings");
+    h.check(readings == std::array<int, 4>{151, 151, 151, 151}, "BASIC paddle reference readings");
     std::cout << "BASIC: PRINT 2+3 = 5; PDL(0..3) =";
     for (int v : readings) std::cout << ' ' << v;
     std::cout << " (two readings per channel)\n";

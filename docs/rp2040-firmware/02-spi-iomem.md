@@ -44,8 +44,8 @@ The 19 clocks/frame plus guards take about 10.5 µs at 2 MHz before CPU/FIFO ove
 | 3 | 03 | PDL0 | boot default 128; dynamic 0–255 |
 | 4 | 04 | PDL1 | boot default 128; dynamic 0–255 |
 | 5 | 05 | NONE | status-only, non-destructive poll |
-| 6 | 06 | PDL2 | fixed 200 / C8 hex |
-| 7 | 07 | PDL3 | fixed 100 / 64 hex |
+| 6 | 06 | PDL2 | boot default 128; dynamic 0–255 |
+| 7 | 07 | PDL3 | boot default 128; dynamic 0–255 |
 | 8 | 08 | Buttons | bit 0 SW0, bit 1 SW1, bit 2 SW2; boot default 00 |
 | 9–13 | 09–0D | DMA staging/control | unused, prohibited in this firmware |
 | 14 | 0E | reserved | unused |

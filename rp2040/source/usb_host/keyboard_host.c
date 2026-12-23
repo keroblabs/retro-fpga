@@ -11,6 +11,9 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
+#ifdef RETRO_USB_HOST_NATIVE_TEST
+#include "usb_host_mock.h"
+#else
 #include "hardware/address_mapped.h"
 #include "hardware/gpio.h"
 #include "hardware/structs/timer.h"
@@ -22,6 +25,8 @@
 #include "pico/stdlib.h"
 #include "tusb.h"
 #include "host/hcd.h"
+#endif
+#include "f310.h"
 #ifdef RETRO_USB_HOST_INTEGRATED
 #include "keyboard_host.h"
 static firmware_app_t *service;
@@ -40,11 +45,11 @@ static bool input_enabled(void) {
 #define RETRY_MS 10u
 
 enum usb_test_stage {
-    USB_WAITING = 0, USB_ENUMERATING, USB_ERROR, USB_KEYBOARD_MOUNTED, USB_REPORT_RECEIVED
+    USB_WAITING = 0, USB_ENUMERATING, USB_ERROR, USB_HID_MOUNTED, USB_REPORT_RECEIVED
 };
 
-/* Read with SWD/GDB: symbol usb_host_diag. Only attach/remove counters and
- * attached are written from the event hook (potentially in IRQ context).
+/* Read with SWD/GDB: symbol usb_host_diag. Only attach/remove counters
+ * are written from the event hook (potentially in IRQ context).
  * report_seq is odd during snapshot update, even when complete. */
 volatile struct {
     uint32_t stage, initialized, attached, attach_count, detach_count;
@@ -57,6 +62,12 @@ volatile struct {
     uint32_t last_vid, last_pid;
     uint8_t last_report[64];
     uint8_t modifiers, keys[6];
+    uint32_t active_devices, active_keyboards, active_mice, active_gamepads;
+    uint32_t mouse_reports, gamepad_reports, gamepad_mounts;
+    uint8_t mouse_dev, mouse_instance, mouse_buttons;
+    int8_t mouse_x, mouse_y, mouse_wheel;
+    uint8_t gamepad_dev, gamepad_instance, gamepad_axes[4], gamepad_hat;
+    uint16_t gamepad_buttons;
 } usb_host_diag;
 
 #ifndef RETRO_USB_HOST_INTEGRATED
@@ -160,14 +171,18 @@ static void log_modifiers(uint8_t mods)
 
 #endif
 
+typedef enum { KIND_KEYBOARD, KIND_MOUSE, KIND_F310 } hid_kind_t;
 typedef struct {
-    bool valid, poll_pending, len_warned, seen_report;
+    bool valid, configured, poll_pending, len_warned, seen_report;
     uint8_t dev_addr, instance, protocol;
+    hid_kind_t kind;
     uint32_t retry_at;
     hid_keyboard_report_t prev;
+    uint8_t mouse_buttons;
+    f310_report_t gamepad;
 } hid_slot_t;
 static hid_slot_t slots[HID_STATE_MAX];
-static uint8_t configured_addr;
+static bool configured[CFG_TUH_DEVICE_MAX + 1];
 
 static hid_slot_t *slot_find(uint8_t dev_addr, uint8_t instance)
 {
@@ -177,7 +192,7 @@ static hid_slot_t *slot_find(uint8_t dev_addr, uint8_t instance)
     return NULL;
 }
 
-static hid_slot_t *slot_claim(uint8_t dev_addr, uint8_t instance, uint8_t protocol)
+static hid_slot_t *slot_claim(uint8_t dev_addr, uint8_t instance, uint8_t protocol, hid_kind_t kind)
 {
     hid_slot_t *s = slot_find(dev_addr, instance);
     if (!s) {
@@ -190,6 +205,7 @@ static hid_slot_t *slot_claim(uint8_t dev_addr, uint8_t instance, uint8_t protoc
     s->dev_addr = dev_addr;
     s->instance = instance;
     s->protocol = protocol;
+    s->kind = kind;
     return s;
 }
 
@@ -209,6 +225,7 @@ void tusb_time_delay_ms_api(uint32_t ms)
 
 static void request_poll(hid_slot_t *s)
 {
+    if (!s->configured) return;
     if (tuh_hid_receive_report(s->dev_addr, s->instance)) {
         usb_host_diag.poll_requests++;
         if (!s->seen_report && usb_host_diag.poll_requests == 1)
@@ -236,54 +253,150 @@ static void retry_pending_polls(void)
             request_poll(&slots[i]);
 }
 
-/* TinyUSB 0.18 event hook: no logging or stack calls from IRQ context.
- * Direct root-port devices only; hubs are deliberately disabled. */
+/* The event hook sees both root and downstream events; never treat a
+ * downstream removal as root disconnect. No stack calls in IRQ context. */
 void tuh_event_hook_cb(uint8_t rhport, uint32_t eventid, bool in_isr)
 {
     (void)in_isr;
     if (rhport != 0) return;
     if (eventid == HCD_EVENT_DEVICE_ATTACH) {
-        usb_host_diag.attached = 1;
         usb_host_diag.attach_count++;
     } else if (eventid == HCD_EVENT_DEVICE_REMOVE) {
-        usb_host_diag.attached = 0;
         usb_host_diag.detach_count++;
+    }
+}
+
+// Recompute input ownership from the mounted interfaces. A receiver's mouse
+// interface and a standalone mouse can coexist; unplugging either cannot
+// release the other device's buttons. The first reporting gamepad owns axes.
+static void publish_keyboard(void)
+{
+    uint8_t mods = 0, keys[6] = {0};
+    unsigned count = 0;
+    for (unsigned i = 0; i < HID_STATE_MAX; ++i) {
+        const hid_slot_t *s = &slots[i];
+        if (!s->valid || !s->configured || s->kind != KIND_KEYBOARD) continue;
+        mods |= s->prev.modifier;
+        for (unsigned k = 0; k < 6; ++k) {
+            const uint8_t key = s->prev.keycode[k];
+            bool duplicate = false;
+            for (unsigned j = 0; j < count; ++j) duplicate |= keys[j] == key;
+            if (key && !duplicate && count < sizeof(keys)) keys[count++] = key;
+        }
+    }
+    usb_host_diag.modifiers = mods;
+    for (unsigned i = 0; i < sizeof(keys); ++i) usb_host_diag.keys[i] = keys[i];
+#ifdef RETRO_USB_HOST_INTEGRATED
+    if (service)
+        hid_input_keyboard(&service->hid, &service->keyboard, mods, keys,
+                           time_us_64(), input_enabled());
+#endif
+}
+
+static void publish_mouse(const hid_slot_t *source, int8_t x, int8_t y, int8_t wheel)
+{
+    uint8_t buttons = 0;
+    for (unsigned i = 0; i < HID_STATE_MAX; ++i)
+        if (slots[i].valid && slots[i].configured && slots[i].kind == KIND_MOUSE)
+            buttons |= slots[i].mouse_buttons;
+    usb_host_diag.mouse_buttons = buttons;
+    usb_host_diag.mouse_dev = source ? source->dev_addr : 0;
+    usb_host_diag.mouse_instance = source ? source->instance : 0;
+    usb_host_diag.mouse_x = x;
+    usb_host_diag.mouse_y = y;
+    usb_host_diag.mouse_wheel = wheel;
+#ifdef RETRO_USB_HOST_INTEGRATED
+    if (service) hid_input_mouse(&service->hid, buttons, x, y, wheel);
+#endif
+}
+
+static void publish_gamepad(void)
+{
+    const hid_slot_t *owner = NULL;
+    // Keep the currently selected controller while it is present.
+    for (unsigned i = 0; i < HID_STATE_MAX; ++i) {
+        const hid_slot_t *s = &slots[i];
+        if (!s->valid || !s->configured || s->kind != KIND_F310 || !s->seen_report) continue;
+        if (!owner) owner = s;
+        if (s->dev_addr == usb_host_diag.gamepad_dev &&
+            s->instance == usb_host_diag.gamepad_instance) { owner = s; break; }
+    }
+    const f310_report_t neutral = {.x = 128, .y = 128, .rx = 128, .ry = 128, .hat = 8};
+    const f310_report_t *g = owner ? &owner->gamepad : &neutral;
+    usb_host_diag.gamepad_dev = owner ? owner->dev_addr : 0;
+    usb_host_diag.gamepad_instance = owner ? owner->instance : 0;
+    usb_host_diag.gamepad_axes[0] = g->rx;
+    usb_host_diag.gamepad_axes[1] = g->ry;
+    usb_host_diag.gamepad_axes[2] = g->x;
+    usb_host_diag.gamepad_axes[3] = g->y;
+    usb_host_diag.gamepad_hat = g->hat;
+    usb_host_diag.gamepad_buttons = g->buttons;
+#ifdef RETRO_USB_HOST_INTEGRATED
+    if (service) {
+        if (owner) hid_input_gamepad(&service->hid, g);
+        else hid_input_gamepad_removed(&service->hid);
+    }
+#endif
+}
+
+static void refresh_counts(void)
+{
+    usb_host_diag.active_devices = 0;
+    usb_host_diag.active_keyboards = usb_host_diag.active_mice = usb_host_diag.active_gamepads = 0;
+    for (unsigned i = 1; i <= CFG_TUH_DEVICE_MAX; ++i)
+        if (configured[i]) ++usb_host_diag.active_devices;
+    for (unsigned i = 0; i < HID_STATE_MAX; ++i) {
+        if (!slots[i].valid || !slots[i].configured) continue;
+        switch (slots[i].kind) {
+        case KIND_KEYBOARD: ++usb_host_diag.active_keyboards; break;
+        case KIND_MOUSE: ++usb_host_diag.active_mice; break;
+        case KIND_F310: ++usb_host_diag.active_gamepads; break;
+        }
+    }
+}
+
+static void slot_remove(hid_slot_t *s)
+{
+    hid_kind_t kind = s->kind;
+    memset(s, 0, sizeof(*s));
+    switch (kind) {
+    case KIND_KEYBOARD: publish_keyboard(); break;
+    case KIND_MOUSE: publish_mouse(NULL, 0, 0, 0); break;
+    case KIND_F310: publish_gamepad(); break;
     }
 }
 
 void tuh_mount_cb(uint8_t dev_addr)
 {
+    if (!dev_addr || dev_addr > CFG_TUH_DEVICE_MAX) return;
     usb_host_diag.device_mounts++;
-    configured_addr = dev_addr;
+    configured[dev_addr] = true;
     log_line("[USB] configured dev=%u", dev_addr);
-    /* Start interrupt polling only after all interfaces are configured. */
+    /* Start interrupt polling only after this device's interfaces configure. */
     for (unsigned i = 0; i < HID_STATE_MAX; ++i)
-        if (slots[i].valid && slots[i].dev_addr == dev_addr)
+        if (slots[i].valid && slots[i].dev_addr == dev_addr) {
+            slots[i].configured = true;
             request_poll(&slots[i]);
+        }
+    refresh_counts();
 }
 
 void tuh_umount_cb(uint8_t dev_addr)
 {
-    if (configured_addr == dev_addr) configured_addr = 0;
-#ifdef RETRO_USB_HOST_INTEGRATED
-    if (service) {
-        hid_input_keyboard_removed(&service->hid);
-        hid_input_mouse_removed(&service->hid);
-    }
-#endif
+    if (!dev_addr || dev_addr > CFG_TUH_DEVICE_MAX) return;
+    configured[dev_addr] = false;
+    // TinyUSB calls this before class-driver unmount, including recursive
+    // removals when the hub goes away. Clear only this address, once.
     for (unsigned i = 0; i < HID_STATE_MAX; ++i)
         if (slots[i].valid && slots[i].dev_addr == dev_addr)
-            memset(&slots[i], 0, sizeof(slots[i]));
-    usb_host_diag.modifiers = 0;
-    for (unsigned i = 0; i < 6; ++i) usb_host_diag.keys[i] = 0;
+            slot_remove(&slots[i]);
+    refresh_counts();
     log_line("[USB] removed dev=%u", dev_addr);
 }
 
 void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t instance,
                       uint8_t const *desc_report, uint16_t desc_len)
 {
-    (void)desc_report;
-    (void)desc_len;
     uint8_t protocol = tuh_hid_interface_protocol(dev_addr, instance);
     uint16_t vid = 0, pid = 0;
     tuh_vid_pid_get(dev_addr, &vid, &pid);
@@ -292,41 +405,37 @@ void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t instance,
     usb_host_diag.hid_mounts++;
     log_line("[HID] mounted dev=%u iface=%u VID:%04X PID:%04X protocol=%u",
              dev_addr, instance, vid, pid, protocol);
-    if ((protocol != HID_ITF_PROTOCOL_KEYBOARD) && (protocol != HID_ITF_PROTOCOL_MOUSE)) {
-        log_line("[HID] unknown interface not polled in this test");
+    if (!dev_addr || dev_addr > CFG_TUH_DEVICE_MAX) return;
+    hid_kind_t kind;
+    if (protocol == HID_ITF_PROTOCOL_KEYBOARD) kind = KIND_KEYBOARD;
+    else if (protocol == HID_ITF_PROTOCOL_MOUSE) kind = KIND_MOUSE;
+    else if (vid == F310_VID && pid == F310_PID &&
+             f310_descriptor_matches(desc_report, desc_len)) kind = KIND_F310;
+    else {
+        log_line("[HID] unsupported interface/descriptor, not polled");
         return;
     }
-#ifdef RETRO_USB_HOST_INTEGRATED
-    for (unsigned i = 0; i < HID_STATE_MAX; ++i)
-        if (slots[i].valid && slots[i].protocol == protocol) return;
-#endif
-    hid_slot_t *s = slot_claim(dev_addr, instance, protocol);
+    hid_slot_t *s = slot_claim(dev_addr, instance, protocol, kind);
     if (!s) {
         log_line("[HID] state table full");
         return;
     }
-    if (protocol == HID_ITF_PROTOCOL_KEYBOARD) usb_host_diag.keyboard_mounts++;
-    log_line("[HID] protocol mode=%u descriptor length=%u",
-             tuh_hid_get_protocol(dev_addr, instance), desc_len);
-    if (configured_addr == dev_addr) request_poll(s);
+    if (kind == KIND_KEYBOARD) usb_host_diag.keyboard_mounts++;
+    if (kind == KIND_F310) usb_host_diag.gamepad_mounts++;
+    log_line("[HID] kind=%u protocol mode=%u descriptor length=%u",
+             (unsigned)kind, tuh_hid_get_protocol(dev_addr, instance), desc_len);
+    if (configured[dev_addr]) {
+        s->configured = true;
+        request_poll(s);
+    }
+    refresh_counts();
 }
 
 void tuh_hid_umount_cb(uint8_t dev_addr, uint8_t instance)
 {
     hid_slot_t *s = slot_find(dev_addr, instance);
-    if (s) {
-#ifdef RETRO_USB_HOST_INTEGRATED
-        if (service && s->protocol == HID_ITF_PROTOCOL_KEYBOARD)
-            hid_input_keyboard_removed(&service->hid);
-        if (service && s->protocol == HID_ITF_PROTOCOL_MOUSE)
-            hid_input_mouse_removed(&service->hid);
-#endif
-        if (s->protocol == HID_ITF_PROTOCOL_KEYBOARD) {
-            usb_host_diag.modifiers = 0;
-            for (unsigned i = 0; i < 6; ++i) usb_host_diag.keys[i] = 0;
-        }
-        memset(s, 0, sizeof(*s));
-    }
+    if (s) slot_remove(s);
+    refresh_counts();
     usb_host_diag.hid_unmounts++;
     log_line("[HID] unmounted dev=%u iface=%u", dev_addr, instance);
 }
@@ -366,17 +475,19 @@ void tuh_hid_report_received_cb(uint8_t dev_addr, uint8_t instance,
                                 uint8_t const *report, uint16_t len)
 {
     hid_slot_t *s = slot_find(dev_addr, instance);
-    if (!s) return;
+    if (!s || !s->configured) return;
     usb_host_diag.reports++;
     capture_report(dev_addr, instance, s->protocol, report, len);
-    if (!s->seen_report && usb_host_diag.reports <= 4u) {
+#ifndef RETRO_USB_HOST_INTEGRATED
+    if (!s->seen_report && !s->len_warned) {
         char raw[64] = "";
         unsigned n = len < 16u ? len : 16u;
         for (unsigned i = 0; i < n; ++i)
             snprintf(raw + i * 3u, sizeof(raw) - i * 3u, "%02X ", report[i]);
         log_line("[HID] raw report len=%u: %s", len, raw);
     }
-    if (s->protocol == HID_ITF_PROTOCOL_KEYBOARD) {
+#endif
+    if (s->kind == KIND_KEYBOARD) {
         if (len != sizeof(hid_keyboard_report_t)) {
             usb_host_diag.bad_lengths++;
             if (!s->len_warned)
@@ -395,13 +506,7 @@ void tuh_hid_report_received_cb(uint8_t dev_addr, uint8_t instance,
         }
         s->seen_report = true;
         usb_host_diag.keyboard_reports++;
-        usb_host_diag.modifiers = cur.modifier;
-        for (unsigned i = 0; i < 6; ++i) usb_host_diag.keys[i] = cur.keycode[i];
-#ifdef RETRO_USB_HOST_INTEGRATED
-        if (service)
-            hid_input_keyboard(&service->hid, &service->keyboard, cur.modifier,
-                               cur.keycode, time_us_64(), input_enabled());
-#else
+#ifndef RETRO_USB_HOST_INTEGRATED
         for (unsigned i = 0; i < 6; ++i) {
             uint8_t kc = cur.keycode[i];
             if (kc && !find_key_in_report(&s->prev, kc)) {
@@ -417,24 +522,38 @@ void tuh_hid_report_received_cb(uint8_t dev_addr, uint8_t instance,
         log_modifier_diff(s->prev.modifier, cur.modifier);
 #endif
         s->prev = cur;
-    } else {
+        publish_keyboard();
+    } else if (s->kind == KIND_MOUSE) {
         /* Boot mouse minimum is buttons, X, Y. Optional wheel may follow. */
         if (len < 3u) {
             usb_host_diag.bad_lengths++;
             if (!s->len_warned) log_line("[HID] short mouse report %u", len);
             s->len_warned = true;
         } else {
-#ifdef RETRO_USB_HOST_INTEGRATED
             s->seen_report = true;
-            if (service)
-                hid_input_mouse(&service->hid, report[0], (int8_t)report[1],
-                                (int8_t)report[2], time_us_64(), input_enabled());
-#else
-            log_line("[MOUSE] buttons=%02X x=%d y=%d wheel=%d", report[0],
-                     (int8_t)report[1], (int8_t)report[2],
-                     len >= 4u ? (int8_t)report[3] : 0);
-#endif
+            ++usb_host_diag.mouse_reports;
+            s->mouse_buttons = report[0];
+            const int8_t x = (int8_t)report[1], y = (int8_t)report[2];
+            const int8_t wheel = len >= 4u ? (int8_t)report[3] : 0;
+            publish_mouse(s, x, y, wheel);
+            log_line("[MOUSE] dev=%u iface=%u buttons=%02X x=%d y=%d wheel=%d",
+                     dev_addr, instance, report[0], x, y, wheel);
         }
+    } else {
+        f310_report_t g;
+        if (!f310_decode(report, len, &g)) {
+            usb_host_diag.bad_lengths++;
+            if (!s->len_warned) log_line("[F310] unexpected report length %u", len);
+            s->len_warned = true;
+            goto rearm;
+        }
+        ++usb_host_diag.gamepad_reports;
+        s->seen_report = true;
+        s->gamepad = g;
+        publish_gamepad();
+        log_line("[F310] dev=%u PDL=%u,%u,%u,%u hat=%u buttons=%03X LB=%u RB=%u",
+                 dev_addr, g.rx, g.ry, g.x, g.y, g.hat, (unsigned)g.buttons,
+                 (unsigned)!!(g.buttons & 0x10), (unsigned)!!(g.buttons & 0x20));
     }
 rearm:
     request_poll(s);
@@ -453,14 +572,13 @@ static void diagnostic_task(void)
     usb_host_diag.usb_int_ep_ctrl = usb_hw->int_ep_ctrl;
     usb_host_diag.usb_buf_status = usb_hw->buf_status;
     usb_host_diag.usb_intr = usb_hw->intr;
-    if (!configured_addr) return;
     for (unsigned i = 0; i < HID_STATE_MAX; ++i) {
         hid_slot_t *s = &slots[i];
-        if (!s->valid) continue;
+        if (!s->valid || !s->configured) continue;
         bool ready = tuh_hid_receive_ready(s->dev_addr, s->instance);
         #ifdef USB_HOST_TASK_DIAGNOSTIC_LOGGING
-        log_line("[POLL] iface=%u ready=%u requests=%lu reports=%lu fails=%lu frame=%lu",
-                 s->instance, (unsigned)ready,
+        log_line("[POLL] dev=%u iface=%u ready=%u requests=%lu reports=%lu fails=%lu frame=%lu",
+                 s->dev_addr, s->instance, (unsigned)ready,
                  (unsigned long)usb_host_diag.poll_requests,
                  (unsigned long)usb_host_diag.reports,
                  (unsigned long)usb_host_diag.poll_failures,
@@ -485,15 +603,16 @@ static void led_task(void)
         attach_at = now;
         log_line("[USB] device attached");
     }
+    usb_host_diag.attached = usb_host_diag.initialized && hcd_port_connect_status(0);
     uint32_t stage = USB_WAITING;
     if (!usb_host_diag.initialized) {
         stage = USB_ERROR;
     } else if (usb_host_diag.attached) {
         stage = (now - attach_at >= ENUM_TIMEOUT_MS) ? USB_ERROR : USB_ENUMERATING;
         for (unsigned i = 0; i < HID_STATE_MAX; ++i) {
-            if (!slots[i].valid || slots[i].protocol != HID_ITF_PROTOCOL_KEYBOARD) continue;
+            if (!slots[i].valid || !slots[i].configured) continue;
             if (slots[i].seen_report) { stage = USB_REPORT_RECEIVED; break; }
-            stage = USB_KEYBOARD_MOUNTED;
+            stage = USB_HID_MOUNTED;
         }
     }
     if (previous_stage != stage) {
@@ -508,7 +627,7 @@ static void led_task(void)
         case USB_WAITING: on = phase % 200u < 100u; break;
         case USB_ENUMERATING: on = phase % 2000u < 1800u; break;
         case USB_ERROR: on = phase % 2000u < 200u; break;
-        case USB_KEYBOARD_MOUNTED: on = phase % 2000u < 1000u; break;
+        case USB_HID_MOUNTED: on = phase % 2000u < 1000u; break;
         case USB_REPORT_RECEIVED: on = phase % 800u < 400u; break;
     }
     gpio_put(PICO_DEFAULT_LED_PIN, on);
@@ -518,6 +637,7 @@ static void led_task(void)
 void usb_host_start(firmware_app_t *app)
 {
     service = app;
+    publish_gamepad();
     usb_host_diag.timer_dbgpause = timer_hw->dbgpause;
     tusb_rhport_init_t host_init = {.role = TUSB_ROLE_HOST, .speed = TUSB_SPEED_AUTO};
     usb_host_diag.initialized = tusb_init(0, &host_init);
@@ -559,6 +679,7 @@ int main(void)
         .speed = TUSB_SPEED_AUTO
     };
     usb_host_diag.initialized = tusb_init(0, &host_init);
+    publish_gamepad();
     log_line("[USB] native host init=%u", (unsigned)usb_host_diag.initialized);
     while (true) {
         usb_host_diag.loop_count++;

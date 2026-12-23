@@ -285,7 +285,7 @@ static void finish_boot(firmware_app_t *app, fixture_t *f)
     request(f, IOMEM_BOOT_DOWNLOAD);
     steps(app, f, 7);
     CHECK(app->diag.stage == APP_DOWNLOADING && f->replies_count == 0);
-    const uint8_t pads[][2] = {{3, 0x80}, {4, 0x80}, {6, 0xc8}, {7, 0x64}, {8, 0}};
+    const uint8_t pads[][2] = {{3, 0x80}, {4, 0x80}, {6, 0x80}, {7, 0x80}, {8, 0}};
     CHECK(f->pad_count == 5 && memcmp(f->pads, pads, sizeof(pads)) == 0);
     for (unsigned i = 0; i < 2 * sizeof(f->replies) + 10 && app->diag.stage == APP_DOWNLOADING; ++i)
         steps(app, f, 1);
@@ -426,7 +426,7 @@ static void test_hid(void)
     keyboard_t kb = {0};
     hid_input_init(&h);
     uint8_t code;
-    CHECK(h.caps_lock && h.mode == INPUT_PADDLE && h.paddle[0] == 128);
+    CHECK(h.caps_lock && !memcmp(h.paddle, "\x80\x80\x80\x80", 4));
     for (unsigned i = 0; i < 26; ++i) {
         CHECK(hid_apple_key(4 + i, 0, true, &code) && code == 'A' + i);
         CHECK(hid_apple_key(4 + i, 0, false, &code) && code == 'a' + i);
@@ -461,31 +461,36 @@ static void test_hid(void)
     hid_input_keyboard(&h,&kb,0,empty,700003,true);
     hid_input_keyboard(&h,&kb,0,a,700004,true);
     CHECK(kb.count == 3 && kb.queue[2] == 'a');
-    hid_input_mouse(&h,1,-128,127,700005,true);
-    CHECK(h.paddle[0] == 0 && h.paddle[1] == 255);
-    hid_input_mouse(&h,1,-1,10,700006,true);
-    CHECK(h.paddle[0] == 0 && h.paddle[1] == 255);
+    // Mouse reports remain independent of the four game-port axes/switches.
+    hid_input_mouse(&h,1,-128,127,-1);
+    CHECK(h.mouse_buttons == 1 && h.mouse_x == -128 && h.mouse_y == 127 && h.mouse_wheel == -1);
+    CHECK(!memcmp(h.paddle, "\x80\x80\x80\x80", 4) && !hid_input_buttons(&h));
+    // F310 descriptor: X,Y,Z,Rz; hat and buttons; two vendor bytes.
+    const uint8_t raw[8] = {255,0,0,255,0xf8,0x01,0xaa,0x55};
+    f310_report_t g;
+    CHECK(f310_decode(raw,sizeof(raw),&g));
+    CHECK(g.x == 255 && g.y == 0 && g.rx == 0 && g.ry == 255);
+    CHECK(g.hat == 8 && g.buttons == 0x1f);
+    CHECK(!f310_decode(raw,7,&g) && !f310_decode(raw,9,&g) && !f310_decode(NULL,8,&g));
+    hid_input_gamepad(&h,&g);
+    CHECK(!memcmp(h.paddle, "\x00\xff\xff\x00", 4) && hid_input_buttons(&h) == 1);
     hid_input_keyboard(&h,&kb,0x40,empty,700007,true);
     CHECK(hid_input_buttons(&h) == 3 && !hid_input_any_key_down(&h));
     hid_input_mouse_removed(&h);
-    CHECK(hid_input_buttons(&h) == 2);
+    CHECK(!h.mouse_buttons && hid_input_buttons(&h) == 3);
+    hid_input_gamepad_removed(&h);
+    CHECK(hid_input_buttons(&h) == 2 && !memcmp(h.paddle, "\x80\x80\x80\x80", 4));
+    g.buttons = 0x20; // RB, independent of keyboard Alt
+    hid_input_gamepad(&h,&g);
     hid_input_keyboard_removed(&h);
-    CHECK(hid_input_buttons(&h) == 0);
-    hid_input_keyboard(&h,&kb,8,j,700008,true);
-    CHECK(h.mode == INPUT_JOYSTICK && h.paddle[0] == 128 && kb.count == 3 && !hid_input_any_key_down(&h));
-    hid_input_mouse(&h,0,-11,11,700009,true);
-    CHECK(h.paddle[0] == 0 && h.paddle[1] == 255);
-    hid_input_mouse(&h,0,2,-2,700010,true);
-    CHECK(h.paddle[0] == 152 && h.paddle[1] == 104);
+    CHECK(hid_input_buttons(&h) == 2);
     hid_input_tick(&h,&kb,750010,true);
-    CHECK(h.paddle[0] == 128 && h.paddle[1] == 128);
-    hid_input_keyboard(&h,&kb,8,p,750011,true);
-    CHECK(h.mode == INPUT_PADDLE);
-    hid_input_mouse(&h,0,20,-20,750012,true);
-    CHECK(h.paddle[0] == 148 && h.paddle[1] == 108);
-    hid_input_keyboard(&h,&kb,8,empty,750013,true);
-    hid_input_keyboard(&h,&kb,8,p,750014,true);
-    CHECK(h.paddle[0] == 128 && h.paddle[1] == 128);
+    CHECK(!memcmp(h.paddle, "\x00\xff\xff\x00", 4)); // no idle centering
+    hid_input_keyboard(&h,&kb,8,j,750011,true);
+    CHECK(!memcmp(h.paddle, "\x00\xff\xff\x00", 4) && kb.count == 3);
+    hid_input_keyboard(&h,&kb,8,p,750012,true);
+    CHECK(!memcmp(h.paddle, "\x00\xff\xff\x00", 4) && kb.count == 3);
+    hid_input_gamepad_removed(&h);
     hid_input_keyboard(&h,&kb,12,r,750015,true);
     CHECK(h.reset == INPUT_RESET_COLD && kb.count == 3);
 
@@ -493,28 +498,34 @@ static void test_hid(void)
     fixture_t f;
     app_start(&app,&f,image());
     finish_boot(&app,&f);
-    hid_input_mouse(&app.hid,1,5,-5,f.now/1000,true);
+    hid_input_mouse(&app.hid,1,5,-5,0);
+    g = (f310_report_t){.x=42,.y=255,.rx=0,.ry=123,.buttons=0x10};
+    hid_input_gamepad(&app.hid,&g);
     hid_input_keyboard(&app.hid,&app.keyboard,0x40,a,f.now/1000,true);
-    steps(&app,&f,10);
+    steps(&app,&f,14);
     CHECK(f.akd && f.akd_count == 1);
-    CHECK(f.pad_count == 8 && f.key_count == 1 && f.key_data[0] == 'A');
-    CHECK(f.pads[5][0] == SPI_PDL0 && f.pads[5][1] == 133);
-    CHECK(f.pads[6][0] == SPI_PDL1 && f.pads[6][1] == 123);
-    CHECK(f.pads[7][0] == SPI_BUTTONS && f.pads[7][1] == 3);
-    // Mouse/Alt release comes through even while Apple has not consumed A.
+    CHECK(f.pad_count == 10 && f.key_count == 1 && f.key_data[0] == 'A');
+    const uint8_t changed[][2] = {{SPI_PDL0,0},{SPI_PDL1,123},{SPI_PDL2,42},{SPI_PDL3,255},{SPI_BUTTONS,3}};
+    CHECK(!memcmp(f.pads+5,changed,sizeof(changed)));
+    // Mouse unplug has no game-port effect. Gamepad release must not
+    // release keyboard Alt, even while the Apple strobe is pending.
     hid_input_mouse_removed(&app.hid);
+    hid_input_gamepad_removed(&app.hid);
+    steps(&app,&f,12);
+    const uint8_t neutral[][2] = {{SPI_PDL0,128},{SPI_PDL1,128},{SPI_PDL2,128},{SPI_PDL3,128},{SPI_BUTTONS,2}};
+    CHECK(f.pad_count == 15 && !memcmp(f.pads+10,neutral,sizeof(neutral)));
     hid_input_keyboard_removed(&app.hid);
     steps(&app,&f,4);
-    CHECK(f.pads[8][0] == SPI_BUTTONS && f.pads[8][1] == 0);
+    CHECK(f.pads[15][0] == SPI_BUTTONS && f.pads[15][1] == 0);
     CHECK(!f.akd && f.akd_count == 2 && f.key);
     hid_input_keyboard(&app.hid,&app.keyboard,12,r,f.now/1000,true);
     hid_input_keyboard(&app.hid,&app.keyboard,0,empty,f.now/1000,true);
     steps(&app,&f,6);
     CHECK(f.reset_count == 1 && app.reset_until && app.cold_until && !app.keyboard.count);
-    CHECK(f.pads[9][0] == SPI_BUTTONS && f.pads[9][1] == 1);
+    CHECK(f.pads[16][0] == SPI_BUTTONS && f.pads[16][1] == 1);
     f.now = (app.cold_until + 1) * 1000;
     steps(&app,&f,4);
-    CHECK(f.pads[10][0] == SPI_BUTTONS && f.pads[10][1] == 0);
+    CHECK(f.pads[17][0] == SPI_BUTTONS && f.pads[17][1] == 0);
     hid_input_keyboard(&app.hid,&app.keyboard,8,r,f.now/1000,true);
     steps(&app,&f,4);
     CHECK(f.reset_count == 2 && app.diag.stage == APP_DOWNLOAD_COMPLETE);
@@ -584,10 +595,10 @@ static void test_remote_reset(void)
     CHECK(app.diag.stage==APP_DOWNLOAD_COMPLETE && app.diag.boot_attempts==boots);
     CHECK(!app.cold_until && f.reset_count==1);
 
-    // SW0/SW1 physical buttons, including mouse, must not affect remote reset.
-    app.hid.mouse_buttons=1;
+    // SW0/SW1 physical buttons, including gamepad, must not affect remote reset.
+    app.hid.gamepad_buttons=1;
     CHECK(!app_request_cpu_reset(&app,f.now/1000));
-    app.hid.mouse_buttons=0;
+    app.hid.gamepad_buttons=0;
     app.hid.modifiers=HID_ALT_RIGHT;
     CHECK(!app_request_cpu_reset(&app,f.now/1000));
     app.hid.modifiers=0;

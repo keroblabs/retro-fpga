@@ -36,7 +36,7 @@ Warnings clean; enable address/undefined-behavior sanitizers on native tests whe
 | Timeout/reset | Idle no timeout; independent fake-time advance, delayed byte boundary, mid-frame or partial boot fault, no auto replay, coordinated restart begins from first byte |
 | ROM | Generated array/manifest CRC and sizes; cursor emits each byte once, final END once, no OOB access |
 | Keyboard | ASCII/case, CR/LF, BS, ordinary punctuation, unsupported sequences, ring wrap/full/error count, no write while latch pending, no duplicate key, idle keyboard backpressure not IOMEM timeout |
-| Paddles | Exact ordered selectors 3/4/6/7 -> 80/80/C8/64; selector 8 -> 00; no selector 9–16 transactions |
+| Paddles | Exact ordered selectors 3/4/6/7 -> 80/80/80/80 (E1–E4; original baseline 80/80/C8/64); selector 8 -> 00; no selector 9–16 transactions |
 
 ## Gate C — Real RTL and actual production firmware in simulation (before hardware)
 

@@ -50,6 +50,13 @@ foreach(case wire mailbox boot faults keyboard hid akd remote_reset clock)
     add_test(NAME firmware.native_${case} COMMAND firmware_unit ${case})
 endforeach()
 
+# Exercise the production host callbacks with native TinyUSB/hardware stubs.
+add_executable(usb_host_unit test_usb_host.c)
+target_include_directories(usb_host_unit PRIVATE . ../source/usb_host)
+target_link_libraries(usb_host_unit PRIVATE rp2040_service)
+target_compile_options(usb_host_unit PRIVATE -Wall -Wextra -Wpedantic)
+add_test(NAME firmware.usb_host_callbacks COMMAND usb_host_unit)
+
 if(RP2040_TEST_SANITIZERS AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND UNIX)
     include(CheckCSourceCompiles)
     set(CMAKE_REQUIRED_FLAGS "-fsanitize=address,undefined")

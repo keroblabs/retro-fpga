@@ -55,9 +55,9 @@ int main(void)
     app.remote_reset=APP_REMOTE_RESET_DONE;
     console_poll(&c,&ctx); expect("guard elapsed");
     CHECK(!c.waiting_reset);
-    app.hid.mouse_buttons=1;
+    app.hid.gamepad_buttons=1;
     feed("reset\n"); expect("unavailable");
-    app.hid.mouse_buttons=0;
+    app.hid.gamepad_buttons=0;
     feed("reset\n"); expect("requested");
     app.remote_reset=APP_REMOTE_RESET_FAILED;
     console_poll(&c,&ctx); expect("failed or timed out");

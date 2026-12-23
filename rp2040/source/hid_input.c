@@ -3,7 +3,7 @@
 
 void hid_input_init(hid_input_t *in)
 {
-    *in = (hid_input_t){.caps_lock = true, .paddle = {128, 128}};
+    *in = (hid_input_t){.caps_lock = true, .paddle = {128, 128, 128, 128}};
 }
 
 // USB boot keyboard usage IDs, US/Apple ANSI layout. Apple Caps Lock
@@ -80,14 +80,6 @@ void hid_input_keyboard(hid_input_t *in, keyboard_t *queue, uint8_t mods,
         if (!enabled) { ++queue->suppressed; continue; }
         if (mods & HID_GUI_MASK) {
             switch (key) {
-            case 0x0d: // Win+J
-                in->mode = INPUT_JOYSTICK;
-                in->paddle[0] = in->paddle[1] = 128;
-                break;
-            case 0x13: // Win+P; center even when already in paddle mode
-                in->mode = INPUT_PADDLE;
-                in->paddle[0] = in->paddle[1] = 128;
-                break;
             case 0x15: // Win+R / Win+Left Alt+R
                 in->reset = mods & HID_ALT_LEFT ? INPUT_RESET_COLD : INPUT_RESET_CPU;
                 in->repeat_key = 0;
@@ -109,28 +101,34 @@ void hid_input_keyboard(hid_input_t *in, keyboard_t *queue, uint8_t mods,
     memcpy(in->keys, keys, sizeof(in->keys));
 }
 
-static uint8_t clamp(int value)
+// Mouse input stays independent of the Apple game port. Keep the last
+// relative report for diagnostics/future mouse-card transport.
+void hid_input_mouse(hid_input_t *in, uint8_t buttons, int8_t x, int8_t y,
+                     int8_t wheel)
 {
-    return (uint8_t)(value < 0 ? 0 : value > 255 ? 255 : value);
+    in->mouse_buttons = buttons;
+    in->mouse_x = x;
+    in->mouse_y = y;
+    in->mouse_wheel = wheel;
 }
 
-void hid_input_mouse(hid_input_t *in, uint8_t buttons, int8_t x, int8_t y,
-                     uint64_t now, bool enabled)
+void hid_input_gamepad(hid_input_t *in, const f310_report_t *report)
 {
-    in->mouse_buttons = buttons & 3u;
-    if (!enabled) return;
-    const int center_x = in->mode == INPUT_JOYSTICK ? 128 : in->paddle[0];
-    const int center_y = in->mode == INPUT_JOYSTICK ? 128 : in->paddle[1];
-    const int scale = in->mode == INPUT_JOYSTICK ? 12 : 1;
-    in->paddle[0] = clamp(center_x + scale * x);
-    in->paddle[1] = clamp(center_y + scale * y);
-    in->mouse_at = now;
+    in->paddle[0] = report->rx;
+    in->paddle[1] = report->ry;
+    in->paddle[2] = report->x;
+    in->paddle[3] = report->y;
+    in->gamepad_buttons = (uint8_t)((report->buttons >> 4) & 3u);
+}
+
+void hid_input_gamepad_removed(hid_input_t *in)
+{
+    memset(in->paddle, 128, sizeof(in->paddle));
+    in->gamepad_buttons = 0;
 }
 
 void hid_input_tick(hid_input_t *in, keyboard_t *queue, uint64_t now, bool enabled)
 {
-    if (in->mode == INPUT_JOYSTICK && now - in->mouse_at >= HID_MOUSE_IDLE_US)
-        in->paddle[0] = in->paddle[1] = 128;
     if (!enabled) {
         in->repeat_key = 0;
         return;
@@ -153,8 +151,7 @@ void hid_input_keyboard_removed(hid_input_t *in)
 void hid_input_mouse_removed(hid_input_t *in)
 {
     in->mouse_buttons = 0;
-    if (in->mode == INPUT_JOYSTICK)
-        in->paddle[0] = in->paddle[1] = 128;
+    in->mouse_x = in->mouse_y = in->mouse_wheel = 0;
 }
 
 // Modifier-only keys, caps lock and host-only shortcuts do not generate
@@ -173,7 +170,7 @@ bool hid_input_any_key_down(const hid_input_t *in)
 
 uint8_t hid_input_buttons(const hid_input_t *in)
 {
-    return (uint8_t)(in->mouse_buttons |
+    return (uint8_t)(in->gamepad_buttons |
         ((in->modifiers & HID_ALT_LEFT) ? 1u : 0u) |
         ((in->modifiers & HID_ALT_RIGHT) ? 2u : 0u));
 }

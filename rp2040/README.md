@@ -6,9 +6,9 @@ Verilator or Quartus to build.
 TimaOS remains an independent development track; it is not a dependency
 of the FPGA bring-up. `rp2040_bringup` keeps the GPIO25 heartbeat and
 serves the FPGA bootstrap over GPIO4–7. On a coordinated boot it sets
-the paddles to 128, 128, 200, 100, clears the buttons, and streams the
+the paddles to 128, 128, 128, 128, clears the buttons, and streams the
 pinned project Apple ROM with all external slots blank by default. It uses
-native USB keyboard/mouse after the ROM download by default,
+native USB hub/keyboard/mouse/gamepad after the ROM download by default,
 and does not use FPGA DMA or send keyboard input during boot.
 
 See the [firmware design and bring-up guide](../docs/rp2040-firmware/readme.md)
@@ -58,7 +58,7 @@ application. The map and `readelf` output describe the complete SDK and
 application memory footprint.
 
 
-## Integrated Apple IIe USB keyboard and mouse
+## Integrated Apple IIe USB hub, keyboard, mouse and gamepad
 
 Use the branch-matched FPGA bitstream (new SPI CPU-reset selector 17) and
 SRAM firmware. Initialise the TinyUSB submodule in the SDK checkout:
@@ -76,17 +76,24 @@ Use `RP2040_ENABLE_SDCARD_ROM=OFF` and `RP2040_ENABLE_CLOCK_ROM=OFF` for BASIC w
 The normal Ethernet build includes the Slot 4 [Clock Card](../docs/rp2040-firmware/clock-card.md).
 The SD profile requires the existing XA assembler tooling. Keep GPIO3
 as the FPGA hard reset; do not wire a second reset GPIO. The native host
-has external VBUS, one directly connected device (including a composite
-keyboard/mouse receiver), and no hub support. USB-specific UART logging is disabled in the integrated image; the Ethernet branch uses GPIO16 TX for network diagnostics at 115200 baud. The standalone
-USB diagnostic target remains available with its existing UART logs.
+has external VBUS and supports a directly connected HID device or one
+externally powered USB hub (four non-hub device addresses, six HID
+interfaces). The Tecknet receiver and a standalone boot mouse may coexist
+with a Logitech F310 in DirectInput mode (046d:c216). USB-specific UART
+logging is disabled in the integrated image; the Ethernet branch uses GPIO16
+TX for network diagnostics at 115200 baud. The standalone USB diagnostic
+target provides per-device keyboard/mouse/gamepad UART logs and the integrated
+image exposes counters and the last decoded mouse/gamepad state via SWD.
 
-Default input is paddle mode, both axes centered. Caps Lock starts ON
+All four paddles start centered (128) and are driven only by the gamepad.
+LB/RB are SW0/SW1, OR'ed with keyboard left/right Alt. Mouse reports are
+captured independently and no longer drive the game port; Slot 5 mouse-card
+transport is not implemented by this firmware. Caps Lock starts ON
 (software state; no physical Caps Lock LED synchronization).
-Use the US/Apple ANSI mapping; Ctrl letters, arrows and Escape go straight
-into the seven-bit keyboard queue. Shift makes letters uppercase even
-when Caps Lock is off. Win shortcuts never reach the Apple keyboard.
+The existing keyboard layout, Ctrl letters, arrows, Escape, AKD and reset
+shortcuts are unchanged; Win+J/Win+P are retired.
 See [input controls and test procedure](../docs/rp2040-firmware/04-keyboard-paddles.md#native-usb-input)
-for the complete mapping, modes and reset behavior.
+for full mapping and hardware acceptance steps.
 
 ## Ethernet E1–E6 (experimental)
 
@@ -154,17 +161,19 @@ reload the regular bring-up ELF when done.
 | stage | LED pattern | Meaning |
 | --- | --- | --- |
 | 0 | 100 ms ON / 100 ms OFF | host initialized; no device attached |
-| 1 | 1800 ms ON / 200 ms OFF | attach detected; waiting for keyboard enumeration |
-| 2 | 200 ms ON / 1800 ms OFF | host init failed, or no keyboard mounted after 8 s |
-| 3 | 1000 ms ON / 1000 ms OFF | keyboard HID interface mounted; no valid report yet |
-| 4 | 400 ms ON / 400 ms OFF | at least one valid keyboard report received |
+| 1 | 1800 ms ON / 200 ms OFF | attach detected; waiting for supported HID enumeration |
+| 2 | 200 ms ON / 1800 ms OFF | host init failed, or no supported HID mounted after 8 s |
+| 3 | 1000 ms ON / 1000 ms OFF | supported HID interface mounted; no valid report yet |
+| 4 | 400 ms ON / 400 ms OFF | at least one valid HID report received |
 
-On unplug, return to stage 0. Reconnect and retest. Type A, arrows,
+On root unplug, return to stage 0. Unplugging one downstream device must not
+reset the LED to stage 0 while the hub is attached. Reconnect and retest. Type A, arrows,
 and left/right Alt, Shift, Ctrl; compare press and release lines.
 UART logging is bounded/nonblocking and drops complete lines on overflow;
 the SWD counters remain authoritative. Use the unstripped ELF symbol
-`usb_host_diag` to inspect initialization, root attach/detach, device/HID
-mounts, raw report bytes/length, last VID/PID, modifiers, keys, poll retries,
+`usb_host_diag` to inspect initialization, root connection, attach/detach events, device/HID
+mounts, active keyboards/mice/gamepads, raw report bytes/length, last VID/PID,
+modifiers, keys, independent mouse and gamepad snapshots, poll retries,
 and dropped lines. Read the raw snapshot only with matching even
 `report_seq` values before/after it. The LED reports observed test stages,
 not enumeration success for general USB devices. Hardware execution has
