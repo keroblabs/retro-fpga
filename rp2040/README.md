@@ -117,8 +117,10 @@ same SDK project. It replaces the experimental PIO USB design in
 It uses the RP2040 dedicated USB_DP/USB_DM pins at J4 in **fixed host mode**
 (TinyUSB root port 0), not PIO, and the SDK's pinned TinyUSB submodule.
 No Apple ROM, FPGA SPI/reset service, Hobbytronics GPIO18 RX, USB CDC,
-or background flash programming is included. The diagnostic image is separate from the integrated Apple target. Initial qualification is a directly attached boot-protocol
-keyboard (low/full speed); hub and arbitrary HID-report support are deferred.
+or background flash programming is included. The diagnostic image is separate from the integrated Apple target. It shares
+the hub and HID callbacks with the integrated image: one externally powered
+hub, boot keyboard/mouse and the captured F310 DirectInput descriptor. General
+report-protocol HID decoding is outside this scope.
 
 ### Build on devel
 
