@@ -181,6 +181,22 @@ and mouse disconnected until hub + keyboard works. Do not continue if the
 board power or USB supply flickers; use the verified power arrangement in
 the wiring notes. Send the entire log, including the startup [TRACE] line.
 
+### F310 interrupt endpoint experiment
+
+With the trace build, cold boot with the Logitech F310 in D mode connected
+directly (no hub). Capture the `[EPREG]` lines before/after the first IN request
+and periodically while moving a stick. These report native hardware endpoint
+address, endpoint control and buffer control registers, not HID instance IDs.
+
+As a separate A/B experiment, configure the same diagnostic with
+`-DRP2040_USB_HOST_F310_IN_ONLY=ON`, rebuild and cold boot again. Only the
+validated F310's idle interrupt OUT hardware poller (EP 02) is disabled,
+before its first IN request. The `[F310-TEST]` line confirms whether it was
+disabled. No report format or mapping changes are made. This is not a
+production fix; the normal trace remains observational and the integrated
+firmware is unaffected. Explicitly set the experiment option to OFF to
+restore normal behaviour in a reused build directory.
+
 ### Wiring
 
 * J4 USB data pair connects to the chip's USB PHY. The daughterboard does

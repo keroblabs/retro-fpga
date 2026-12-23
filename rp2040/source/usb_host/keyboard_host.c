@@ -403,6 +403,51 @@ static void slot_remove(hid_slot_t *s)
     }
 }
 
+#ifdef RETRO_USB_HOST_STACK_TRACE
+/* Snapshot the native HCD hardware slots, not the HID interface numbers.
+ * A snapshot is observational and can race a transfer completion. */
+static void trace_interrupt_endpoints(const char *phase)
+{
+    uint32_t active = usb_hw->int_ep_ctrl;
+    log_line("[EPREG] %s SIE=%08lX ACTIVE=%08lX STALL_NAK=%08lX NAK_POLL=%08lX",
+             phase, (unsigned long)usb_hw->sie_status, (unsigned long)active,
+             (unsigned long)usb_hw->ep_nak_stall_status,
+             (unsigned long)usb_hw->nak_poll);
+    for (unsigned i = 0; i < USB_HOST_INTERRUPT_ENDPOINTS; ++i) {
+        uint32_t addr = usb_hw->int_ep_addr_ctrl[i];
+        if (!(addr & USB_ADDR_ENDP1_ADDRESS_BITS)) continue;
+        log_line("[EPREG] slot=%u active=%u ADDR=%08lX CTRL=%08lX BUF=%08lX",
+                 i + 1u, (unsigned)((active >> (i + 1u)) & 1u),
+                 (unsigned long)addr,
+                 (unsigned long)usbh_dpram->int_ep_ctrl[i].ctrl,
+                 (unsigned long)usbh_dpram->int_ep_buffer_ctrl[i].ctrl);
+    }
+}
+#ifdef RETRO_USB_HOST_F310_IN_ONLY
+/* Standalone experiment: disable ONLY the validated F310's unused EP 02
+ * hardware poller, before the first IN request. Leave class/endpoint
+ * bookkeeping untouched; HCD will close/reset the slot on disconnect. */
+static void f310_disable_idle_out(uint8_t dev_addr)
+{
+    uint32_t target = dev_addr | (2u << USB_ADDR_ENDP1_ENDPOINT_LSB) |
+                      USB_ADDR_ENDP1_INTEP_DIR_BITS;
+    uint32_t mask = USB_ADDR_ENDP1_ADDRESS_BITS | USB_ADDR_ENDP1_ENDPOINT_BITS |
+                    USB_ADDR_ENDP1_INTEP_DIR_BITS;
+    for (unsigned i = 0; i < USB_HOST_INTERRUPT_ENDPOINTS; ++i) {
+        if ((usb_hw->int_ep_addr_ctrl[i] & mask) != target) continue;
+        if (usbh_dpram->int_ep_buffer_ctrl[i].ctrl != 0) {
+            log_line("[F310-TEST] OUT slot=%u buffer not idle; unchanged", i + 1u);
+            return;
+        }
+        hw_clear_bits(&usb_hw->int_ep_ctrl, 1u << (i + 1u));
+        log_line("[F310-TEST] disabled idle OUT slot=%u dev=%u", i + 1u, dev_addr);
+        return;
+    }
+    log_line("[F310-TEST] OUT slot not found dev=%u", dev_addr);
+}
+#endif
+#endif
+
 void tuh_mount_cb(uint8_t dev_addr)
 {
     if (!dev_addr || dev_addr > CFG_TUH_DEVICE_MAX) return;
@@ -413,7 +458,18 @@ void tuh_mount_cb(uint8_t dev_addr)
     for (unsigned i = 0; i < HID_STATE_MAX; ++i)
         if (slots[i].valid && slots[i].dev_addr == dev_addr) {
             slots[i].configured = true;
+#ifdef RETRO_USB_HOST_STACK_TRACE
+            if (slots[i].kind == KIND_F310) {
+                trace_interrupt_endpoints("F310 before IN");
+#ifdef RETRO_USB_HOST_F310_IN_ONLY
+                f310_disable_idle_out(dev_addr);
+#endif
+            }
+#endif
             request_poll(&slots[i]);
+#ifdef RETRO_USB_HOST_STACK_TRACE
+            if (slots[i].kind == KIND_F310) trace_interrupt_endpoints("F310 after IN");
+#endif
         }
     refresh_counts();
 }
@@ -628,6 +684,7 @@ static void diagnostic_task(void)
              (unsigned long)usb_host_diag.usb_buf_status,
              (unsigned long)usb_host_diag.usb_intr,
              (unsigned long)usb_host_diag.usb_frame);
+    if (usb_host_diag.active_gamepads) trace_interrupt_endpoints("periodic");
     log_line("[TRACE] dropped=%lu truncated=%lu IRQ-skipped=%lu app-dropped=%lu",
              (unsigned long)usb_host_diag.trace_dropped_fragments,
              (unsigned long)usb_host_diag.trace_truncated_fragments,
