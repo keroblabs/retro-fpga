@@ -37,6 +37,10 @@ option(RP2040_ENABLE_KEYBOARD_UART "Enable receive-only PIO UART on qualified Ho
 # Native USB diagnostic image is isolated from the Apple service/ROM build.
 # Default OFF keeps the existing workflow unchanged even without TinyUSB.
 option(RP2040_BUILD_USB_HOST_TEST "Build only the native USB host SRAM diagnostic" OFF)
+option(RP2040_USB_HOST_TRACE "Enable TinyUSB level-2 stack trace in the standalone USB diagnostic" OFF)
+if(RP2040_USB_HOST_TRACE AND NOT RP2040_BUILD_USB_HOST_TEST)
+    message(FATAL_ERROR "USB stack trace requires RP2040_BUILD_USB_HOST_TEST=ON")
+endif()
 if(RP2040_BUILD_USB_HOST_TEST)
     if(NOT TARGET tinyusb_host)
         message(FATAL_ERROR "Initialise lib/tinyusb in the Pico SDK 2.2.0 checkout")
@@ -50,6 +54,10 @@ if(RP2040_BUILD_USB_HOST_TEST)
     target_compile_options(rp2040_usb_host_test PRIVATE -Wall -Wextra)
     # More room for TinyUSB enumeration, HID callbacks, and snprintf.
     target_compile_definitions(rp2040_usb_host_test PRIVATE PICO_STACK_SIZE=0x1000)
+    if(RP2040_USB_HOST_TRACE)
+        target_compile_definitions(rp2040_usb_host_test PRIVATE
+            RETRO_USB_HOST_STACK_TRACE=1 USB_HOST_TASK_DIAGNOSTIC_LOGGING=1)
+    endif()
     pico_enable_stdio_uart(rp2040_usb_host_test 0)
     pico_enable_stdio_usb(rp2040_usb_host_test 0)
     pico_set_binary_type(rp2040_usb_host_test no_flash)

@@ -148,6 +148,39 @@ SCP/checksum workflow. Load using `bash program-rp2040.sh --sram rp2040_usb_host
 The FPGA will not boot the Apple ROM while this diagnostic is running;
 reload the regular bring-up ELF when done.
 
+### Hub enumeration trace
+
+For a hub that detects attachment but never mounts downstream HID, use a
+fresh standalone build directory with the same SDK/toolchain options above
+and add `-DRP2040_USB_HOST_TRACE=ON`:
+
+```sh
+cmake -S rp2040 -B rp2040/build/native-usb-trace -DCMAKE_BUILD_TYPE=Debug \
+    -DPICO_SDK_PATH="$PICO_SDK_PATH" \
+    -DPICO_TOOLCHAIN_PATH="$PICO_TOOLCHAIN_PATH" \
+    -DRP2040_BUILD_USB_HOST_TEST=ON -DRP2040_USB_HOST_TRACE=ON \
+    -DRP2040_ENABLE_KEYBOARD_UART=OFF
+cmake --build rp2040/build/native-usb-trace --parallel 4
+```
+
+This enables TinyUSB 0.18 level-2 host/class logs through UART0 GP16/GP17
+at 115200 8N1. It preserves the normal integrated image and uses a 16 KiB
+nonblocking log ring. Controller IRQ log fragments are counted but not
+formatted in IRQ context. Periodic `[HUB]`, `[USB]`, `[REG]`, and
+`[TRACE]` summaries continue even when no HID interface mounts. HUB
+`usb_configured=1` means standard USB SET_CONFIGURATION completed; the
+TinyUSB "HUB address = ... is mounted" line confirms its class configuration
+finished. A nonzero dropped/truncated fragment count means the trace may
+be incomplete.
+
+Capture the UART from startup with no USB device. First plug the stable,
+powered hub alone and wait 10 seconds; then plug the keyboard into a
+downstream port and wait another 10 seconds. On a fresh run capture the
+direct-connected keyboard as a known-good comparison. Leave the gamepad
+and mouse disconnected until hub + keyboard works. Do not continue if the
+board power or USB supply flickers; use the verified power arrangement in
+the wiring notes. Send the entire log, including the startup [TRACE] line.
+
 ### Wiring
 
 * J4 USB data pair connects to the chip's USB PHY. The daughterboard does

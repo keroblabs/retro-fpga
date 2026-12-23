@@ -23,6 +23,7 @@
 #include "hardware/uart.h"
 #endif
 #include "pico/stdlib.h"
+#include "pico/platform.h"
 #include "tusb.h"
 #include "host/hcd.h"
 #endif
@@ -39,7 +40,11 @@ static bool input_enabled(void) {
 #define LOG_TX_PIN 16u
 #define LOG_RX_PIN 17u
 #define LOG_BAUD 115200u
+#ifdef RETRO_USB_HOST_STACK_TRACE
+#define LOG_RING_SIZE 16384u
+#else
 #define LOG_RING_SIZE 1024u
+#endif
 #define HID_STATE_MAX CFG_TUH_HID
 #define ENUM_TIMEOUT_MS 8000u
 #define RETRY_MS 10u
@@ -68,14 +73,26 @@ volatile struct {
     int8_t mouse_x, mouse_y, mouse_wheel;
     uint8_t gamepad_dev, gamepad_instance, gamepad_axes[4], gamepad_hat;
     uint16_t gamepad_buttons;
+    uint32_t trace_dropped_fragments, trace_truncated_fragments, trace_irq_skipped;
 } usb_host_diag;
 
 #ifndef RETRO_USB_HOST_INTEGRATED
 static char log_ring[LOG_RING_SIZE];
 static unsigned log_head, log_tail, log_count;
 
-/* All logging and draining occur in main/task context. No spinlocks.
- * Reserve the complete record (including CRLF) before writing it. */
+/* All ring writes/draining occur in main/task context. No spinlocks. */
+static bool log_append(const char *buf, unsigned len)
+{
+    if (len > LOG_RING_SIZE - log_count) return false;
+    for (unsigned i = 0; i < len; ++i) {
+        log_ring[log_head] = buf[i];
+        log_head = (log_head + 1u) % LOG_RING_SIZE;
+    }
+    log_count += len;
+    return true;
+}
+
+/* Reserve the complete record (including CRLF) before writing it. */
 static void log_line(const char *fmt, ...)
 {
     char buf[192];
@@ -92,15 +109,7 @@ static void log_line(const char *fmt, ...)
     }
     buf[len++] = '\r';
     buf[len++] = '\n';
-    if (len > LOG_RING_SIZE - log_count) {
-        usb_host_diag.dropped_lines++;
-        return;
-    }
-    for (unsigned i = 0; i < len; ++i) {
-        log_ring[log_head] = buf[i];
-        log_head = (log_head + 1u) % LOG_RING_SIZE;
-    }
-    log_count += len;
+    if (!log_append(buf, len)) ++usb_host_diag.dropped_lines;
 }
 
 static void log_drain(void)
@@ -112,6 +121,34 @@ static void log_drain(void)
         --log_count;
     }
 }
+
+#ifdef RETRO_USB_HOST_STACK_TRACE
+/* TinyUSB HCD also logs from USB IRQ context. Do not format strings, touch
+ * UART, or mutate the task-owned ring from an interrupt. The host/class
+ * task trace still includes control requests, results and hub changes.
+ * TinyUSB prints fragments, so do not append CRLF to individual calls. */
+int retro_usb_debug_printf(const char *fmt, ...)
+{
+    if (__get_current_exception()) {
+        ++usb_host_diag.trace_irq_skipped;
+        return 0;
+    }
+    char buf[256];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if (n < 0) return n;
+    unsigned len = (unsigned)n;
+    if (len >= sizeof(buf)) {
+        len = sizeof(buf) - 1u;
+        ++usb_host_diag.trace_truncated_fragments;
+    }
+    log_drain();
+    if (!log_append(buf, len)) ++usb_host_diag.trace_dropped_fragments;
+    return n;
+}
+#endif
 
 #else
 #define log_line(...) ((void)0)
@@ -572,6 +609,31 @@ static void diagnostic_task(void)
     usb_host_diag.usb_int_ep_ctrl = usb_hw->int_ep_ctrl;
     usb_host_diag.usb_buf_status = usb_hw->buf_status;
     usb_host_diag.usb_intr = usb_hw->intr;
+#ifdef RETRO_USB_HOST_STACK_TRACE
+    if (usb_host_diag.initialized) {
+        const uint8_t hub_addr = CFG_TUH_DEVICE_MAX + 1;
+        uint16_t vid = 0, pid = 0;
+        bool identified = tuh_vid_pid_get(hub_addr, &vid, &pid);
+        bool usb_configured = tuh_mounted(hub_addr);
+        log_line("[HUB] addr=%u identified=%u VID:%04X PID:%04X usb_configured=%u",
+                 hub_addr, (unsigned)identified, vid, pid, (unsigned)usb_configured);
+    }
+    log_line("[USB] stage=%lu root=%lu attach=%lu detach=%lu devices=%lu HID mounts=%lu",
+             (unsigned long)usb_host_diag.stage, (unsigned long)usb_host_diag.attached,
+             (unsigned long)usb_host_diag.attach_count, (unsigned long)usb_host_diag.detach_count,
+             (unsigned long)usb_host_diag.active_devices, (unsigned long)usb_host_diag.hid_mounts);
+    log_line("[REG] SIE=%08lX INT_EP=%08lX BUF=%08lX INTR=%08lX frame=%lu",
+             (unsigned long)usb_host_diag.usb_sie_status,
+             (unsigned long)usb_host_diag.usb_int_ep_ctrl,
+             (unsigned long)usb_host_diag.usb_buf_status,
+             (unsigned long)usb_host_diag.usb_intr,
+             (unsigned long)usb_host_diag.usb_frame);
+    log_line("[TRACE] dropped=%lu truncated=%lu IRQ-skipped=%lu app-dropped=%lu",
+             (unsigned long)usb_host_diag.trace_dropped_fragments,
+             (unsigned long)usb_host_diag.trace_truncated_fragments,
+             (unsigned long)usb_host_diag.trace_irq_skipped,
+             (unsigned long)usb_host_diag.dropped_lines);
+#endif
     for (unsigned i = 0; i < HID_STATE_MAX; ++i) {
         hid_slot_t *s = &slots[i];
         if (!s->valid || !s->configured) continue;
@@ -583,11 +645,6 @@ static void diagnostic_task(void)
                  (unsigned long)usb_host_diag.reports,
                  (unsigned long)usb_host_diag.poll_failures,
                  (unsigned long)usb_host_diag.usb_frame);
-        log_line("[REG] SIE=%08lX INT_EP=%08lX BUF=%08lX INTR=%08lX",
-                 (unsigned long)usb_host_diag.usb_sie_status,
-                 (unsigned long)usb_host_diag.usb_int_ep_ctrl,
-                 (unsigned long)usb_host_diag.usb_buf_status,
-                 (unsigned long)usb_host_diag.usb_intr);
         #endif
         if (ready && !s->poll_pending) request_poll(s);
     }
@@ -669,6 +726,10 @@ int main(void)
     gpio_set_function(LOG_TX_PIN, GPIO_FUNC_UART);
     gpio_set_function(LOG_RX_PIN, GPIO_FUNC_UART);
     log_line("QMTECH RP2040 native USB host test, UART0 GP16/GP17");
+#ifdef RETRO_USB_HOST_STACK_TRACE
+    log_line("[TRACE] TinyUSB level=%u hub=%u device_max=%u HID_max=%u",
+             CFG_TUSB_DEBUG, CFG_TUH_HUB, CFG_TUH_DEVICE_MAX, CFG_TUH_HID);
+#endif
     log_line("[TIMER] DBGPAUSE=0x%08lX (core1 pause cleared)", (unsigned long)usb_host_diag.timer_dbgpause);
     log_drain();
 

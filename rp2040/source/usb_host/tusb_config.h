@@ -17,4 +17,11 @@
 #define CFG_TUH_HID_EPOUT_BUFSIZE 64
 #define CFG_TUH_MEM_ALIGN __attribute__((aligned(4)))
 
+/* Diagnostic image only. TinyUSB emits partial lines through this callback;
+ * do not route them to disabled Pico stdio or the integrated Ethernet UART. */
+#ifdef RETRO_USB_HOST_STACK_TRACE
+#define CFG_TUSB_DEBUG 2
+#define CFG_TUSB_DEBUG_PRINTF retro_usb_debug_printf
+#endif
+
 #endif
