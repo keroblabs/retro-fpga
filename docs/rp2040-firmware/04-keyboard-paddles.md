@@ -59,6 +59,12 @@ with four unsigned 8-bit absolute axes (X, Y, Z, Rz), a 4-bit hat,
 checks VID/PID and the captured descriptor before decoding exactly eight
 input bytes. XInput or a different descriptor is not supported.
 
+The production USB host applies the validated initial EPX IN workaround
+before starting the F310's ordinary interrupt polling. It is independent of
+stack tracing and runs once per enumeration. For the transaction details,
+failure policy and diagnostic counters, see the
+[RP2040 README](../../rp2040/README.md#logitech-f310-initial-interrupt-in-workaround).
+
 | HID input | F310 physical control | Apple | SPI selector |
 | --- | --- | --- | --- |
 | Byte 2, Z | Right stick X | PDL0 ($C064) | 3 |
@@ -111,6 +117,10 @@ target following [the RP2040 README](../../rp2040/README.md).
    `gamepad_buttons` (button 1 = bit 0). Move one stick axis at a time
    through full travel and centre; verify actual LB=bit 4 and RB=bit 5.
    Interleaved keyboard/mouse reports must not overwrite the gamepad snapshot.
+   Verify cold boot and reconnection both directly and through the hub,
+   including with the keyboard and mouse already active. The integrated
+   `usb_host_diag.f310_probes` counter should increment once per mount,
+   `f310_probe_failures` should remain zero, and `gamepad_reports` should rise.
 4. **E4:** in BASIC read `PDL(0)` through `PDL(3)` (timing measurements,
    not raw register values). Test all four axes, static positions and
    `PEEK(49249)` / `PEEK(49250)` bit 7 for LB/RB. Hold AltL while releasing

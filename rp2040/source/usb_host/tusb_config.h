@@ -16,15 +16,6 @@
 #define CFG_TUH_HID_EPIN_BUFSIZE 64
 #define CFG_TUH_HID_EPOUT_BUFSIZE 64
 #define CFG_TUH_MEM_ALIGN __attribute__((aligned(4)))
-#ifdef RETRO_USB_HOST_F310_8BYTE
-/* Application callback for a raw interrupt transfer on the HID endpoint. */
-#ifndef CFG_TUH_API_EDPT_XFER
-#define CFG_TUH_API_EDPT_XFER 1
-#elif !CFG_TUH_API_EDPT_XFER
-#error F310 eight-byte diagnostic requires CFG_TUH_API_EDPT_XFER
-#endif
-#endif
-
 /* Diagnostic image only. TinyUSB emits partial lines through this callback;
  * do not route them to disabled Pico stdio or the integrated Ethernet UART. */
 #ifdef RETRO_USB_HOST_STACK_TRACE

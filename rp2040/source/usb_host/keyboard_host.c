@@ -7,6 +7,7 @@
  * reports to the portable service without UART logging or direct SPI access.
  */
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdarg.h>
@@ -16,6 +17,7 @@
 #else
 #include "hardware/address_mapped.h"
 #include "hardware/gpio.h"
+#include "hardware/irq.h"
 #include "hardware/structs/timer.h"
 #include "hardware/structs/usb.h"
 #include "hardware/timer.h"
@@ -74,6 +76,7 @@ volatile struct {
     uint8_t gamepad_dev, gamepad_instance, gamepad_axes[4], gamepad_hat;
     uint16_t gamepad_buttons;
     uint32_t trace_dropped_fragments, trace_truncated_fragments, trace_irq_skipped;
+    uint32_t f310_probes, f310_probe_failures, f310_probe_sie, f310_probe_buffer;
 } usb_host_diag;
 
 #ifndef RETRO_USB_HOST_INTEGRATED
@@ -214,19 +217,9 @@ typedef struct {
     uint8_t dev_addr, instance, protocol;
     hid_kind_t kind;
     uint32_t retry_at;
-#ifdef RETRO_USB_HOST_F310_SETTLE
-    bool first_poll_deferred;
-#endif
     hid_keyboard_report_t prev;
     uint8_t mouse_buttons;
     f310_report_t gamepad;
-#ifdef RETRO_USB_HOST_F310_RECOVERY
-    uint8_t recovery_phase;
-#endif
-#ifdef RETRO_USB_HOST_F310_8BYTE
-    /* Reserve an entire hardware packet even for the shorter request. */
-    _Alignas(4) uint8_t f310_rx[64];
-#endif
 } hid_slot_t;
 static hid_slot_t slots[HID_STATE_MAX];
 static bool configured[CFG_TUH_DEVICE_MAX + 1];
@@ -270,46 +263,10 @@ void tusb_time_delay_ms_api(uint32_t ms)
     usb_host_diag.delay_completed++;
 }
 
-#ifdef RETRO_USB_HOST_F310_8BYTE
-static void f310_raw_complete(tuh_xfer_t *xfer)
-{
-    hid_slot_t *s = slot_find(xfer->daddr, (uint8_t)xfer->user_data);
-    if (!s || !s->configured || s->kind != KIND_F310 || xfer->ep_addr != 0x81) return;
-    if (xfer->result == XFER_RESULT_SUCCESS && xfer->actual_len <= sizeof(s->f310_rx)) {
-        tuh_hid_report_received_cb(s->dev_addr, s->instance, s->f310_rx,
-                                   (uint16_t)xfer->actual_len);
-    } else {
-        log_line("[F310-8] transfer result=%u length=%lu; retrying",
-                 (unsigned)xfer->result, (unsigned long)xfer->actual_len);
-        usb_host_diag.poll_failures++;
-        s->poll_pending = true;
-        s->retry_at = now_ms() + RETRY_MS;
-    }
-}
-
-static bool f310_request_8byte(hid_slot_t *s)
-{
-    tuh_xfer_t xfer = {
-        .daddr = s->dev_addr, .ep_addr = 0x81,
-        .buflen = F310_REPORT_SIZE, .buffer = s->f310_rx,
-        .complete_cb = f310_raw_complete, .user_data = s->instance
-    };
-    return tuh_edpt_xfer(&xfer);
-}
-#endif
-
 static void request_poll(hid_slot_t *s)
 {
     if (!s->configured) return;
-#ifdef RETRO_USB_HOST_F310_SETTLE
-    if (s->first_poll_deferred) return;
-#endif
-    bool queued;
-#ifdef RETRO_USB_HOST_F310_8BYTE
-    if (s->kind == KIND_F310) queued = f310_request_8byte(s);
-    else
-#endif
-    queued = tuh_hid_receive_report(s->dev_addr, s->instance);
+    bool queued = tuh_hid_receive_report(s->dev_addr, s->instance);
     if (queued) {
         usb_host_diag.poll_requests++;
         if (!s->seen_report && usb_host_diag.poll_requests == 1)
@@ -328,35 +285,12 @@ static void request_poll(hid_slot_t *s)
     }
 }
 
-/* Start the initial transfer immediately, except in the isolated E5
- * experiment. Keep processing the host task during the settling interval. */
-static void start_poll(hid_slot_t *s)
-{
-#ifdef RETRO_USB_HOST_F310_SETTLE
-    if (s->kind == KIND_F310) {
-        s->first_poll_deferred = true;
-        s->retry_at = now_ms() + 100u;
-        log_line("[F310-E5] delaying first IN by 100 ms");
-        return;
-    }
-#endif
-    request_poll(s);
-}
-
 static void retry_pending_polls(void)
 {
     uint32_t now = now_ms();
     for (unsigned i = 0; i < HID_STATE_MAX; ++i) {
         hid_slot_t *s = &slots[i];
         if (!s->valid || (int32_t)(now - s->retry_at) < 0) continue;
-#ifdef RETRO_USB_HOST_F310_SETTLE
-        if (s->first_poll_deferred) {
-            s->first_poll_deferred = false;
-            log_line("[F310-E5] settling complete; requesting first IN");
-            request_poll(s);
-            continue;
-        }
-#endif
         if (s->poll_pending) request_poll(s);
     }
 }
@@ -475,43 +409,6 @@ static void slot_remove(hid_slot_t *s)
 }
 
 #ifdef RETRO_USB_HOST_STACK_TRACE
-static int f310_find_in_slot(uint8_t dev_addr)
-{
-    uint32_t target = dev_addr | (1u << USB_ADDR_ENDP1_ENDPOINT_LSB);
-    uint32_t mask = USB_ADDR_ENDP1_ADDRESS_BITS | USB_ADDR_ENDP1_ENDPOINT_BITS |
-                    USB_ADDR_ENDP1_INTEP_DIR_BITS;
-    for (unsigned i = 0; i < USB_HOST_INTERRUPT_ENDPOINTS; ++i) {
-        if ((usb_hw->int_ep_addr_ctrl[i] & mask) == target) return (int)i;
-    }
-    return -1;
-}
-
-static void f310_prefill_dpram(uint8_t dev_addr)
-{
-    int slot = f310_find_in_slot(dev_addr);
-    if (slot < 0) return;
-    uint32_t off = usbh_dpram->int_ep_ctrl[slot].ctrl & 0xFFFFu;
-    if (off > USB_DPRAM_SIZE - 64u) return;
-    volatile uint8_t *p = ((volatile uint8_t *)usbh_dpram) + off;
-    for (unsigned i = 0; i < 64u; ++i) p[i] = 0xAAu;
-    log_line("[DPRAM] prefilled slot=%d off=0x%04lX with 0xAA", slot + 1, (unsigned long)off);
-}
-
-static void f310_dump_dpram(uint8_t dev_addr)
-{
-    int slot = f310_find_in_slot(dev_addr);
-    if (slot < 0) return;
-    uint32_t off = usbh_dpram->int_ep_ctrl[slot].ctrl & 0xFFFFu;
-    if (off > USB_DPRAM_SIZE - 64u) return;
-    volatile uint8_t *p = ((volatile uint8_t *)usbh_dpram) + off;
-    for (unsigned row = 0; row < 64u; row += 16u) {
-        char hex[64];
-        for (unsigned j = 0; j < 16u; ++j)
-            snprintf(hex + j * 3u, sizeof(hex) - j * 3u, "%02X ", p[row + j]);
-        log_line("[DPRAM] %02X: %s", row, hex);
-    }
-}
-
 /* Snapshot the native HCD hardware slots, not the HID interface numbers.
  * A snapshot is observational and can race a transfer completion. */
 static void trace_interrupt_endpoints(const char *phase)
@@ -531,131 +428,64 @@ static void trace_interrupt_endpoints(const char *phase)
                  (unsigned long)usbh_dpram->int_ep_ctrl[i].ctrl,
                  (unsigned long)usbh_dpram->int_ep_buffer_ctrl[i].ctrl);
     }
-    if (strcmp(phase, "periodic") == 0) {
-        for (unsigned i = 0; i < HID_STATE_MAX; ++i) {
-            if (slots[i].valid && slots[i].configured && slots[i].kind == KIND_F310) {
-                f310_dump_dpram(slots[i].dev_addr);
-                f310_prefill_dpram(slots[i].dev_addr);
-                break;
-            }
-        }
-        /* Clear WC error/handshake bits so next snapshot shows recurring events. */
-        hw_clear_bits(&usb_hw->sie_status,
-                      USB_SIE_STATUS_DATA_SEQ_ERROR_BITS |
-                      USB_SIE_STATUS_ACK_REC_BITS |
-                      USB_SIE_STATUS_STALL_REC_BITS |
-                      USB_SIE_STATUS_NAK_REC_BITS |
-                      USB_SIE_STATUS_RX_TIMEOUT_BITS |
-                      USB_SIE_STATUS_RX_OVERFLOW_BITS |
-                      USB_SIE_STATUS_BIT_STUFF_ERROR_BITS |
-                      USB_SIE_STATUS_CRC_ERROR_BITS);
-    }
-}
-#ifdef RETRO_USB_HOST_F310_RECOVERY
-/* Two bounded, opt-in experiments with a directly attached F310 only.
- * Keep the HCD-owned buffer, DATA PID and pending transfer intact. Do not
- * call the unimplemented RP2040 abort or fabricate a completion event. */
-static void f310_recovery_probe(void)
-{
-    const uint32_t errors = USB_SIE_STATUS_CRC_ERROR_BITS |
-                            USB_SIE_STATUS_RX_OVERFLOW_BITS;
-    if (usb_host_diag.active_devices != 1 || usb_host_diag.active_gamepads != 1 ||
-        tuh_mounted(CFG_TUH_DEVICE_MAX + 1) || !hcd_port_connect_status(0)) return;
-    for (unsigned n = 0; n < HID_STATE_MAX; ++n) {
-        hid_slot_t *s = &slots[n];
-        if (!s->valid || !s->configured || s->kind != KIND_F310 ||
-            s->seen_report || s->recovery_phase >= 2 ||
-            tuh_hid_receive_ready(s->dev_addr, s->instance)) continue;
-        uint32_t target = s->dev_addr | (1u << USB_ADDR_ENDP1_ENDPOINT_LSB);
-        uint32_t out = s->dev_addr | (2u << USB_ADDR_ENDP1_ENDPOINT_LSB) |
-                       USB_ADDR_ENDP1_INTEP_DIR_BITS;
-        uint32_t active = usb_hw->int_ep_ctrl;
-        unsigned in = USB_HOST_INTERRUPT_ENDPOINTS;
-        for (unsigned i = 0; i < USB_HOST_INTERRUPT_ENDPOINTS; ++i) {
-            if (!(active & (1u << (i + 1u)))) continue;
-            uint32_t addr = usb_hw->int_ep_addr_ctrl[i];
-            if (addr == target) in = i;
-            else if (addr != out || usbh_dpram->int_ep_buffer_ctrl[i].ctrl != 0)
-                return; // Not isolated, or OUT has a queued transfer.
-        }
-        if (in == USB_HOST_INTERRUPT_ENDPOINTS) return;
-        uint32_t buf = usbh_dpram->int_ep_buffer_ctrl[in].ctrl;
-        if ((buf & (USB_BUF_CTRL_AVAIL | USB_BUF_CTRL_FULL)) != USB_BUF_CTRL_AVAIL)
-            return;
-        if (s->recovery_phase == 0) {
-            uint32_t before = usb_hw->sie_status & errors;
-            if (!before) return;
-            s->recovery_phase = 1;
-            hw_clear_bits(&usb_hw->sie_status, errors);
-            log_line("[F310-REC] clear errors before=%08lX after=%08lX",
-                     (unsigned long)before, (unsigned long)(usb_hw->sie_status & errors));
-        } else {
-            s->recovery_phase = 2;
-            uint32_t bit = 1u << (in + 1u);
-            log_line("[F310-REC] pause slot=%u errors=%08lX BUF=%08lX",
-                     in + 1u, (unsigned long)(usb_hw->sie_status & errors),
-                     (unsigned long)buf);
-            hw_clear_bits(&usb_hw->int_ep_ctrl, bit);
-            busy_wait_ms(2); // Let a full-speed frame and in-flight poll drain.
-            hw_clear_bits(&usb_hw->sie_status, errors);
-            if (hcd_port_connect_status(0) && usb_hw->int_ep_addr_ctrl[in] == target)
-                hw_set_bits(&usb_hw->int_ep_ctrl, bit);
-            log_line("[F310-REC] resume ACTIVE=%08lX errors=%08lX BUF=%08lX",
-                     (unsigned long)usb_hw->int_ep_ctrl,
-                     (unsigned long)(usb_hw->sie_status & errors),
-                     (unsigned long)usbh_dpram->int_ep_buffer_ctrl[in].ctrl);
-        }
-        return;
-    }
-}
-#endif
-#ifdef RETRO_USB_HOST_F310_IN_ONLY
-/* Standalone experiment: disable ONLY the validated F310's unused EP 02
- * hardware poller, before the first IN request. Leave class/endpoint
- * bookkeeping untouched; HCD will close/reset the slot on disconnect. */
-static void f310_disable_idle_out(uint8_t dev_addr)
-{
-    uint32_t target = dev_addr | (2u << USB_ADDR_ENDP1_ENDPOINT_LSB) |
-                      USB_ADDR_ENDP1_INTEP_DIR_BITS;
-    uint32_t mask = USB_ADDR_ENDP1_ADDRESS_BITS | USB_ADDR_ENDP1_ENDPOINT_BITS |
-                    USB_ADDR_ENDP1_INTEP_DIR_BITS;
-    for (unsigned i = 0; i < USB_HOST_INTERRUPT_ENDPOINTS; ++i) {
-        if ((usb_hw->int_ep_addr_ctrl[i] & mask) != target) continue;
-        if (usbh_dpram->int_ep_buffer_ctrl[i].ctrl != 0) {
-            log_line("[F310-TEST] OUT slot=%u buffer not idle; unchanged", i + 1u);
-            return;
-        }
-        hw_clear_bits(&usb_hw->int_ep_ctrl, 1u << (i + 1u));
-        log_line("[F310-TEST] disabled idle OUT slot=%u dev=%u", i + 1u, dev_addr);
-        return;
-    }
-    log_line("[F310-TEST] OUT slot not found dev=%u", dev_addr);
 }
 #endif
 
-static void f310_probe_epx(uint8_t dev_addr)
+/* Logitech F310 DirectInput (046d:c216), exact captured report descriptor.
+ * The initial interrupt poll can wedge the RP2040 automatic poller. A
+ * single software-controlled EPX IN expecting DATA0 resynchronises the
+ * observed initial DATA1; if DATA0 is actually accepted, consume DATA1
+ * as well so TinyUSB's untouched interrupt endpoint still expects DATA0.
+ *
+ * Called once per interface configuration, in the USB task. TinyUSB 0.18
+ * has completed the final control transfer before calling tuh_mount_cb;
+ * the global control stage is idle. Do not touch HCD-owned interrupt
+ * buffers or let the HCD process completion of these private transactions.
+ * Keep SOF/keep-alive running and pause only the interrupt scheduler.
+ */
+static bool f310_probe_epx(uint8_t dev_addr)
 {
     const uint32_t sie_base = USB_SIE_CTRL_SOF_EN_BITS | USB_SIE_CTRL_KEEP_ALIVE_EN_BITS |
                               USB_SIE_CTRL_PULLDOWN_EN_BITS | USB_SIE_CTRL_EP0_INT_1BUF_BITS;
-    const uint32_t wc_mask = USB_SIE_STATUS_DATA_SEQ_ERROR_BITS | USB_SIE_STATUS_ACK_REC_BITS |
-                             USB_SIE_STATUS_STALL_REC_BITS | USB_SIE_STATUS_NAK_REC_BITS |
-                             USB_SIE_STATUS_RX_TIMEOUT_BITS | USB_SIE_STATUS_RX_OVERFLOW_BITS |
-                             USB_SIE_STATUS_BIT_STUFF_ERROR_BITS | USB_SIE_STATUS_CRC_ERROR_BITS |
-                             USB_SIE_STATUS_TRANS_COMPLETE_BITS;
     const uint32_t err_mask = USB_SIE_STATUS_DATA_SEQ_ERROR_BITS | USB_SIE_STATUS_STALL_REC_BITS |
                               USB_SIE_STATUS_RX_TIMEOUT_BITS | USB_SIE_STATUS_RX_OVERFLOW_BITS |
                               USB_SIE_STATUS_BIT_STUFF_ERROR_BITS | USB_SIE_STATUS_CRC_ERROR_BITS;
+    const uint32_t wc_mask = err_mask | USB_SIE_STATUS_ACK_REC_BITS |
+                             USB_SIE_STATUS_NAK_REC_BITS | USB_SIE_STATUS_TRANS_COMPLETE_BITS;
+    bool synced = false;
+    ++usb_host_diag.f310_probes;
+    usb_host_diag.f310_probe_sie = 0;
+    usb_host_diag.f310_probe_buffer = 0;
 
+    /* Only borrow the idle EPX engine with its normal IRQ enabled. */
+    if (!irq_is_enabled(USBCTRL_IRQ) || !hcd_port_connect_status(0) ||
+        (usbh_dpram->epx_buf_ctrl & USB_BUF_CTRL_AVAIL) ||
+        (usb_hw->buf_status & 1u)) return false;
+
+    const uint32_t saved_active = usb_hw->int_ep_ctrl;
+    usb_hw->int_ep_ctrl = 0;
+    /* Let any in-flight interrupt poll complete under the normal HCD IRQ
+     * before masking it. Other endpoint buffers and DATA PIDs are untouched. */
+    busy_wait_ms(2);
     hcd_int_disable(0);
+    if (!hcd_port_connect_status(0) || usb_hw->buf_status ||
+        usb_hw->ints ||
+        (usbh_dpram->epx_buf_ctrl & USB_BUF_CTRL_AVAIL)) goto resume;
+
+    const uint32_t saved_addr = usb_hw->dev_addr_ctrl;
+    const uint32_t saved_epx_ctrl = usbh_dpram->epx_ctrl;
+    const uint32_t saved_epx_buf = usbh_dpram->epx_buf_ctrl;
+    const uint32_t saved_sie_ctrl = usb_hw->sie_ctrl;
+
     for (unsigned attempt = 0; attempt < 2u; ++attempt) {
-        volatile uint8_t *buf = usbh_dpram->epx_data;
-        for (unsigned i = 0; i < 64u; ++i) buf[i] = 0xAAu;
+        /* W1C only the EPX transaction's status with the scheduler paused. */
         hw_clear_bits(&usb_hw->buf_status, 1u);
         hw_clear_bits(&usb_hw->sie_status, wc_mask);
 
         usb_hw->dev_addr_ctrl = (uint32_t)(dev_addr | (1u << USB_ADDR_ENDP_ENDPOINT_LSB));
         usbh_dpram->epx_ctrl = EP_CTRL_ENABLE_BITS | EP_CTRL_INTERRUPT_PER_BUFFER |
-                               (TUSB_XFER_INTERRUPT << EP_CTRL_BUFFER_TYPE_LSB) | 0x180u;
+                               (TUSB_XFER_INTERRUPT << EP_CTRL_BUFFER_TYPE_LSB) |
+                               (uint32_t)offsetof(usb_host_dpram_t, epx_data);
         uint32_t bctrl = 64u | USB_BUF_CTRL_LAST | USB_BUF_CTRL_SEL |
                          (attempt ? USB_BUF_CTRL_DATA1_PID : USB_BUF_CTRL_DATA0_PID);
         usbh_dpram->epx_buf_ctrl = bctrl;
@@ -669,14 +499,17 @@ static void f310_probe_epx(uint8_t dev_addr)
 
         uint32_t start = now_ms();
         uint32_t bstat = 0, sstat = 0;
+        bool detached = false;
         while ((now_ms() - start) < 50u) {
             bstat = usb_hw->buf_status;
             sstat = usb_hw->sie_status;
-            if ((bstat & 1u) || (sstat & (USB_SIE_STATUS_TRANS_COMPLETE_BITS | err_mask))) break;
+            detached = !(sstat & USB_SIE_STATUS_SPEED_BITS) ||
+                       (usb_hw->ints & USB_INTS_HOST_CONN_DIS_BITS);
+            if (detached || (bstat & 1u) ||
+                (sstat & (USB_SIE_STATUS_TRANS_COMPLETE_BITS | err_mask))) break;
         }
-        uint32_t end_bctrl = usbh_dpram->epx_buf_ctrl;
-        uint8_t snap[32];
-        for (unsigned i = 0; i < 32u; ++i) snap[i] = buf[i];
+        usb_host_diag.f310_probe_sie = sstat;
+        usb_host_diag.f310_probe_buffer = usbh_dpram->epx_buf_ctrl;
 
         usb_hw->sie_ctrl = sie_base | USB_SIE_CTRL_STOP_TRANS_BITS;
         busy_wait_at_least_cycles(12);
@@ -686,33 +519,61 @@ static void f310_probe_epx(uint8_t dev_addr)
         hw_clear_bits(&usb_hw->sie_status, wc_mask);
 
         log_line("[F310-EPX] #%u BSTAT=%08lX SIE=%08lX BCTRL=%08lX",
-                 attempt, (unsigned long)bstat, (unsigned long)sstat, (unsigned long)end_bctrl);
-        for (unsigned row = 0; row < 32u; row += 16u) {
-            char hex[64];
-            for (unsigned j = 0; j < 16u; ++j)
-                snprintf(hex + j * 3u, sizeof(hex) - j * 3u, "%02X ", snap[row + j]);
-            log_line("[F310-EPX] %02X: %s", row, hex);
+                 attempt, (unsigned long)bstat, (unsigned long)sstat,
+                 (unsigned long)usb_host_diag.f310_probe_buffer);
+
+        if (detached) break;
+        if (sstat & err_mask) {
+            /* The qualified F310 returns DATA1 to the initial DATA0 probe.
+             * The RP2040 reports a sequence mismatch; the following normal
+             * interrupt IN has been verified to receive DATA0 on hardware. */
+            synced = attempt == 0u && !(bstat & 1u) &&
+                     (sstat & err_mask) == USB_SIE_STATUS_DATA_SEQ_ERROR_BITS;
+            break;
         }
-        if (!(bstat & 1u)) break;
+        if (!(bstat & 1u)) break; // Timeout/NAK or incomplete transfer.
+        if (attempt == 1u) synced = true; // Both DATA0 and DATA1 consumed.
     }
+
+    /* Restore shared EPX configuration before allowing the HCD to run.
+     * Leave transaction command/strobe bits clear; the HCD sets them
+     * afresh on its next control transfer. */
+    usbh_dpram->epx_ctrl = saved_epx_ctrl;
+    usbh_dpram->epx_buf_ctrl = saved_epx_buf;
+    usb_hw->dev_addr_ctrl = saved_addr;
+    usb_hw->sie_ctrl = saved_sie_ctrl & ~(USB_SIE_CTRL_START_TRANS_BITS |
+            USB_SIE_CTRL_STOP_TRANS_BITS | USB_SIE_CTRL_SEND_SETUP_BITS |
+            USB_SIE_CTRL_SEND_DATA_BITS | USB_SIE_CTRL_RECEIVE_DATA_BITS |
+            USB_SIE_CTRL_SOF_SYNC_BITS | USB_SIE_CTRL_PREAMBLE_EN_BITS);
+resume:
+    usb_hw->int_ep_ctrl = saved_active;
     hcd_int_enable(0);
+    return synced;
 }
 
-static void f310_start_interrupt_in(hid_slot_t *s)
+/* Both class/device mount orderings use the same initialisation. Do not
+ * attempt EPX again on receive retries or on a duplicate device mount. */
+static void start_poll(hid_slot_t *s)
 {
-    trace_interrupt_endpoints("F310 before IN");
-    f310_probe_epx(s->dev_addr);
-    f310_prefill_dpram(s->dev_addr);
-#ifdef RETRO_USB_HOST_F310_8BYTE
-    log_line("[F310-8] request=%u endpoint=81", F310_REPORT_SIZE);
+    if (s->configured) return;
+    s->configured = true;
+    if (s->kind == KIND_F310) {
+#ifdef RETRO_USB_HOST_STACK_TRACE
+        trace_interrupt_endpoints("F310 before IN");
 #endif
-#ifdef RETRO_USB_HOST_F310_IN_ONLY
-    f310_disable_idle_out(s->dev_addr);
-#endif
+        if (!f310_probe_epx(s->dev_addr)) {
+            ++usb_host_diag.f310_probe_failures;
+            log_line("[F310-EPX] inconclusive; reconnect gamepad to retry");
+            /* Do not arm an endpoint with an unknown DATA PID: this HCD
+             * can panic or wedge the bus. Paddles/buttons stay neutral. */
+            return;
+        }
+    }
     request_poll(s);
-    trace_interrupt_endpoints("F310 after IN");
-}
+#ifdef RETRO_USB_HOST_STACK_TRACE
+    if (s->kind == KIND_F310) trace_interrupt_endpoints("F310 after IN");
 #endif
+}
 
 void tuh_mount_cb(uint8_t dev_addr)
 {
@@ -723,17 +584,8 @@ void tuh_mount_cb(uint8_t dev_addr)
 
     /* Start interrupt polling only after this device's interfaces configure. */
     for (unsigned i = 0; i < HID_STATE_MAX; ++i)
-        if (slots[i].valid && slots[i].dev_addr == dev_addr) {
-            slots[i].configured = true;
-
-#ifdef RETRO_USB_HOST_STACK_TRACE
-            if (slots[i].kind == KIND_F310) {
-                f310_start_interrupt_in(&slots[i]);
-                continue;
-            }
-#endif
-            request_poll(&slots[i]);
-        }
+        if (slots[i].valid && slots[i].dev_addr == dev_addr)
+            start_poll(&slots[i]);
 
     refresh_counts();
 }
@@ -781,10 +633,7 @@ void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t instance,
     if (kind == KIND_F310) usb_host_diag.gamepad_mounts++;
     log_line("[HID] kind=%u protocol mode=%u descriptor length=%u",
              (unsigned)kind, tuh_hid_get_protocol(dev_addr, instance), desc_len);
-    if (configured[dev_addr]) {
-        s->configured = true;
-        start_poll(s);
-    }
+    if (configured[dev_addr]) start_poll(s);
     refresh_counts();
 }
 
@@ -916,7 +765,7 @@ rearm:
     request_poll(s);
 }
 
-/* Observe native host and endpoint state (read-only unless the explicit recovery probe is enabled).
+/* Observe native host and endpoint state (read-only).
  * The LED still reflects the original five test stages. */
 static void diagnostic_task(void)
 {
@@ -949,9 +798,6 @@ static void diagnostic_task(void)
              (unsigned long)usb_host_diag.usb_intr,
              (unsigned long)usb_host_diag.usb_frame);
     if (usb_host_diag.active_gamepads) trace_interrupt_endpoints("periodic");
-#ifdef RETRO_USB_HOST_F310_RECOVERY
-    f310_recovery_probe();
-#endif
     log_line("[TRACE] dropped=%lu truncated=%lu IRQ-skipped=%lu app-dropped=%lu",
              (unsigned long)usb_host_diag.trace_dropped_fragments,
              (unsigned long)usb_host_diag.trace_truncated_fragments,

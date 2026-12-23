@@ -84,6 +84,8 @@ logging is disabled in the integrated image; the Ethernet branch uses GPIO16
 TX for network diagnostics at 115200 baud. The standalone USB diagnostic
 target provides per-device keyboard/mouse/gamepad UART logs and the integrated
 image exposes counters and the last decoded mouse/gamepad state via SWD.
+The F310 initial EPX workaround is enabled by default; it does not require
+the standalone diagnostic or trace build (see below).
 
 All four paddles start centered (128) and are driven only by the gamepad.
 LB/RB are SW0/SW1, OR'ed with keyboard left/right Alt. Mouse reports are
@@ -181,51 +183,46 @@ and mouse disconnected until hub + keyboard works. Do not continue if the
 board power or USB supply flickers; use the verified power arrangement in
 the wiring notes. Send the entire log, including the startup [TRACE] line.
 
-### F310 interrupt endpoint experiment
+### Logitech F310 initial interrupt IN workaround
 
-With the trace build, cold boot with the Logitech F310 in D mode connected
-directly (no hub). Capture the `[EPREG]` lines before/after the first IN request
-and periodically while moving a stick. These report native hardware endpoint
-address, endpoint control and buffer control registers, not HID instance IDs.
+The same device-specific workaround is enabled in the integrated Apple
+firmware and both standalone profiles (with or without stack tracing).
+It applies only to DirectInput VID:PID 046d:c216 with the exact captured
+99-byte report descriptor. All ordinary HID interfaces continue to use
+TinyUSB without the workaround.
 
-As a separate A/B experiment, configure the same diagnostic with
-`-DRP2040_USB_HOST_F310_IN_ONLY=ON`, rebuild and cold boot again. Only the
-validated F310's idle interrupt OUT hardware poller (EP 02) is disabled,
-before its first IN request. The `[F310-TEST]` line confirms whether it was
-disabled. No report format or mapping changes are made. This is not a
-production fix; the normal trace remains observational and the integrated
-firmware is unaffected. Explicitly set the experiment option to OFF to
-restore normal behaviour in a reused build directory.
+The F310 enumerated normally but its initial interrupt IN could leave the
+RP2040 hardware poller stuck with CRC/RX overflow flags. Behind the Genesys
+hub the downstream port could also become disabled. In the successful
+diagnostic on commit `5b84d0a`, a software-controlled EPX IN to 0x81,
+with a 64-byte DATA0 receive buffer, observed DATA_SEQ_ERROR and allowed
+subsequent normal 8-byte HID reports to arrive. This is consistent with
+an initial toggle mismatch; the wire-level cause of the earlier CRC and
+overflow flags was not independently captured. The diagnostic was tested
+directly and through the powered hub alongside the keyboard and mouse.
 
-A second, independent experiment matches the Linux usbmon capture:
-`-DRP2040_USB_HOST_F310_IN_ONLY=OFF -DRP2040_USB_HOST_F310_8BYTE=ON`.
-This uses TinyUSB's application interrupt-transfer callback for the validated
-F310 only, requesting 8 bytes rather than the endpoint maximum of 32.
-The hardware endpoint descriptor remains unchanged. The `[F310-8]` line
-and TinyUSB queue trace confirm the request size. Report decoding is unchanged;
-any failed completion which reaches the callback schedules a retry. The old
-RP2040 HCD does not report CRC/overflow errors as failed completions, so this
-experiment is not a fix for a stuck hardware transfer. Do not force abort
-through the unimplemented HCD abort function. Set the option OFF for baseline.
+The production path runs once per configuration, before arming the regular
+interrupt endpoint. It temporarily pauses the interrupt scheduler and drains
+in-flight interrupt polls under the normal IRQ, borrows idle EPX with USB IRQ
+masked, and restores the registers and IRQ afterwards. The first DATA0
+mismatch is the qualified recovery path; if DATA0 was accepted, a second
+DATA1 transfer must also complete to leave TinyUSB expecting DATA0 again.
+Each private transaction is limited to 50 ms, and the scheduler pause is
+bounded to two transactions plus a 2 ms drain. SOF/keep-alives continue.
+The initial reports are discarded; normal HID reports alone update paddles
+and buttons. If the probe is inconclusive it does not start potentially
+out-of-sync polling: reconnect the F310 to retry. Other inputs are unchanged.
+No Pico SDK patch, periodic register mutation, manual endpoint-abort call,
+or diagnostic-specific compile flag is required.
 
-For the direct-connected F310 only, a further opt-in test
-(`-DRP2040_USB_HOST_F310_RECOVERY=ON`) clears the CRC/overflow flags once
-while the first IN transfer remains pending. At the next periodic diagnostic,
-if still pending, it briefly disables the IN hardware poller for 2 ms, clears
-the two flags, and reenables the poller. The HCD-owned buffer and DATA PID
-are not changed and no completion is fabricated. `[F310-REC]` lines show
-both actions; subsequent register snapshots reveal whether the flags recur
-or a report arrives. The probe is bounded to two actions per mount, refuses
-to run when a hub or another device is present, and is not a production
-error-recovery implementation. It can be used with either request length.
-
-E5 tests initialization timing independently:
-`-DRP2040_USB_HOST_F310_IN_ONLY=OFF -DRP2040_USB_HOST_F310_8BYTE=OFF -DRP2040_USB_HOST_F310_RECOVERY=OFF -DRP2040_USB_HOST_F310_SETTLE=ON`.
-The first interrupt IN on the verified F310 is deferred for 100 ms after
-configuration, without blocking TinyUSB task processing. Subsequent IN
-requests and other devices are unchanged. `[F310-E5]` lines mark the delay
-and first request. Repeat direct and behind the hub. E5 is diagnostic-only,
-off by default, and does not patch TinyUSB or handle port reset/recovery.
+Standalone UART logs include `[F310-EPX]` and the trace build also shows the
+read-only `[EPREG]` snapshots. Integrated firmware exposes
+`usb_host_diag.f310_probes`, `f310_probe_failures`, `f310_probe_sie` and
+`f310_probe_buffer` over SWD without UART logging. The old IN-only, 8-byte,
+recovery and settling experiment flags have been removed; use a clean build
+directory. Native tests exercise both packet paths, a failed second probe,
+busy EPX, unrelated pending completion, CRC error, disconnect and address
+reuse. They do not emulate the wire or qualify the final RP2040 image.
 
 ### Wiring
 

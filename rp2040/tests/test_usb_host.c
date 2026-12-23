@@ -61,8 +61,27 @@ int main(void)
     tuh_hid_mount_cb(3,0,different,sizeof(different));
     CHECK(!slot_find(3,0));
     tuh_hid_mount_cb(3,0,f310_desc,sizeof(f310_desc));
+    // One private DATA0 probe (initial DATA1 mismatch), then normal HID.
+    test_usb.int_ep_ctrl = 0x3eu;
+    test_usb.dev_addr_ctrl = 3u;
+    test_usb.sie_ctrl = USB_SIE_CTRL_SOF_EN_BITS | USB_SIE_CTRL_KEEP_ALIVE_EN_BITS |
+                       USB_SIE_CTRL_PULLDOWN_EN_BITS | USB_SIE_CTRL_EP0_INT_1BUF_BITS |
+                       USB_SIE_CTRL_SEND_DATA_BITS;
+    const uint32_t sie_base = test_usb.sie_ctrl & ~USB_SIE_CTRL_SEND_DATA_BITS;
+    test_dpram.epx_ctrl = 0xa0000180u;
+    test_dpram.epx_buf_ctrl = 0x6000u;
     tuh_mount_cb(3);
+    CHECK(usb_host_diag.f310_probes == 1 && usb_host_diag.f310_probe_failures == 0);
+    CHECK(epx_transactions == 1 && epx_pid[0] == USB_BUF_CTRL_DATA0_PID &&
+          epx_addr[0] == (3u | (1u << USB_ADDR_ENDP_ENDPOINT_LSB)));
+    CHECK(!epx_unsafe && usb_irq_enabled && test_usb.int_ep_ctrl == 0x3eu);
+    CHECK(test_usb.dev_addr_ctrl == 3u && test_usb.sie_ctrl == sie_base &&
+          test_dpram.epx_ctrl == 0xa0000180u && test_dpram.epx_buf_ctrl == 0x6000u);
+    CHECK(!(test_usb.sie_status & USB_SIE_STATUS_DATA_SEQ_ERROR_BITS) && !test_usb.buf_status);
     CHECK(polls[3][0] == 1 && usb_host_diag.active_devices == 3);
+    // Duplicate device callback cannot consume another private report.
+    tuh_mount_cb(3);
+    CHECK(epx_transactions == 1 && polls[3][0] == 1);
     CHECK(usb_host_diag.active_keyboards == 1 && usb_host_diag.active_mice == 2 &&
           usb_host_diag.active_gamepads == 1);
 
@@ -109,6 +128,54 @@ int main(void)
     CHECK(!memcmp(app.hid.paddle,"\x80\x80\x80\x80",4));
     CHECK(hid_input_buttons(&app.hid) == 1 && hid_input_any_key_down(&app.hid));
     CHECK(usb_host_diag.gamepad_dev == 0 && app.hid.mouse_buttons == 2);
+    // Reconnect at the same address; tolerate an already-synchronised device
+    // by consuming a valid DATA0 and a valid DATA1 before first normal IN.
+    epx_index = 0;
+    epx_results[0] = epx_results[1] = EPX_DATA;
+    tuh_hid_mount_cb(3,0,f310_desc,sizeof(f310_desc));
+    tuh_mount_cb(3);
+    CHECK(usb_host_diag.f310_probes == 2 && !usb_host_diag.f310_probe_failures);
+    CHECK(epx_transactions == 3 && epx_pid[0] == USB_BUF_CTRL_DATA0_PID &&
+          epx_pid[1] == USB_BUF_CTRL_DATA1_PID);
+    CHECK(usb_irq_enabled && !epx_unsafe && test_usb.int_ep_ctrl == 0x3eu);
+    // A timeout after DATA0 was consumed must not queue a DATA0 poll when
+    // the device may be expecting DATA1; other HID ownership is unaffected.
+    tuh_umount_cb(3);
+    epx_index = 0;
+    epx_results[1] = EPX_TIMEOUT;
+    unsigned saved_poll = polls[3][0];
+    tuh_hid_mount_cb(3,0,f310_desc,sizeof(f310_desc));
+    uint64_t before = mock_us;
+    tuh_mount_cb(3);
+    CHECK(usb_host_diag.f310_probes == 3 && usb_host_diag.f310_probe_failures == 1);
+    CHECK(mock_us - before >= 50000u && mock_us - before < 110000u);
+    CHECK(polls[3][0] == saved_poll && usb_irq_enabled && !epx_running);
+    CHECK(!memcmp(app.hid.paddle,"\x80\x80\x80\x80",4));
+    CHECK(hid_input_buttons(&app.hid) == 1 && app.hid.mouse_buttons == 2);
+    usb_host_task();
+    CHECK(polls[3][0] == saved_poll);
+    tuh_umount_cb(3);
+    // EPX busy or a pending unrelated completion: fail without touching them.
+    unsigned saved_transactions = epx_transactions;
+    test_dpram.epx_buf_ctrl = USB_BUF_CTRL_AVAIL;
+    CHECK(!f310_probe_epx(3) && test_dpram.epx_buf_ctrl == USB_BUF_CTRL_AVAIL);
+    test_dpram.epx_buf_ctrl = 0x6000u;
+    test_usb.buf_status = 4u;
+    CHECK(!f310_probe_epx(3) && test_usb.buf_status == 4u);
+    CHECK(usb_irq_enabled && test_usb.int_ep_ctrl == 0x3eu &&
+          epx_transactions == saved_transactions);
+    test_usb.buf_status = 0;
+    // CRC is not a DATA PID mismatch; don't claim resynchronisation.
+    epx_index = 0;
+    epx_results[0] = EPX_CRC;
+    CHECK(!f310_probe_epx(3) && usb_irq_enabled && test_usb.int_ep_ctrl == 0x3eu);
+    // Disconnect during the private transfer: keep the root event pending.
+    epx_index = 0;
+    epx_results[0] = EPX_DISCONNECT;
+    CHECK(!f310_probe_epx(3) && usb_irq_enabled && test_usb.int_ep_ctrl == 0x3eu);
+    CHECK(test_usb.ints & USB_INTS_HOST_CONN_DIS_BITS);
+    test_usb.ints = 0;
+    CHECK(!epx_unsafe);
     // Simulate TinyUSB's recursive downstream callbacks on hub removal.
     root_connected = false;
     tuh_umount_cb(2); tuh_umount_cb(4); tuh_umount_cb(1);
