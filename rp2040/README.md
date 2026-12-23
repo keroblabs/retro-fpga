@@ -197,6 +197,17 @@ production fix; the normal trace remains observational and the integrated
 firmware is unaffected. Explicitly set the experiment option to OFF to
 restore normal behaviour in a reused build directory.
 
+A second, independent experiment matches the Linux usbmon capture:
+`-DRP2040_USB_HOST_F310_IN_ONLY=OFF -DRP2040_USB_HOST_F310_8BYTE=ON`.
+This uses TinyUSB's application interrupt-transfer callback for the validated
+F310 only, requesting 8 bytes rather than the endpoint maximum of 32.
+The hardware endpoint descriptor remains unchanged. The `[F310-8]` line
+and TinyUSB queue trace confirm the request size. Report decoding is unchanged;
+any failed completion which reaches the callback schedules a retry. The old
+RP2040 HCD does not report CRC/overflow errors as failed completions, so this
+experiment is not a fix for a stuck hardware transfer. Do not force abort
+through the unimplemented HCD abort function. Set the option OFF for baseline.
+
 ### Wiring
 
 * J4 USB data pair connects to the chip's USB PHY. The daughterboard does

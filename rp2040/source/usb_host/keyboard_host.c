@@ -217,6 +217,10 @@ typedef struct {
     hid_keyboard_report_t prev;
     uint8_t mouse_buttons;
     f310_report_t gamepad;
+#ifdef RETRO_USB_HOST_F310_8BYTE
+    /* Reserve an entire hardware packet even for the shorter request. */
+    _Alignas(4) uint8_t f310_rx[64];
+#endif
 } hid_slot_t;
 static hid_slot_t slots[HID_STATE_MAX];
 static bool configured[CFG_TUH_DEVICE_MAX + 1];
@@ -260,10 +264,44 @@ void tusb_time_delay_ms_api(uint32_t ms)
     usb_host_diag.delay_completed++;
 }
 
+#ifdef RETRO_USB_HOST_F310_8BYTE
+static void f310_raw_complete(tuh_xfer_t *xfer)
+{
+    hid_slot_t *s = slot_find(xfer->daddr, (uint8_t)xfer->user_data);
+    if (!s || !s->configured || s->kind != KIND_F310 || xfer->ep_addr != 0x81) return;
+    if (xfer->result == XFER_RESULT_SUCCESS && xfer->actual_len <= sizeof(s->f310_rx)) {
+        tuh_hid_report_received_cb(s->dev_addr, s->instance, s->f310_rx,
+                                   (uint16_t)xfer->actual_len);
+    } else {
+        log_line("[F310-8] transfer result=%u length=%lu; retrying",
+                 (unsigned)xfer->result, (unsigned long)xfer->actual_len);
+        usb_host_diag.poll_failures++;
+        s->poll_pending = true;
+        s->retry_at = now_ms() + RETRY_MS;
+    }
+}
+
+static bool f310_request_8byte(hid_slot_t *s)
+{
+    tuh_xfer_t xfer = {
+        .daddr = s->dev_addr, .ep_addr = 0x81,
+        .buflen = F310_REPORT_SIZE, .buffer = s->f310_rx,
+        .complete_cb = f310_raw_complete, .user_data = s->instance
+    };
+    return tuh_edpt_xfer(&xfer);
+}
+#endif
+
 static void request_poll(hid_slot_t *s)
 {
     if (!s->configured) return;
-    if (tuh_hid_receive_report(s->dev_addr, s->instance)) {
+    bool queued;
+#ifdef RETRO_USB_HOST_F310_8BYTE
+    if (s->kind == KIND_F310) queued = f310_request_8byte(s);
+    else
+#endif
+    queued = tuh_hid_receive_report(s->dev_addr, s->instance);
+    if (queued) {
         usb_host_diag.poll_requests++;
         if (!s->seen_report && usb_host_diag.poll_requests == 1)
             log_line("[HID] first interrupt IN request accepted");
@@ -461,6 +499,9 @@ void tuh_mount_cb(uint8_t dev_addr)
 #ifdef RETRO_USB_HOST_STACK_TRACE
             if (slots[i].kind == KIND_F310) {
                 trace_interrupt_endpoints("F310 before IN");
+#ifdef RETRO_USB_HOST_F310_8BYTE
+                log_line("[F310-8] request=%u endpoint=81", F310_REPORT_SIZE);
+#endif
 #ifdef RETRO_USB_HOST_F310_IN_ONLY
                 f310_disable_idle_out(dev_addr);
 #endif
