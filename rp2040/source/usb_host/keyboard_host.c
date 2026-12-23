@@ -214,6 +214,9 @@ typedef struct {
     uint8_t dev_addr, instance, protocol;
     hid_kind_t kind;
     uint32_t retry_at;
+#ifdef RETRO_USB_HOST_F310_SETTLE
+    bool first_poll_deferred;
+#endif
     hid_keyboard_report_t prev;
     uint8_t mouse_buttons;
     f310_report_t gamepad;
@@ -298,6 +301,9 @@ static bool f310_request_8byte(hid_slot_t *s)
 static void request_poll(hid_slot_t *s)
 {
     if (!s->configured) return;
+#ifdef RETRO_USB_HOST_F310_SETTLE
+    if (s->first_poll_deferred) return;
+#endif
     bool queued;
 #ifdef RETRO_USB_HOST_F310_8BYTE
     if (s->kind == KIND_F310) queued = f310_request_8byte(s);
@@ -322,13 +328,37 @@ static void request_poll(hid_slot_t *s)
     }
 }
 
+/* Start the initial transfer immediately, except in the isolated E5
+ * experiment. Keep processing the host task during the settling interval. */
+static void start_poll(hid_slot_t *s)
+{
+#ifdef RETRO_USB_HOST_F310_SETTLE
+    if (s->kind == KIND_F310) {
+        s->first_poll_deferred = true;
+        s->retry_at = now_ms() + 100u;
+        log_line("[F310-E5] delaying first IN by 100 ms");
+        return;
+    }
+#endif
+    request_poll(s);
+}
+
 static void retry_pending_polls(void)
 {
     uint32_t now = now_ms();
-    for (unsigned i = 0; i < HID_STATE_MAX; ++i)
-        if (slots[i].valid && slots[i].poll_pending &&
-            (int32_t)(now - slots[i].retry_at) >= 0)
-            request_poll(&slots[i]);
+    for (unsigned i = 0; i < HID_STATE_MAX; ++i) {
+        hid_slot_t *s = &slots[i];
+        if (!s->valid || (int32_t)(now - s->retry_at) < 0) continue;
+#ifdef RETRO_USB_HOST_F310_SETTLE
+        if (s->first_poll_deferred) {
+            s->first_poll_deferred = false;
+            log_line("[F310-E5] settling complete; requesting first IN");
+            request_poll(s);
+            continue;
+        }
+#endif
+        if (s->poll_pending) request_poll(s);
+    }
 }
 
 /* The event hook sees both root and downstream events; never treat a
@@ -568,9 +598,15 @@ void tuh_mount_cb(uint8_t dev_addr)
 #endif
             }
 #endif
-            request_poll(&slots[i]);
+            start_poll(&slots[i]);
 #ifdef RETRO_USB_HOST_STACK_TRACE
-            if (slots[i].kind == KIND_F310) trace_interrupt_endpoints("F310 after IN");
+            if (slots[i].kind == KIND_F310) {
+#ifdef RETRO_USB_HOST_F310_SETTLE
+                trace_interrupt_endpoints("F310 IN deferred");
+#else
+                trace_interrupt_endpoints("F310 after IN");
+#endif
+            }
 #endif
         }
     refresh_counts();
@@ -621,7 +657,7 @@ void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t instance,
              (unsigned)kind, tuh_hid_get_protocol(dev_addr, instance), desc_len);
     if (configured[dev_addr]) {
         s->configured = true;
-        request_poll(s);
+        start_poll(s);
     }
     refresh_counts();
 }

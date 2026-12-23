@@ -219,6 +219,14 @@ or a report arrives. The probe is bounded to two actions per mount, refuses
 to run when a hub or another device is present, and is not a production
 error-recovery implementation. It can be used with either request length.
 
+E5 tests initialization timing independently:
+`-DRP2040_USB_HOST_F310_IN_ONLY=OFF -DRP2040_USB_HOST_F310_8BYTE=OFF -DRP2040_USB_HOST_F310_RECOVERY=OFF -DRP2040_USB_HOST_F310_SETTLE=ON`.
+The first interrupt IN on the verified F310 is deferred for 100 ms after
+configuration, without blocking TinyUSB task processing. Subsequent IN
+requests and other devices are unchanged. `[F310-E5]` lines mark the delay
+and first request. Repeat direct and behind the hub. E5 is diagnostic-only,
+off by default, and does not patch TinyUSB or handle port reset/recovery.
+
 ### Wiring
 
 * J4 USB data pair connects to the chip's USB PHY. The daughterboard does
