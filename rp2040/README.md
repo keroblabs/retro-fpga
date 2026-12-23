@@ -208,6 +208,17 @@ RP2040 HCD does not report CRC/overflow errors as failed completions, so this
 experiment is not a fix for a stuck hardware transfer. Do not force abort
 through the unimplemented HCD abort function. Set the option OFF for baseline.
 
+For the direct-connected F310 only, a further opt-in test
+(`-DRP2040_USB_HOST_F310_RECOVERY=ON`) clears the CRC/overflow flags once
+while the first IN transfer remains pending. At the next periodic diagnostic,
+if still pending, it briefly disables the IN hardware poller for 2 ms, clears
+the two flags, and reenables the poller. The HCD-owned buffer and DATA PID
+are not changed and no completion is fabricated. `[F310-REC]` lines show
+both actions; subsequent register snapshots reveal whether the flags recur
+or a report arrives. The probe is bounded to two actions per mount, refuses
+to run when a hub or another device is present, and is not a production
+error-recovery implementation. It can be used with either request length.
+
 ### Wiring
 
 * J4 USB data pair connects to the chip's USB PHY. The daughterboard does

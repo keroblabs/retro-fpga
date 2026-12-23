@@ -217,6 +217,9 @@ typedef struct {
     hid_keyboard_report_t prev;
     uint8_t mouse_buttons;
     f310_report_t gamepad;
+#ifdef RETRO_USB_HOST_F310_RECOVERY
+    uint8_t recovery_phase;
+#endif
 #ifdef RETRO_USB_HOST_F310_8BYTE
     /* Reserve an entire hardware packet even for the shorter request. */
     _Alignas(4) uint8_t f310_rx[64];
@@ -461,6 +464,64 @@ static void trace_interrupt_endpoints(const char *phase)
                  (unsigned long)usbh_dpram->int_ep_buffer_ctrl[i].ctrl);
     }
 }
+#ifdef RETRO_USB_HOST_F310_RECOVERY
+/* Two bounded, opt-in experiments with a directly attached F310 only.
+ * Keep the HCD-owned buffer, DATA PID and pending transfer intact. Do not
+ * call the unimplemented RP2040 abort or fabricate a completion event. */
+static void f310_recovery_probe(void)
+{
+    const uint32_t errors = USB_SIE_STATUS_CRC_ERROR_BITS |
+                            USB_SIE_STATUS_RX_OVERFLOW_BITS;
+    if (usb_host_diag.active_devices != 1 || usb_host_diag.active_gamepads != 1 ||
+        tuh_mounted(CFG_TUH_DEVICE_MAX + 1) || !hcd_port_connect_status(0)) return;
+    for (unsigned n = 0; n < HID_STATE_MAX; ++n) {
+        hid_slot_t *s = &slots[n];
+        if (!s->valid || !s->configured || s->kind != KIND_F310 ||
+            s->seen_report || s->recovery_phase >= 2 ||
+            tuh_hid_receive_ready(s->dev_addr, s->instance)) continue;
+        uint32_t target = s->dev_addr | (1u << USB_ADDR_ENDP1_ENDPOINT_LSB);
+        uint32_t out = s->dev_addr | (2u << USB_ADDR_ENDP1_ENDPOINT_LSB) |
+                       USB_ADDR_ENDP1_INTEP_DIR_BITS;
+        uint32_t active = usb_hw->int_ep_ctrl;
+        unsigned in = USB_HOST_INTERRUPT_ENDPOINTS;
+        for (unsigned i = 0; i < USB_HOST_INTERRUPT_ENDPOINTS; ++i) {
+            if (!(active & (1u << (i + 1u)))) continue;
+            uint32_t addr = usb_hw->int_ep_addr_ctrl[i];
+            if (addr == target) in = i;
+            else if (addr != out || usbh_dpram->int_ep_buffer_ctrl[i].ctrl != 0)
+                return; // Not isolated, or OUT has a queued transfer.
+        }
+        if (in == USB_HOST_INTERRUPT_ENDPOINTS) return;
+        uint32_t buf = usbh_dpram->int_ep_buffer_ctrl[in].ctrl;
+        if ((buf & (USB_BUF_CTRL_AVAIL | USB_BUF_CTRL_FULL)) != USB_BUF_CTRL_AVAIL)
+            return;
+        if (s->recovery_phase == 0) {
+            uint32_t before = usb_hw->sie_status & errors;
+            if (!before) return;
+            s->recovery_phase = 1;
+            hw_clear_bits(&usb_hw->sie_status, errors);
+            log_line("[F310-REC] clear errors before=%08lX after=%08lX",
+                     (unsigned long)before, (unsigned long)(usb_hw->sie_status & errors));
+        } else {
+            s->recovery_phase = 2;
+            uint32_t bit = 1u << (in + 1u);
+            log_line("[F310-REC] pause slot=%u errors=%08lX BUF=%08lX",
+                     in + 1u, (unsigned long)(usb_hw->sie_status & errors),
+                     (unsigned long)buf);
+            hw_clear_bits(&usb_hw->int_ep_ctrl, bit);
+            busy_wait_ms(2); // Let a full-speed frame and in-flight poll drain.
+            hw_clear_bits(&usb_hw->sie_status, errors);
+            if (hcd_port_connect_status(0) && usb_hw->int_ep_addr_ctrl[in] == target)
+                hw_set_bits(&usb_hw->int_ep_ctrl, bit);
+            log_line("[F310-REC] resume ACTIVE=%08lX errors=%08lX BUF=%08lX",
+                     (unsigned long)usb_hw->int_ep_ctrl,
+                     (unsigned long)(usb_hw->sie_status & errors),
+                     (unsigned long)usbh_dpram->int_ep_buffer_ctrl[in].ctrl);
+        }
+        return;
+    }
+}
+#endif
 #ifdef RETRO_USB_HOST_F310_IN_ONLY
 /* Standalone experiment: disable ONLY the validated F310's unused EP 02
  * hardware poller, before the first IN request. Leave class/endpoint
@@ -693,7 +754,7 @@ rearm:
     request_poll(s);
 }
 
-/* Observe the native host and endpoint state without altering USB registers.
+/* Observe native host and endpoint state (read-only unless the explicit recovery probe is enabled).
  * The LED still reflects the original five test stages. */
 static void diagnostic_task(void)
 {
@@ -726,6 +787,9 @@ static void diagnostic_task(void)
              (unsigned long)usb_host_diag.usb_intr,
              (unsigned long)usb_host_diag.usb_frame);
     if (usb_host_diag.active_gamepads) trace_interrupt_endpoints("periodic");
+#ifdef RETRO_USB_HOST_F310_RECOVERY
+    f310_recovery_probe();
+#endif
     log_line("[TRACE] dropped=%lu truncated=%lu IRQ-skipped=%lu app-dropped=%lu",
              (unsigned long)usb_host_diag.trace_dropped_fragments,
              (unsigned long)usb_host_diag.trace_truncated_fragments,
