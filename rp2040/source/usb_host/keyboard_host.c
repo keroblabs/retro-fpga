@@ -475,13 +475,51 @@ static void slot_remove(hid_slot_t *s)
 }
 
 #ifdef RETRO_USB_HOST_STACK_TRACE
+static int f310_find_in_slot(uint8_t dev_addr)
+{
+    uint32_t target = dev_addr | (1u << USB_ADDR_ENDP1_ENDPOINT_LSB);
+    uint32_t mask = USB_ADDR_ENDP1_ADDRESS_BITS | USB_ADDR_ENDP1_ENDPOINT_BITS |
+                    USB_ADDR_ENDP1_INTEP_DIR_BITS;
+    for (unsigned i = 0; i < USB_HOST_INTERRUPT_ENDPOINTS; ++i) {
+        if ((usb_hw->int_ep_addr_ctrl[i] & mask) == target) return (int)i;
+    }
+    return -1;
+}
+
+static void f310_prefill_dpram(uint8_t dev_addr)
+{
+    int slot = f310_find_in_slot(dev_addr);
+    if (slot < 0) return;
+    uint32_t off = usbh_dpram->int_ep_ctrl[slot].ctrl & 0xFFFFu;
+    if (off > USB_DPRAM_SIZE - 64u) return;
+    volatile uint8_t *p = ((volatile uint8_t *)usbh_dpram) + off;
+    for (unsigned i = 0; i < 64u; ++i) p[i] = 0xAAu;
+    log_line("[DPRAM] prefilled slot=%d off=0x%04lX with 0xAA", slot + 1, (unsigned long)off);
+}
+
+static void f310_dump_dpram(uint8_t dev_addr)
+{
+    int slot = f310_find_in_slot(dev_addr);
+    if (slot < 0) return;
+    uint32_t off = usbh_dpram->int_ep_ctrl[slot].ctrl & 0xFFFFu;
+    if (off > USB_DPRAM_SIZE - 64u) return;
+    volatile uint8_t *p = ((volatile uint8_t *)usbh_dpram) + off;
+    for (unsigned row = 0; row < 64u; row += 16u) {
+        char hex[64];
+        for (unsigned j = 0; j < 16u; ++j)
+            snprintf(hex + j * 3u, sizeof(hex) - j * 3u, "%02X ", p[row + j]);
+        log_line("[DPRAM] %02X: %s", row, hex);
+    }
+}
+
 /* Snapshot the native HCD hardware slots, not the HID interface numbers.
  * A snapshot is observational and can race a transfer completion. */
 static void trace_interrupt_endpoints(const char *phase)
 {
+    uint32_t sie = usb_hw->sie_status;
     uint32_t active = usb_hw->int_ep_ctrl;
     log_line("[EPREG] %s SIE=%08lX ACTIVE=%08lX STALL_NAK=%08lX NAK_POLL=%08lX",
-             phase, (unsigned long)usb_hw->sie_status, (unsigned long)active,
+             phase, (unsigned long)sie, (unsigned long)active,
              (unsigned long)usb_hw->ep_nak_stall_status,
              (unsigned long)usb_hw->nak_poll);
     for (unsigned i = 0; i < USB_HOST_INTERRUPT_ENDPOINTS; ++i) {
@@ -492,6 +530,25 @@ static void trace_interrupt_endpoints(const char *phase)
                  (unsigned long)addr,
                  (unsigned long)usbh_dpram->int_ep_ctrl[i].ctrl,
                  (unsigned long)usbh_dpram->int_ep_buffer_ctrl[i].ctrl);
+    }
+    if (strcmp(phase, "periodic") == 0) {
+        for (unsigned i = 0; i < HID_STATE_MAX; ++i) {
+            if (slots[i].valid && slots[i].configured && slots[i].kind == KIND_F310) {
+                f310_dump_dpram(slots[i].dev_addr);
+                f310_prefill_dpram(slots[i].dev_addr);
+                break;
+            }
+        }
+        /* Clear WC error/handshake bits so next snapshot shows recurring events. */
+        hw_clear_bits(&usb_hw->sie_status,
+                      USB_SIE_STATUS_DATA_SEQ_ERROR_BITS |
+                      USB_SIE_STATUS_ACK_REC_BITS |
+                      USB_SIE_STATUS_STALL_REC_BITS |
+                      USB_SIE_STATUS_NAK_REC_BITS |
+                      USB_SIE_STATUS_RX_TIMEOUT_BITS |
+                      USB_SIE_STATUS_RX_OVERFLOW_BITS |
+                      USB_SIE_STATUS_BIT_STUFF_ERROR_BITS |
+                      USB_SIE_STATUS_CRC_ERROR_BITS);
     }
 }
 #ifdef RETRO_USB_HOST_F310_RECOVERY
@@ -575,6 +632,86 @@ static void f310_disable_idle_out(uint8_t dev_addr)
     log_line("[F310-TEST] OUT slot not found dev=%u", dev_addr);
 }
 #endif
+
+static void f310_probe_epx(uint8_t dev_addr)
+{
+    const uint32_t sie_base = USB_SIE_CTRL_SOF_EN_BITS | USB_SIE_CTRL_KEEP_ALIVE_EN_BITS |
+                              USB_SIE_CTRL_PULLDOWN_EN_BITS | USB_SIE_CTRL_EP0_INT_1BUF_BITS;
+    const uint32_t wc_mask = USB_SIE_STATUS_DATA_SEQ_ERROR_BITS | USB_SIE_STATUS_ACK_REC_BITS |
+                             USB_SIE_STATUS_STALL_REC_BITS | USB_SIE_STATUS_NAK_REC_BITS |
+                             USB_SIE_STATUS_RX_TIMEOUT_BITS | USB_SIE_STATUS_RX_OVERFLOW_BITS |
+                             USB_SIE_STATUS_BIT_STUFF_ERROR_BITS | USB_SIE_STATUS_CRC_ERROR_BITS |
+                             USB_SIE_STATUS_TRANS_COMPLETE_BITS;
+    const uint32_t err_mask = USB_SIE_STATUS_DATA_SEQ_ERROR_BITS | USB_SIE_STATUS_STALL_REC_BITS |
+                              USB_SIE_STATUS_RX_TIMEOUT_BITS | USB_SIE_STATUS_RX_OVERFLOW_BITS |
+                              USB_SIE_STATUS_BIT_STUFF_ERROR_BITS | USB_SIE_STATUS_CRC_ERROR_BITS;
+
+    hcd_int_disable(0);
+    for (unsigned attempt = 0; attempt < 2u; ++attempt) {
+        volatile uint8_t *buf = usbh_dpram->epx_data;
+        for (unsigned i = 0; i < 64u; ++i) buf[i] = 0xAAu;
+        hw_clear_bits(&usb_hw->buf_status, 1u);
+        hw_clear_bits(&usb_hw->sie_status, wc_mask);
+
+        usb_hw->dev_addr_ctrl = (uint32_t)(dev_addr | (1u << USB_ADDR_ENDP_ENDPOINT_LSB));
+        usbh_dpram->epx_ctrl = EP_CTRL_ENABLE_BITS | EP_CTRL_INTERRUPT_PER_BUFFER |
+                               (TUSB_XFER_INTERRUPT << EP_CTRL_BUFFER_TYPE_LSB) | 0x180u;
+        uint32_t bctrl = 64u | USB_BUF_CTRL_LAST | USB_BUF_CTRL_SEL |
+                         (attempt ? USB_BUF_CTRL_DATA1_PID : USB_BUF_CTRL_DATA0_PID);
+        usbh_dpram->epx_buf_ctrl = bctrl;
+        busy_wait_at_least_cycles(12);
+        usbh_dpram->epx_buf_ctrl = bctrl | USB_BUF_CTRL_AVAIL;
+
+        uint32_t sctrl = sie_base | USB_SIE_CTRL_RECEIVE_DATA_BITS | USB_SIE_CTRL_SOF_SYNC_BITS;
+        usb_hw->sie_ctrl = sctrl;
+        busy_wait_at_least_cycles(12);
+        usb_hw->sie_ctrl = sctrl | USB_SIE_CTRL_START_TRANS_BITS;
+
+        uint32_t start = now_ms();
+        uint32_t bstat = 0, sstat = 0;
+        while ((now_ms() - start) < 50u) {
+            bstat = usb_hw->buf_status;
+            sstat = usb_hw->sie_status;
+            if ((bstat & 1u) || (sstat & (USB_SIE_STATUS_TRANS_COMPLETE_BITS | err_mask))) break;
+        }
+        uint32_t end_bctrl = usbh_dpram->epx_buf_ctrl;
+        uint8_t snap[32];
+        for (unsigned i = 0; i < 32u; ++i) snap[i] = buf[i];
+
+        usb_hw->sie_ctrl = sie_base | USB_SIE_CTRL_STOP_TRANS_BITS;
+        busy_wait_at_least_cycles(12);
+        usb_hw->sie_ctrl = sie_base;
+        usbh_dpram->epx_buf_ctrl = 0;
+        hw_clear_bits(&usb_hw->buf_status, 1u);
+        hw_clear_bits(&usb_hw->sie_status, wc_mask);
+
+        log_line("[F310-EPX] #%u BSTAT=%08lX SIE=%08lX BCTRL=%08lX",
+                 attempt, (unsigned long)bstat, (unsigned long)sstat, (unsigned long)end_bctrl);
+        for (unsigned row = 0; row < 32u; row += 16u) {
+            char hex[64];
+            for (unsigned j = 0; j < 16u; ++j)
+                snprintf(hex + j * 3u, sizeof(hex) - j * 3u, "%02X ", snap[row + j]);
+            log_line("[F310-EPX] %02X: %s", row, hex);
+        }
+        if (!(bstat & 1u)) break;
+    }
+    hcd_int_enable(0);
+}
+
+static void f310_start_interrupt_in(hid_slot_t *s)
+{
+    trace_interrupt_endpoints("F310 before IN");
+    f310_probe_epx(s->dev_addr);
+    f310_prefill_dpram(s->dev_addr);
+#ifdef RETRO_USB_HOST_F310_8BYTE
+    log_line("[F310-8] request=%u endpoint=81", F310_REPORT_SIZE);
+#endif
+#ifdef RETRO_USB_HOST_F310_IN_ONLY
+    f310_disable_idle_out(s->dev_addr);
+#endif
+    request_poll(s);
+    trace_interrupt_endpoints("F310 after IN");
+}
 #endif
 
 void tuh_mount_cb(uint8_t dev_addr)
@@ -583,32 +720,21 @@ void tuh_mount_cb(uint8_t dev_addr)
     usb_host_diag.device_mounts++;
     configured[dev_addr] = true;
     log_line("[USB] configured dev=%u", dev_addr);
+
     /* Start interrupt polling only after this device's interfaces configure. */
     for (unsigned i = 0; i < HID_STATE_MAX; ++i)
         if (slots[i].valid && slots[i].dev_addr == dev_addr) {
             slots[i].configured = true;
+
 #ifdef RETRO_USB_HOST_STACK_TRACE
             if (slots[i].kind == KIND_F310) {
-                trace_interrupt_endpoints("F310 before IN");
-#ifdef RETRO_USB_HOST_F310_8BYTE
-                log_line("[F310-8] request=%u endpoint=81", F310_REPORT_SIZE);
-#endif
-#ifdef RETRO_USB_HOST_F310_IN_ONLY
-                f310_disable_idle_out(dev_addr);
-#endif
+                f310_start_interrupt_in(&slots[i]);
+                continue;
             }
 #endif
-            start_poll(&slots[i]);
-#ifdef RETRO_USB_HOST_STACK_TRACE
-            if (slots[i].kind == KIND_F310) {
-#ifdef RETRO_USB_HOST_F310_SETTLE
-                trace_interrupt_endpoints("F310 IN deferred");
-#else
-                trace_interrupt_endpoints("F310 after IN");
-#endif
-            }
-#endif
+            request_poll(&slots[i]);
         }
+
     refresh_counts();
 }
 
