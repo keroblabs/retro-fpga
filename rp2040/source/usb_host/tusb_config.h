@@ -20,6 +20,11 @@
 /* Diagnostic image only. TinyUSB emits partial lines through this callback;
  * do not route them to disabled Pico stdio or the integrated Ethernet UART. */
 #ifdef RETRO_USB_HOST_STACK_TRACE
+/* Pico SDK may supply CFG_TUSB_DEBUG on the compiler command line.
+ * Deliberately override it for this diagnostic profile. */
+#ifdef CFG_TUSB_DEBUG
+#undef CFG_TUSB_DEBUG
+#endif
 #define CFG_TUSB_DEBUG 2
 #define CFG_TUSB_DEBUG_PRINTF retro_usb_debug_printf
 #endif
