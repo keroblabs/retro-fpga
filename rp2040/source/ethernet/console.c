@@ -40,6 +40,8 @@ static void execute(console_t *c, const console_context_t *ctx)
                  "status   Apple service and Ethernet status\r\n"
                  "version  Firmware console revision\r\n"
                  "uptime   RP2040 uptime\r\n"
+                 "mouse    Mouse IRQ and mailbox diagnostics\r\n"
+                 "mouseirq on|off  Diagnostic IRQ wire override\r\n"
                  "reset    Plain Apple CPU reset\r\n"
                  "quit     Close this session\r\n" PROMPT);
     } else if (!strcmp(word,"version")) {
@@ -76,6 +78,36 @@ static void execute(console_t *c, const console_context_t *ctx)
                  (unsigned long)ctx->mdio_fail,
                  ctx->network_time[0]?ctx->network_time:"not synchronized");
         c->output_len=strlen((char *)c->output); c->output_off=0;
+    } else if (!strcmp(word,"mouse")) {
+        const iomem_t *io=&ctx->app->iomem;
+        snprintf((char *)c->output,sizeof c->output,
+                 "Mouse mode: $%02X pending: $%02X last SERVE: $%02X\r\n"
+                 "IRQ sent: %u inhibit: %u assert/release: %lu/%lu\r\n"
+                 "VBL counter: %u valid: %u edges: %lu\r\n"
+                 "INIT: %lu SET: %lu CLAMP: %lu SERVE: %lu READ: %lu\r\n"
+                 "CLEAR: %lu POS: %lu HOME: %lu COUT: %lu CIN: %lu\r\n"
+                 "XY: %u,%u button: %u\r\n"
+                 "IOMEM phase: %u command: $%02X commands: %lu RX/TX: %lu/%lu\r\n" PROMPT,
+                 (unsigned)io->mouse.mode,(unsigned)io->mouse.irq,(unsigned)io->last_mouse_serve,
+                 (unsigned)io->sent_mouse_irq,(unsigned)io->mouse_irq_inhibit,
+                 (unsigned long)io->mouse_irq_asserts,(unsigned long)io->mouse_irq_releases,
+                 (unsigned)io->vbl_count,(unsigned)io->vbl_valid,(unsigned long)io->mouse_vbl_edges,
+                 (unsigned long)io->mouse_calls[MOUSE_INIT],(unsigned long)io->mouse_calls[MOUSE_SET],
+                 (unsigned long)io->mouse_calls[MOUSE_CLAMP],(unsigned long)io->mouse_calls[MOUSE_SERVE],
+                 (unsigned long)io->mouse_calls[MOUSE_READ],(unsigned long)io->mouse_calls[MOUSE_CLEAR],
+                 (unsigned long)io->mouse_calls[MOUSE_POS],(unsigned long)io->mouse_calls[MOUSE_HOME],
+                 (unsigned long)io->mouse_calls[MOUSE_COUT],(unsigned long)io->mouse_calls[MOUSE_CIN],
+                 (unsigned)io->mouse.x,(unsigned)io->mouse.y,(unsigned)io->mouse.button,
+                 (unsigned)io->phase,(unsigned)io->command,(unsigned long)io->commands,
+                 (unsigned long)io->consumed,(unsigned long)io->accepted);
+        c->output_len=strlen((char *)c->output); c->output_off=0;
+    } else if (!strcmp(word,"mouseirq off") || !strcmp(word,"mouseirq on")) {
+        // The cooperative IOMEM owner publishes the level, never Telnet.
+        // Preserve the card mode and pending causes for diagnosis.
+        ctx->app->iomem.mouse_irq_inhibit=!strcmp(word,"mouseirq off");
+        output(c,ctx->app->iomem.mouse_irq_inhibit?
+            "Mouse IRQ inhibited (pending causes retained; check mouse)\r\n" PROMPT:
+            "Mouse IRQ enabled (check mouse)\r\n" PROMPT);
     } else if (!strcmp(word,"reset")) {
         if (app_request_cpu_reset(ctx->app,ctx->now)) {
             c->waiting_reset=true;

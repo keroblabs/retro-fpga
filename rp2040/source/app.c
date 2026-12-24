@@ -91,6 +91,7 @@ static bool issue_cpu_reset(firmware_app_t *app, uint64_t now_us)
     app->hid.repeat_key = 0;
     mouse_card_reset(&app->iomem.mouse);
     app->iomem.sent_mouse_irq = app->iomem.vbl_valid = false;
+    app->iomem.mouse_irq_inhibit = false;
     app->iomem.next_vbl_poll = 0;
     keyboard_flush(&app->keyboard);
     // RTL clears the mailbox during a 16-CPU-period reset pulse.

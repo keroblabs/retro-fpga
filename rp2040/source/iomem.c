@@ -38,8 +38,11 @@ static bool mouse_command(uint8_t cmd)
 static void execute_mouse(iomem_t *io)
 {
     const bool vbl_enabled = (io->mouse.mode & MOUSE_IRQ_VBL) != 0;
+    const uint8_t cmd=io->command-IOMEM_MOUSE_BASE;
+    ++io->mouse_calls[cmd];
     io->mouse_length=(uint8_t)mouse_card_execute(&io->mouse,
-        io->command-IOMEM_MOUSE_BASE,io->mouse_params,io->mouse_response);
+        cmd,io->mouse_params,io->mouse_response);
+    if (cmd==MOUSE_SERVE) io->last_mouse_serve=io->mouse_response[0];
     if (vbl_enabled != ((io->mouse.mode & MOUSE_IRQ_VBL) != 0)) {
         io->vbl_valid=false;
         io->next_vbl_poll=0;
@@ -77,11 +80,14 @@ iomem_event_t iomem_step(iomem_t *io, uint64_t now_us, iomem_frame_fn frame,
     spi_reply_t reply;
     // Acknowledge SERVE/SET/INIT only after the wire IRQ level is updated.
     // Keep SPI level changes out of the byte handshake itself.
+    const bool want_irq=io->mouse.irq!=0 && !io->mouse_irq_inhibit;
     if ((io->phase==IOMEM_IDLE || io->phase==IOMEM_WAIT_FREE) &&
-        io->sent_mouse_irq != (io->mouse.irq!=0)) {
-        if (!frame(ctx,SPI_MOUSE_IRQ,io->mouse.irq!=0,&reply))
+        io->sent_mouse_irq != want_irq) {
+        if (!frame(ctx,SPI_MOUSE_IRQ,want_irq,&reply))
             return IOMEM_BAD_FRAME;
-        io->sent_mouse_irq=io->mouse.irq!=0;
+        io->sent_mouse_irq=want_irq;
+        if (want_irq) ++io->mouse_irq_asserts;
+        else ++io->mouse_irq_releases;
         return IOMEM_NO_EVENT;
     }
     switch (io->phase) {
@@ -90,8 +96,10 @@ iomem_event_t iomem_step(iomem_t *io, uint64_t now_us, iomem_frame_fn frame,
         // timer. A counter change survives a brief busy mailbox window.
         if ((io->mouse.mode & MOUSE_IRQ_VBL) && now_us>=io->next_vbl_poll) {
             if (!frame(ctx,SPI_VBL_COUNT,0,&reply)) return IOMEM_BAD_FRAME;
-            if (io->vbl_valid && reply.data!=io->vbl_count)
+            if (io->vbl_valid && reply.data!=io->vbl_count) {
+                io->mouse_vbl_edges+=(uint8_t)(reply.data-io->vbl_count);
                 mouse_card_vbl(&io->mouse);
+            }
             io->vbl_valid=true;
             io->vbl_count=reply.data;
             io->next_vbl_poll=now_us+500u;

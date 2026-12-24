@@ -764,14 +764,21 @@ static void test_mouse(void)
     CHECK(!f.mouse_irq && app.iomem.vbl_valid);
     ++f.vbl_count;
     steps(&app,&f,100);
+    CHECK(f.mouse_irq && app.iomem.mouse_vbl_edges==1);
+    app.iomem.mouse_irq_inhibit=true;
+    steps(&app,&f,10);
+    CHECK(!f.mouse_irq && app.iomem.mouse.irq==MOUSE_IRQ_VBL);
+    app.iomem.mouse_irq_inhibit=false;
+    steps(&app,&f,10);
     CHECK(f.mouse_irq);
     mouse_call(&app,&f,MOUSE_SERVE,NULL,0,1);
     CHECK(f.replies[1]==MOUSE_IRQ_VBL && !f.mouse_irq);
+    CHECK(app.iomem.last_mouse_serve==MOUSE_IRQ_VBL && app.iomem.mouse_calls[MOUSE_SERVE]==3);
     steps(&app,&f,100);
     CHECK(!f.mouse_irq);
     f.vbl_count+=2; // missed frames coalesce to one pending VBL cause
     steps(&app,&f,100);
-    CHECK(f.mouse_irq);
+    CHECK(f.mouse_irq && app.iomem.mouse_vbl_edges==3);
     const uint8_t off[]={0};
     mouse_call(&app,&f,MOUSE_SET,off,1,0);
     CHECK(!f.mouse_irq && app.iomem.mouse.mode==0);

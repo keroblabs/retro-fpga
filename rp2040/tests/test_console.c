@@ -43,6 +43,15 @@ int main(void)
     feed("status\n"); expect("Network time: 2026-12-19 19:00:01 UTC (NTP, age 1s)");
     feed("uptimx\b" "e\n"); expect("1 days 01:01:01");
     feed("version\n"); expect("v1");
+    app.iomem.mouse.mode=15;
+    app.iomem.mouse.irq=MOUSE_IRQ_VBL;
+    app.iomem.mouse_calls[MOUSE_SERVE]=12;
+    feed("mouse\n"); expect("Mouse mode: $0F pending: $08");
+    feed("mouse\n"); expect("SERVE: 12");
+    feed("mouseirq off\n"); expect("inhibited");
+    CHECK(app.iomem.mouse_irq_inhibit && app.iomem.mouse.irq==MOUSE_IRQ_VBL);
+    feed("mouseirq on\n"); expect("enabled");
+    CHECK(!app.iomem.mouse_irq_inhibit);
     feed("notacommand\n"); expect("unknown command");
     feed("\x1b[Ahelp\n"); expect("List commands");
     for (unsigned i=0;i<CONSOLE_LINE_SIZE+10;i++) console_feed(&c,'x',&ctx);

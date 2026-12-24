@@ -117,3 +117,30 @@ reset releases the interrupt. Diagnostic state is visible through SWD at
 
 This branch includes native controller, transport and assembled-ROM tests;
 physical FPGA and Apple Desktop qualification are still required.
+
+### Diagnosing the MultiScribe interrupt freeze
+
+The repository's MultiScribe executable sets mouse mode $0F (movement,
+button and VBL IRQs) and invokes SERVE and READ from its own interrupt
+handler. Stationary mouse input does not prevent VBL IRQs.
+
+From the trusted-LAN Telnet console, run `mouse` before starting MultiScribe,
+then twice, a few seconds apart, while it is frozen. The output reports:
+
+- Current mode, pending cause bits, last SERVE result, and the last IRQ
+  level sent to the FPGA (not a physical readback).
+- Cumulative IRQ assert/release frame counts, VBL edges observed while
+  enabled, and completed command counts since RP2040 startup.
+- Current IOMEM command and phase (0=idle, 1=receive, 2=mouse parameters,
+  3=wait free, 4=send, 5=wait consumed), and reply progress.
+
+If VBL edges advance but SERVE does not, the CPU is not reaching that
+mailbox command. If SERVE and READ advance continuously, the CPU is at
+least entering the IRQ path. If desired, after capturing the baseline,
+run `mouseirq off` to temporarily inhibit the mouse wire IRQ without
+changing mode or discarding pending causes. Check `mouse` again to
+confirm IRQ sent is 0. This is a diagnostic only: an application waiting
+for interrupts may remain frozen even if the wire is released.
+Use `mouseirq on` to restore normal delivery; CPU reset also restores it.
+The console never communicates directly with SPI; the IOMEM scheduler
+publishes level changes at transaction boundaries.
