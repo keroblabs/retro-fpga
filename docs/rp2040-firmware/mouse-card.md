@@ -72,7 +72,11 @@ next idle poll, leaving a cooperative USB/Ethernet scheduling boundary.
 
 `rp2040/slot_roms/mouse_src.asm` retains the original Mouse ID bytes, public
 jump table at $Cn12–$Cn19, screen-hole layout, and C800 expansion routines.
-SERVE stays in the relocatable 256-byte slot page. Other calls mask
+SERVE stays in the relocatable 256-byte slot page. It discovers its slot
+using a temporary RTS at zero-page $45 (original byte restored with IRQs
+masked), not the monitor RTS at $FF58. This is required when an application
+such as MultiScribe installs an IRQ vector in language-card RAM and the
+monitor ROM is not visible. Other calls mask
 interrupts before entering expansion ROM, clear the CFFF latch, and restore
 caller status in the slot page after returning. BASIC IN/OUT entry also
 masks IRQs until it returns; its COUT stack balance is corrected from the

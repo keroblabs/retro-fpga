@@ -8,7 +8,8 @@
 #define IOMEM_TX            $C0F1
 #define IOMEM_RX            $C0F2
 #define IOMEM_RX_STATUS     $C0F3
-#define RTS_ROM_ADDR        $FF58
+#define SAVE_PG0            $45
+#define RTS_OPCODE          $60
 
 #define KDB_PORT            $C000
 #define KDB_CLEAR           $C010
@@ -88,11 +89,20 @@ servemouse:
         PHP
         SEI
 
-        ; A JSR to the monitor RTS leaves this slot's page at $0100,X.
-        JSR     RTS_ROM_ADDR
+        ; IRQ handlers can run with language-card RAM mapped over $FF58
+        ; (e.g. MultiScribe). Do not call the monitor ROM. Use the
+        ; reference driver's temporary zero-page RTS, restoring the
+        ; original byte before any mailbox traffic.
+        LDA     SAVE_PG0
+        PHA
+        LDA     #RTS_OPCODE
+        STA     SAVE_PG0
+        JSR     SAVE_PG0
         TSX
         LDA     STACK_BASE,x
         TAX
+        PLA
+        STA     SAVE_PG0
 
 base_wait_free:
         BIT     IOMEM_TX

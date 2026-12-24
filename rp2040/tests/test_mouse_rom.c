@@ -139,8 +139,17 @@ static void run(unsigned n,bool masked)
     CHECK(memory[sx]==0 && memory[xh]==1 && memory[sy]==0x80);
     mouse_card_input(&io.mouse,1,32,-10); drain();
     CHECK(irq);
+    // Multiscribe installs IRQ vectors in language-card RAM. The
+    // monitor ROM at FF58 is not necessarily visible to an IRQ handler.
+    // A distinct non-RTS opcode makes accidental dependence deterministic.
+    const uint8_t monitor_rts=memory[0xff58];
+    const uint8_t scratch=memory[0x45]=0xa7;
+    memory[0xff58]=0xdb; // STP, deliberately not RTS.
     call(slot_rom[0x13],0x42,masked,false,true);
-    CHECK(memory[status]==6 && !irq);
+    CHECK(memory[status]==6 && !irq && memory[0x45]==scratch);
+    call(slot_rom[0x13],0x42,masked,true,true); // no pending IRQ
+    CHECK(memory[status]==0 && memory[0x45]==scratch);
+    memory[0xff58]=monitor_rts;
     call(slot_rom[0x14],0,masked,false,false);
     CHECK(memory[sx]==32 && memory[xh]==1 && memory[sy]==118 && memory[yh]==0);
     CHECK(memory[status]==(MOUSE_MOVED|MOUSE_BUTTON));
