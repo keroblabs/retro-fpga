@@ -13,16 +13,20 @@ static void check(int ok, const char *what)
 
 int main(int argc, char **argv)
 {
-    check(argc >= 3 && argc <= 5, "expected backing, payload and optional SLOT=ROM inputs");
+    check(argc >= 3 && argc <= 6, "expected backing, payload and optional SLOT=ROM inputs");
     // Do not call rom_firmware_init(), which builds the desktop IOMEM disk ROM.
     for (unsigned slot = 0; slot < 8; ++slot) {
         const uint8_t *bytes = rom_backing_slot_buffer(slot);
         for (unsigned n = 0; bytes && n < ROM_SLOT_SIZE; ++n)
             check(bytes[n] == 0, "nonempty reference slot");
     }
+    unsigned seen_slots=0;
     for (int i=3; i<argc; i++) {
         const unsigned number=(unsigned)(argv[i][0]-'0');
-        check((number==4 || number==7) && argv[i][1]=='=',"invalid SLOT=ROM input");
+        check((number==4 || number==5 || number==7) && argv[i][1]=='=' && argv[i][2],
+              "invalid SLOT=ROM input");
+        check(!(seen_slots & (1u << number)), "duplicate SLOT=ROM input");
+        seen_slots |= 1u << number;
         FILE *rom=fopen(argv[i]+2,"rb");
         check(rom!=NULL,"cannot open assembled slot ROM");
         uint8_t *slot=rom_backing_slot_buffer(number);
@@ -33,6 +37,15 @@ int main(int argc, char **argv)
             check(length==0xf00 && slot[1]==0x20 && slot[3]==0 && slot[5]==3 &&
                   slot[0xfe]==0x9f && slot[0xff]!=0 && slot[0xff]!=0xff,
                   "invalid SD ROM signature or driver vector");
+        } else if (number==5) {
+            check(length>0x800 && length<ROM_SLOT_SIZE &&
+                  slot[5]==0x38 && slot[6]==0x90 && slot[8]==0xb8 &&
+                  slot[0x0b]==1 && slot[0x0c]==0x20 &&
+                  slot[0xfb]==0xd6 && slot[0xff]==1,
+                  "invalid Mouse ROM signature or expansion length");
+            for (unsigned entry=0x12; entry<=0x19; ++entry)
+                check(slot[entry]>=0x20 && slot[entry]<0xfb,
+                      "invalid Mouse ROM entry vector");
         } else {
             check(length==256 && slot[0]==8 && slot[2]==0x28 && slot[4]==0x58 &&
                   slot[6]==0x70 && slot[8]==0x18 && slot[11]==0x18,"invalid Clock Card signature or entries");
