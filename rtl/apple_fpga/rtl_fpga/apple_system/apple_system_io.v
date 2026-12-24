@@ -12,7 +12,8 @@ module apple_system_io (
     output wire SW_RAMRD,SW_RAMWR,SW_SLOTXROM,SW_SLOT3ROM,
     output wire SW_ALTZP,SW_80STORE,SW_PAGE2,SW_HIRES,
     output wire SW_TEXT,SW_MIXED,SW_80COL,SW_ALTCHAR,
-    output wire AN0,AN1,AN2,AN3
+    output wire AN0,AN1,AN2,AN3,
+    output reg [1:0] rgb_mode
 );
     wire c0 = !C0XX_N;
     wire c00 = c0 && address[7:4]==4'h0;
@@ -45,11 +46,18 @@ module apple_system_io (
         if (!reset_n) begin
             c00_switches <= 8'd0;
             c05_switches <= 8'd0;
+            rgb_mode     <= 2'b11;
             CAS_OUT <= 1'b0;
             SPK_OUT <= 1'b0;
         end else if (cpu_fall_ce) begin
             if (c00 && !rw) c00_switches[address[3:1]] <= address[0];
-            if (c05) c05_switches[address[3:1]] <= address[0];
+            if (c05) begin
+                c05_switches[address[3:1]] <= address[0];
+                // AppleColor RGB / Video-7 2-bit mode shift register:
+                // rising edge of AN3 ($C05E -> $C05F) shifts in SW_80COL.
+                if (address[3:0] == 4'hf && !AN3)
+                    rgb_mode <= {rgb_mode[0], SW_80COL};
+            end
             if (c0 && address[7:4]==4'h2) CAS_OUT <= ~CAS_OUT;
             if (c0 && address[7:4]==4'h3) SPK_OUT <= ~SPK_OUT;
         end

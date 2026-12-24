@@ -9,6 +9,7 @@ struct IouReference {
     bool text=false, mixed=false, col80=false, altchar=false;
     bool cassette=false, speaker=false;
     std::array<bool,4> annunciator{};
+    uint8_t rgb_mode=3;
     void commit(const Request& r);
     // Only stable, non-mailbox/non-paddle data with idle SPI is scored.
     // nullopt leaves Phase 1 MMU status assertions in place.

@@ -51,7 +51,8 @@ C073 captures bits 3:0, upper bits ignored. MAIN always selects bank 0.
 RAMRD/RAMWR/ALTZP/80STORE and language card priorities follow the CPLD.
 Raw PAGE2 is read back in status, effective video PAGE2 is masked by 80STORE.
 DHIRES width follows the old C observer: 80COL and (not HIRES or not AN3).
-Colour is enabled in this initial port; no new monochrome register is assumed.
+AppleColor RGB / Video-7 2-bit mode register clocks 80COL on AN3 rising
+edges (reset default 11); mode 00 disables DHIRES colour for 560x192 monochrome.
 C019 exposes VBLBAR (the inverse of the VGA block's active-high v_blanking).
 
 ### Bootstrap compatibility

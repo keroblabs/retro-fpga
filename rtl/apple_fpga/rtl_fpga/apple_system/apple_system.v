@@ -209,8 +209,10 @@ module apple_system #(
     assign SW_PAGE2 = page2_raw & ~SW_80STORE;
     // Match the established CPLD C video observer for graphics width.
     assign dhires_enable = SW_80COL & (~SW_HIRES | ~AN3);
-    // Digital colour output is enabled; text is forced monochrome in VGA.
-    assign color_enable = 1'b1;
+    // AppleColor RGB / Video-7 mode 00 selects 560x192 monochrome DHIRES.
+    // Standard HGR and non-00 DHIRES modes keep colour enabled; text forces mono in VGA.
+    wire [1:0] rgb_mode;
+    assign color_enable = ~dhires_enable | (rgb_mode != 2'b00);
 
     wire DHIRES_state_n,PDL_STROBE_n,KBDSEL_n,C01X_N,C010_N,C06X_N,IOMEM_N;
     wire D7_c01x,D7_c06x,PDL0,PDL1,PDL2,PDL3;
@@ -234,7 +236,8 @@ module apple_system #(
         .SW_RAMRD(SW_RAMRD),.SW_RAMWR(SW_RAMWR),.SW_SLOTXROM(SW_SLOTXROM),
         .SW_SLOT3ROM(SW_SLOT3ROM),.SW_ALTZP(SW_ALTZP),.SW_80STORE(SW_80STORE),
         .SW_PAGE2(page2_raw),.SW_HIRES(SW_HIRES),.SW_TEXT(SW_TEXT),.SW_MIXED(SW_MIXED),
-        .SW_80COL(SW_80COL),.SW_ALTCHAR(SW_ALTCHAR),.AN0(AN0),.AN1(AN1),.AN2(AN2),.AN3(AN3)
+        .SW_80COL(SW_80COL),.SW_ALTCHAR(SW_ALTCHAR),.AN0(AN0),.AN1(AN1),.AN2(AN2),.AN3(AN3),
+        .rgb_mode(rgb_mode)
     );
     apple_system_iomem u_iomem (
         .RESET(core_reset_n),.clk(clk),.cpu_rise_ce(rise),.CPU_RW(sys_rw),

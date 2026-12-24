@@ -1084,8 +1084,14 @@ void apple_mode(Bus& b,const Scenario& s) {
     b.rd(s.mode==Mode::Text?0xc051:0xc050);
     b.rd(s.mixed?0xc053:0xc052);
     b.rd(s.page2?0xc055:0xc054);
-    b.wr(s.text80?0xc00d:0xc00c);
     b.wr(s.alternate?0xc00f:0xc00e);
+    if(s.mode==Mode::Hires && s.wide) {
+        // AppleColor RGB / Video-7 mode shift: clock 11 (colour) or 00 (mono).
+        b.wr(s.color?0xc00d:0xc00c);
+        b.rd(0xc05e); b.rd(0xc05f);
+        b.rd(0xc05e); b.rd(0xc05f);
+    }
+    b.wr(s.text80?0xc00d:0xc00c);
     b.rd(s.wide?0xc05e:0xc05f);
 }
 
@@ -1253,6 +1259,9 @@ void video_graphics(Harness& h) {
     apple_mode(h,hi); settled(h,font,hi,"hgr-page1");
     next_mode(h,font,hi2,"hgr-page2");
     hi.wide=hi.text80=true; hi2.wide=hi2.text80=true;
+    hi.color=false;
+    next_mode(h,font,hi,"dhgr-mono-page1");
+    hi.color=true;
     next_mode(h,font,hi,"dhgr-page1");
     next_mode(h,font,hi2,"dhgr-page2");
     hi2.mixed=true; hi2.alternate=true;

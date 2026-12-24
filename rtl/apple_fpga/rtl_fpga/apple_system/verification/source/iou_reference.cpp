@@ -24,7 +24,10 @@ void IouReference::commit(const Request& r) {
     case 0xc05c: annunciator[2]=false; break;
     case 0xc05d: annunciator[2]=true; break;
     case 0xc05e: annunciator[3]=false; break;
-    case 0xc05f: annunciator[3]=true; break;
+    case 0xc05f:
+        if (!annunciator[3]) rgb_mode=uint8_t(((rgb_mode<<1)|unsigned(col80))&3u);
+        annunciator[3]=true;
+        break;
     default: break;
     }
     if (r.address>=0xc020 && r.address<=0xc02f) cassette=!cassette;
@@ -62,8 +65,9 @@ uint16_t IouReference::outputs(const MmuReference& mmu) const {
     // the video interface; the MMU and C01C retain the raw switch.
     const bool video_page=mmu.store80 ? false : mmu.page2;
     const bool double_width=col80 && (!mmu.hires || !annunciator[3]);
+    const bool color=!double_width || (rgb_mode!=0);
     const std::array<bool,14> pins{
-        text,mixed,video_page,mmu.hires,altchar,col80,double_width,true,
+        text,mixed,video_page,mmu.hires,altchar,col80,double_width,color,
         annunciator[0],annunciator[1],annunciator[2],annunciator[3],
         cassette,speaker
     };
