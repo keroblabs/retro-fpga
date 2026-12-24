@@ -160,11 +160,12 @@ Expected both Cortex-M0+ r0p1 cores; DPIDR 0x0bc12477, DLPIDR 0x00000001 and 0x1
 ### Selecting the SWD programmer
 
 When separate FT232H adapters are connected for FPGA JTAG and RP2040 SWD,
-configure their physical USB paths as described in
-[the Cyclone V workflow](cyclone-v-workflow.md#selecting-the-correct-ft232h-when-both-programmers-are-attached).
-The standalone RP2040 script passes `RP2040_FTDI_PORT` to OpenOCD as
-`adapter usb location` before initialization. It refuses an absent configured
-port or an ambiguous unconfigured selection. For manual OpenOCD commands,
+the standalone script automatically probes each adapter using OpenOCD until
+both RP2040 SWD debug-port identities are detected and both cores examined.
+Use `bash program-rp2040.sh --detect` for a probe without resetting or loading
+the firmware. An optional `RP2040_FTDI_PORT` override limits detection to that
+port; see [the Cyclone V workflow](cyclone-v-workflow.md#selecting-the-correct-ft232h-when-both-programmers-are-attached).
+For manual OpenOCD commands,
 also insert `-c "adapter usb location $RP2040_FTDI_PORT"` before `init` when both
 adapters are connected. This does not change the SRAM-only programming policy.
 

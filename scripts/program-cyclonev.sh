@@ -18,9 +18,10 @@ case "$mode" in
     *) usage ;;
 esac
 command -v openFPGALoader >/dev/null || { echo "openFPGALoader missing on Tray" >&2; exit 2; }
+command -v timeout >/dev/null
 # USB device addresses change on reconnect; identify the FT232H by port path.
 # Keep the selector in this script so it can still be copied to Tray standalone.
-select_ftdi_port() {
+list_ftdi_ports() {
     local requested=${1:-} setting=$2 path port
     local -a matches=()
     for path in /sys/bus/usb/devices/*; do
@@ -31,33 +32,43 @@ select_ftdi_port() {
         [[ -z "$requested" || "$requested" == "$port" ]] || continue
         matches+=("$port")
     done
-    if (( ${#matches[@]} != 1 )); then
-        echo "Expected one FT232H for $setting (found ${#matches[@]}). Set $setting to its physical USB port, e.g. 7-2.3." >&2
-        for port in "${matches[@]}"; do printf '  %s\n' "$port" >&2; done
+    if (( ${#matches[@]} == 0 )); then
+        echo "No FT232H found for $setting${requested:+ at $requested}." >&2
         return 1
     fi
-    printf '%s\n' "${matches[0]}"
+    printf '%s\n' "${matches[@]}"
 }
 configure_loader() {
-    local port bus dev
-    port=$(select_ftdi_port "${FPGA_FTDI_PORT:-}" FPGA_FTDI_PORT)
-    bus=$(<"/sys/bus/usb/devices/$port/busnum")
-    dev=$(<"/sys/bus/usb/devices/$port/devnum")
+    local port=$1 bus dev
+    bus=$(<"/sys/bus/usb/devices/$port/busnum") || return 1
+    dev=$(<"/sys/bus/usb/devices/$port/devnum") || return 1
     [[ "$bus" =~ ^[0-9]+$ && "$dev" =~ ^[0-9]+$ ]] || { echo "Invalid USB bus/device" >&2; return 1; }
     loader=(openFPGALoader -c ft232 -b qmtechCycloneV_5ce523 --freq "$freq" --busdev-num "$((10#$bus)):$((10#$dev))")
-    echo "FPGA FT232H: USB port $port, bus $bus, device $dev"
+    echo "Probing FPGA FT232H: USB port $port, bus $bus, device $dev"
 }
-# Resolve once immediately before detection/programming, and use the same
-# address for both so a disconnect cannot silently select the other FTDI.
+# Detect only; never attempt an actual load on an unverified target.
 detect() {
     local output
-    output=$("${loader[@]}" --detect 2>&1) || { printf '%s\n' "$output" >&2; return 1; }
+    output=$(timeout --kill-after=2s 15s "${loader[@]}" --detect 2>&1) || { printf '%s\n' "$output" >&2; return 1; }
     printf '%s\n' "$output"
     [[ $(grep -Ec '^[[:space:]]*index [0-9]+:' <<< "$output") == 1 ]] &&
         grep -Eiq '^[[:space:]]*idcode[[:space:]]+0x0?2b220dd[[:space:]]*$' <<< "$output" ||
         { echo "Expected a single 5CE*A5 FPGA (IDCODE 0x02B220DD)" >&2; return 1; }
 }
-if [[ "$mode" == --detect ]]; then configure_loader; detect; exit; fi
+find_fpga() {
+    local candidates port
+    candidates=$(list_ftdi_ports "${FPGA_FTDI_PORT:-}" FPGA_FTDI_PORT) || return 1
+    while IFS= read -r port; do
+        if configure_loader "$port" && detect; then
+            echo "Selected FPGA FT232H: $port"
+            return 0
+        fi
+        echo "No matching Cyclone V on $port; trying next candidate (if any)." >&2
+    done <<< "$candidates"
+    echo "No reachable Cyclone V found." >&2
+    return 1
+}
+if [[ "$mode" == --detect ]]; then find_fpga; exit; fi
 remote=$2
 [[ "$remote" =~ ^/[a-zA-Z0-9_./-]+/rtl-build/src/cyclonev\.[a-zA-Z0-9]+/artifacts$ && "$remote" != *"/../"* && "$remote" != *"/./"* ]] || usage
 base=${FPGA_PROGRAM_DIR:-"$HOME/fpga-programming"}
@@ -79,8 +90,9 @@ grep -Eq '^project=[a-zA-Z][a-zA-Z0-9_]*$' BUILD_SUCCESS
     grep -Eq '^[0-9a-f]{64}  program\.rbf$' program.rbf.sha256 || { echo "Invalid checksum manifest" >&2; exit 1; }
 sha256sum --check program.rbf.sha256
 cat BUILD_SUCCESS
-configure_loader
-detect | tee detect.log
+# Do not use a pipeline here: the selected loader array must remain in
+# this shell, not a pipeline subshell.
+find_fpga > >(tee detect.log) 2>&1
 if [[ "$mode" == --flash ]]; then
     echo "EXPERIMENTAL persistent programming: owner confirms prior SRAM test, pin/timing review, verified recovery backup and AS mode."
     "${loader[@]}" -f --verify program.rbf 2>&1 | tee program.log

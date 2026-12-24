@@ -155,7 +155,28 @@ Expected one index 0, IDCODE 0x02b220dd, Altera Cyclone V 5CE*A5, IR length 10. 
 
 ### Selecting the correct FT232H when both programmers are attached
 
-On Tray, list the physical USB port paths and current device numbers:
+By default the standalone loaders enumerate FT232H adapters (USB ID
+0403:6014) and probe each until the intended target responds. They never
+retry a failed programming operation on another adapter. The FPGA probe
+requires a single Cyclone V with IDCODE 0x02B220DD. The RP2040 probe requires
+both expected SWD debug-port identities and successful core examination.
+Each detection attempt has a 15-second timeout. No reset or image loading is
+requested in detection mode.
+
+Run both detection-only commands on Tray before programming:
+
+~~~sh
+unset FPGA_FTDI_PORT RP2040_FTDI_PORT
+bash program-cyclonev.sh --detect
+bash program-rp2040.sh --detect
+~~~
+
+Automatic detection still drives JTAG/SWD signals on each candidate, so only
+use it with known compatible debug wiring and verify the hardware behavior.
+Keep the cables connected to their intended targets while programming. If
+there is more than one board of the same type, use an explicit port override.
+
+For optional overrides, list the physical USB port paths and current device numbers:
 
 ~~~sh
 for d in /sys/bus/usb/devices/*; do
@@ -177,11 +198,9 @@ export RP2040_FTDI_PORT=7-2.4
 The FPGA loader resolves the configured port to its current bus/device number
 and passes `--busdev-num BUS:DEVICE` to openFPGALoader for both detection and
 programming. The RP2040 loader passes its physical port to OpenOCD directly.
-If a configured port is absent, or more than one FT232H is present without a
-selector, the loaders refuse to program. With no selector and exactly one
-FT232H, the standalone single-adapter workflow remains supported. Keep the
-adapters on their assigned ports; recheck the mapping if you move the hub
-or change host USB topology.
+If an explicit port is configured, the loader probes only that port and
+refuses to program if the intended target is absent. With no override,
+USB device numbers and physical port assignments may change between runs.
 
 ## 7. Download and program volatile FPGA SRAM
 

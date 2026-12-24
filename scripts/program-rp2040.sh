@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # Tray-only volatile RP2040 loader. No flash programming path.
 set -Eeuo pipefail
-if [[ $# != 2 || "$1" != --sram ]]; then
-    echo "Usage: $0 --sram LOCAL_ELF (optional RP2040_FTDI_PORT environment variable)" >&2
-    exit 2
-fi
+mode=${1:-}
+case "$mode:$#" in
+    --detect:1|--sram:2) ;;
+    *) echo "Usage: $0 --detect | --sram LOCAL_ELF (optional RP2040_FTDI_PORT environment variable)" >&2; exit 2 ;;
+esac
 command -v openocd >/dev/null
-command -v python3 >/dev/null
+command -v timeout >/dev/null
 # USB device addresses change on reconnect; identify the FT232H by port path.
 # Keep the selector in this script so it can still be copied to Tray standalone.
-select_ftdi_port() {
+list_ftdi_ports() {
     local requested=${1:-} setting=$2 path port
     local -a matches=()
     for path in /sys/bus/usb/devices/*; do
@@ -20,13 +21,52 @@ select_ftdi_port() {
         [[ -z "$requested" || "$requested" == "$port" ]] || continue
         matches+=("$port")
     done
-    if (( ${#matches[@]} != 1 )); then
-        echo "Expected one FT232H for $setting (found ${#matches[@]}). Set $setting to its physical USB port, e.g. 7-2.3." >&2
-        for port in "${matches[@]}"; do printf '  %s\n' "$port" >&2; done
+    if (( ${#matches[@]} == 0 )); then
+        echo "No FT232H found for $setting${requested:+ at $requested}." >&2
         return 1
     fi
-    printf '%s\n' "${matches[0]}"
+    printf '%s\n' "${matches[@]}"
 }
+configure_openocd() {
+    local port=$1
+    ocd=(openocd
+        -f /usr/share/openocd/scripts/interface/ftdi/ft232h-module-swd.cfg
+        -f /usr/share/openocd/scripts/target/rp2040.cfg
+        -c "adapter usb location $port"
+        -c "adapter speed 1000")
+}
+# init alone may succeed when a target failed examination. Explicitly
+# examine both cores and require their two real multidrop SWD identities.
+probe_rp2040() {
+    local output
+    output=$(timeout --kill-after=2s 15s "${ocd[@]}" \
+        -c 'gdb_port disabled; tcl_port disabled; telnet_port disabled' \
+        -c 'init; rp2040.core0 arp_examine; rp2040.core1 arp_examine; echo RP2040_PROBE_OK; shutdown' 2>&1) || {
+        printf '%s\n' "$output" >&2
+        return 1
+    }
+    printf '%s\n' "$output"
+    grep -Eq '(^|[[:space:]])RP2040_PROBE_OK[[:space:]]*$' <<< "$output" &&
+        grep -Eiq 'DPIDR 0x0bc12477, DLPIDR 0x00000001' <<< "$output" &&
+        grep -Eiq 'DPIDR 0x0bc12477, DLPIDR 0x10000001' <<< "$output"
+}
+find_rp2040() {
+    local candidates port
+    candidates=$(list_ftdi_ports "${RP2040_FTDI_PORT:-}" RP2040_FTDI_PORT) || return 1
+    while IFS= read -r port; do
+        echo "Probing RP2040 FT232H: USB port $port"
+        configure_openocd "$port"
+        if probe_rp2040; then
+            echo "Selected RP2040 FT232H: $port"
+            return 0
+        fi
+        echo "No matching RP2040 on $port; trying next candidate (if any)." >&2
+    done <<< "$candidates"
+    echo "No reachable RP2040 found." >&2
+    return 1
+}
+if [[ "$mode" == --detect ]]; then find_rp2040; exit; fi
+command -v python3 >/dev/null
 umask 077
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
@@ -71,12 +111,9 @@ PY
 )
 echo "Validated SRAM ELF; startup address: $entry"
 sha256sum image.elf
-port=$(select_ftdi_port "${RP2040_FTDI_PORT:-}" RP2040_FTDI_PORT)
-echo "RP2040 FT232H: USB port $port"
-openocd \
-    -f /usr/share/openocd/scripts/interface/ftdi/ft232h-module-swd.cfg \
-    -f /usr/share/openocd/scripts/target/rp2040.cfg \
-    -c "adapter usb location $port" \
-    -c "adapter speed 1000" \
-    -c "init; reset halt; targets rp2040.core0; load_image image.elf 0 elf; verify_image image.elf 0 elf; resume $entry; shutdown"
+find_rp2040
+# Never retry a programming failure on another adapter. Re-examine both
+# cores on the selected adapter before issuing any reset or load command.
+"${ocd[@]}" \
+    -c "init; rp2040.core0 arp_examine; rp2040.core1 arp_examine; reset halt; targets rp2040.core0; load_image image.elf 0 elf; verify_image image.elf 0 elf; resume $entry; shutdown"
 echo "OpenOCD returned successfully; confirm physical operation separately."
