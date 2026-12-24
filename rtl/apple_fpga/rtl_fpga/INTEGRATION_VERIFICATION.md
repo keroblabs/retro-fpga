@@ -583,6 +583,16 @@ Separate opt-in Verilator target hardware_cpu_tests, label phase6d:
 - cpu_dma: actual SPI halt request/grant, frozen hardware CPU pins
   and no retire/unsolicited memory traffic, direct DMA byte write/read
   plus boot-message read, release and continued CPU execution.
+- cpu_status: fast direct P65C816 pin test (no Apple fabric or boot
+  download). PHP, BRK, COP, IRQ, IRQ released during entry, and NMI in
+  emulation and all four native M/X combinations. Checks stack status,
+  vector pulls, return PC, and status/SP restored by RTI. This covers the
+  emulation B-bit mux fix: hardware interrupt pushes B=0, software pushes
+  B=1, and native mode pushes the real X flag.
+- cpu_irq_lc: complete autonomous Apple/SD boot and SPI IRQ through an
+  AUX0 language-card vector at $FFFE/$FFFF, handler at $FD04, stacked
+  status, stack pointer and return to foreground. Retain this full
+  hardware regression alongside the much faster CPU-only test.
 - cpu_boot: same production XA/ROM source and wire-only mailbox
   service as 6C-5, exactly 57,367 received bytes, each of 57,344
   physical ROM writes once, excluded slot 3 unchanged, six physical

@@ -210,6 +210,17 @@ if(INTEGRATION_HARDWARE_CPU)
             message(FATAL_ERROR "Existing CPU source missing: ${cpu_source}")
         endif()
     endforeach()
+    # Fast pin-level CPU-only interrupt/status regression. No boot ROM,
+    # FPGA fabric, SDRAM or VGA model is needed for this target.
+    add_executable(cpu_status_tests source/cpu_status.cpp)
+    verilate(cpu_status_tests
+        TOP_MODULE P65C816 PREFIX VP65C816
+        SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/hardware_cpu_lint.vlt" ${CPU_SOURCES}
+        VERILATOR_ARGS -Wall --assert "-I${CPU_RTL}")
+    add_test(NAME hardware_cpu.cpu_status COMMAND cpu_status_tests)
+    set_tests_properties(hardware_cpu.cpu_status PROPERTIES LABELS phase6d
+        TIMEOUT 60 WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+
     add_executable(hardware_cpu_tests
         source/hardware_cpu.cpp
         "${ADAPTER}/spi_controller.cpp"

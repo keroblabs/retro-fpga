@@ -473,7 +473,11 @@ module P65C816(
          end
       end
 
-   // nand2mario: PHP fix from FpgaSnes
+   // P[4] is the index-width flag, forced high internally in emulation.
+   // On a status push it is X in native mode, but B in emulation mode:
+   // PHP/BRK/COP push 1; hardware IRQ/NMI push 0. GotInterrupt is
+   // latched through the shared BRK microsequence (including its P push).
+   // Do not OR in P[4] here: that makes the emulation B bit always 1.
    assign D_OUT = // (MC_Instr[4:2] == 3'b001 & MC_Instr[6] == 1'b1) ? AluR[15:8] :
                   // (MC_Instr[4:2] == 3'b001 & MC_Instr[6] == 1'b0) ? AluR[7:0] :
                   (MC_Instr[4:2] == 3'b010 & MC_Instr[6] == 1'b1) ? PC[15:8] :
@@ -481,7 +485,7 @@ module P65C816(
                   (MC_Instr[4:2] == 3'b011 & MC_Instr[6] == 1'b1) ? AA[15:8] :
                   (MC_Instr[4:2] == 3'b011 & MC_Instr[6] == 1'b0) ? AA[7:0] :
                   (MC_Instr[4:2] == 3'b100) ? {P[7], P[6], (P[5] | EF),
-                                 (P[4] | ((~(GotInterrupt)) & EF)), P[3:0]} :
+                                 (EF ? ~GotInterrupt : P[4]), P[3:0]} :
                   (MC_Instr[4:2] == 3'b101 & MC_Instr[6] == 1'b1) ? SB[15:8] :
                   (MC_Instr[4:2] == 3'b101 & MC_Instr[6] == 1'b0) ? SB[7:0] :
                   (MC_Instr[4:2] == 3'b110 & MC_Instr[6] == 1'b1) ? DR :
