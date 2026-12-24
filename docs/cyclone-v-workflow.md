@@ -153,6 +153,36 @@ openFPGALoader -c ft232 -b qmtechCycloneV_5ce523 \
 
 Expected one index 0, IDCODE 0x02b220dd, Altera Cyclone V 5CE*A5, IR length 10. Missing FTDI iSerialNumber warning occurred in successful tests. Detection tested at 1, 6, 10 (requested 12) and 30 MHz. Use the default 6 MHz programming flow, reduce frequency if communication fails; 30 MHz flash read matched but high-speed programming is not separately qualified.
 
+### Selecting the correct FT232H when both programmers are attached
+
+On Tray, list the physical USB port paths and current device numbers:
+
+~~~sh
+for d in /sys/bus/usb/devices/*; do
+    [[ -r "$d/idVendor" && -r "$d/idProduct" ]] || continue
+    [[ $(<"$d/idVendor") == 0403 && $(<"$d/idProduct") == 6014 ]] || continue
+    printf '%s  Bus %03d Device %03d\n' "${d##*/}" "$(cat "$d/busnum")" "$(cat "$d/devnum")"
+done
+~~~
+
+Identify each adapter by unplugging/reconnecting it once and keeping it on
+the same physical USB port. For example (replace these illustrative paths
+with your actual paths), add to your Tray shell configuration:
+
+~~~sh
+export FPGA_FTDI_PORT=7-2.3
+export RP2040_FTDI_PORT=7-2.4
+~~~
+
+The FPGA loader resolves the configured port to its current bus/device number
+and passes `--busdev-num BUS:DEVICE` to openFPGALoader for both detection and
+programming. The RP2040 loader passes its physical port to OpenOCD directly.
+If a configured port is absent, or more than one FT232H is present without a
+selector, the loaders refuse to program. With no selector and exactly one
+FT232H, the standalone single-adapter workflow remains supported. Keep the
+adapters on their assigned ports; recheck the mapping if you move the hub
+or change host USB topology.
+
 ## 7. Download and program volatile FPGA SRAM
 
 Install/copy the standalone script on Tray from the same source revision as the build, not an old checkout. Use the actual devel repository path from pwd:

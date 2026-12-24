@@ -2,11 +2,31 @@
 # Tray-only volatile RP2040 loader. No flash programming path.
 set -Eeuo pipefail
 if [[ $# != 2 || "$1" != --sram ]]; then
-    echo "Usage: $0 --sram LOCAL_ELF" >&2
+    echo "Usage: $0 --sram LOCAL_ELF (optional RP2040_FTDI_PORT environment variable)" >&2
     exit 2
 fi
 command -v openocd >/dev/null
 command -v python3 >/dev/null
+# USB device addresses change on reconnect; identify the FT232H by port path.
+# Keep the selector in this script so it can still be copied to Tray standalone.
+select_ftdi_port() {
+    local requested=${1:-} setting=$2 path port
+    local -a matches=()
+    for path in /sys/bus/usb/devices/*; do
+        [[ -r "$path/idVendor" && -r "$path/idProduct" ]] || continue
+        [[ $(<"$path/idVendor") == 0403 && $(<"$path/idProduct") == 6014 ]] || continue
+        port=${path##*/}
+        [[ "$port" =~ ^[0-9]+-[0-9]+(\.[0-9]+)*$ ]] || continue
+        [[ -z "$requested" || "$requested" == "$port" ]] || continue
+        matches+=("$port")
+    done
+    if (( ${#matches[@]} != 1 )); then
+        echo "Expected one FT232H for $setting (found ${#matches[@]}). Set $setting to its physical USB port, e.g. 7-2.3." >&2
+        for port in "${matches[@]}"; do printf '  %s\n' "$port" >&2; done
+        return 1
+    fi
+    printf '%s\n' "${matches[0]}"
+}
 umask 077
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
@@ -51,9 +71,12 @@ PY
 )
 echo "Validated SRAM ELF; startup address: $entry"
 sha256sum image.elf
+port=$(select_ftdi_port "${RP2040_FTDI_PORT:-}" RP2040_FTDI_PORT)
+echo "RP2040 FT232H: USB port $port"
 openocd \
     -f /usr/share/openocd/scripts/interface/ftdi/ft232h-module-swd.cfg \
     -f /usr/share/openocd/scripts/target/rp2040.cfg \
+    -c "adapter usb location $port" \
     -c "adapter speed 1000" \
     -c "init; reset halt; targets rp2040.core0; load_image image.elf 0 elf; verify_image image.elf 0 elf; resume $entry; shutdown"
 echo "OpenOCD returned successfully; confirm physical operation separately."

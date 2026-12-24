@@ -157,6 +157,17 @@ openocd \
 
 Expected both Cortex-M0+ r0p1 cores; DPIDR 0x0bc12477, DLPIDR 0x00000001 and 0x10000001. Four breakpoints and two watchpoints per core. GDB ports 3333 and 3334. Transport-already-selected warning occurred in successful tests.
 
+### Selecting the SWD programmer
+
+When separate FT232H adapters are connected for FPGA JTAG and RP2040 SWD,
+configure their physical USB paths as described in
+[the Cyclone V workflow](cyclone-v-workflow.md#selecting-the-correct-ft232h-when-both-programmers-are-attached).
+The standalone RP2040 script passes `RP2040_FTDI_PORT` to OpenOCD as
+`adapter usb location` before initialization. It refuses an absent configured
+port or an ambiguous unconfigured selection. For manual OpenOCD commands,
+also insert `-c "adapter usb location $RP2040_FTDI_PORT"` before `init` when both
+adapters are connected. This does not change the SRAM-only programming policy.
+
 ## 6. Download to Tray and execute (normal cycle)
 
 On Tray, copy the GPIO18-enabled ELF from the build in section 3. Set `DEVEL_REPO` to the actual absolute repository path on devel. The distinct local name and fresh directory prevent accidentally loading a headless or legacy ELF.
