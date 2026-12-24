@@ -52,6 +52,8 @@ The 19 clocks/frame plus guards take about 10.5 µs at 2 MHz before CPU/FIFO ove
 | 15/16 | 0F/10 | DMA data/status read | not required, reserved for separate verification |
 | 17 | 11 | CPU reset | data 01 requests a phase-aligned CPU reset; other data ignored |
 | 18 | 12 | KEYBOARD_AKD | data 00/01 sets physical any-key-down level; other data ignored; independent of keyboard pending |
+| 19 | 13 | MOUSE_IRQ | data 01 asserts CPU IRQ_N low, 00 releases; other values ignored |
+| 20 | 14 | VBL_COUNT | read eight-bit rolling counter of FPGA vertical-blank starts; no side effects |
 
 Note that selector 5 is **not** paddle 2. Slot command opcode 0x10 is an IOMEM byte, not SPI selector 16. Do not infer pending flag indexing from paddle selectors. Only flags 0/1/2 are meaningful.
 
@@ -86,6 +88,9 @@ regardless of flag bit 2, and never affects the strobe or keycode. Publish
 on the physical CPU falling enable like buttons, including when the CPU is
 halted. Hard reset clears AKD; CPU-only reset preserves the physical level
 but clears the pending character and retained keycode.
+Selectors 19/20 implement the [Mouse Card](mouse-card.md). IRQ is a persistent
+level published at a CPU falling phase and released on either reset. VBL_COUNT
+advances on each actual video-blank rising edge and wraps at 256.
 
 ### IOMEM command lifecycle
 
@@ -93,8 +98,13 @@ Runtime opcode $20 (GET_CLOCK) uses the same byte/ACK handshake as
 BOOT_DOWNLOAD, returning a fresh high-bit-set clock string or empty NUL
 when unsynchronized; see [Clock Card](clock-card.md). This is an opcode,
 not a new FPGA selector or mailbox register.
+Mouse opcodes $31–$3A use the same mailbox with command-specific raw parameters
+and a mandatory $60 ACK followed by the response payload (see Mouse Card).
 
-Idle polling has no timeout: Apple may be silent for hours. Once selector 0 receives 0x10 (BOOT_DOWNLOAD), ACK 0x60 via selector 1, wait for consumption, then run the one-byte-at-a-time response of document 03. Unknown opcode: response 0x55, wait consumed, return idle; no HDD or other commands registered. Do not ACK an unregistered command. The boot handler has one-byte request length including opcode; there are no parameter bytes. No concurrent commands.
+Idle polling has no timeout: Apple may be silent for hours. Once selector 0 receives 0x10 (BOOT_DOWNLOAD), ACK 0x60 via selector 1, wait for consumption, then run the one-byte-at-a-time response of document 03. Unknown opcode: response 0x55, wait consumed, return idle; no HDD commands registered. Do not ACK an unregistered command. The boot handler has one-byte request length including opcode; there are no parameter bytes. No concurrent commands. A new runtime request may already be pending when
+the RP2040 observes consumption of the final prior reply; it is left pending
+for the next idle poll. A request before the preceding reply is fully consumed
+is still an error.
 
 Active phase deadlines use monotonic time, not number of main-loop calls. Proposed initial defaults: 250 ms per active IOMEM byte/ACK wait; total download deadline 120 s (measure with conservative bitrate; adjust only on evidence). If image unavailable send error envelope where possible; malformed command handler state or active deadline expiry faults. Idle keyboard mailbox may remain pending for arbitrarily long while BASIC is not reading, so track keyboard backpressure separately from the IOMEM boot watchdog. Record progress and last flags. No timer expiry should create another SPI write. Reset both endpoints if framing/consumption uncertain. No automatic boot retry on the same partially downloaded memory.
 

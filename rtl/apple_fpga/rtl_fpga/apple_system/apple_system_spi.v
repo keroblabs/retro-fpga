@@ -5,6 +5,8 @@ module apple_system_spi (
     input           cpu_fall_ce,
     input           cpu_reset_n,
     output reg      cpu_reset_request,
+    output reg      cpu_irq_n,
+    input           v_blanking,
 
     input           spi_cs,
     input           spi_clk,
@@ -79,6 +81,9 @@ reg [7:0] reg_paddle_3_stage, reg_paddle_3_int;
 reg       reg_sw0_stage, reg_sw1_stage, reg_sw2_stage;
 // AKD is a physical level, independent of the character mailbox.
 reg       reg_kbd_akd_stage;
+reg       mouse_irq_stage;
+reg       v_blanking_d;
+reg [7:0] vbl_count;
 
 reg [3:0]  bit_count_r, bit_count_x;
 reg [7:0]  tx_shifter_r, tx_shifter_x;
@@ -160,6 +165,7 @@ always @(*) begin
                 end
                 5'd15: tx_shifter_x = dma_data_out;
                 5'd16: tx_shifter_x = dma_status;
+                5'd20: tx_shifter_x = vbl_count;
                 default: tx_shifter_x = 8'hFF;
             endcase
         end
@@ -193,6 +199,10 @@ always @(posedge clk) begin
         dma_control    <= 8'd0;
         dma_control_wr <= 1'b0;
         cpu_reset_request <= 1'b0;
+        mouse_irq_stage <= 1'b0;
+        cpu_irq_n <= 1'b1;
+        v_blanking_d <= 1'b0;
+        vbl_count <= 8'd0;
 
         reg_rd_data_int <= 8'd0;
         reg_kbd_data_int <= 7'd0;
@@ -228,6 +238,9 @@ always @(posedge clk) begin
         // A complete CONTROL frame produces one master-clock pulse.
         dma_control_wr <= 1'b0;
         cpu_reset_request <= 1'b0;
+        v_blanking_d <= v_blanking;
+        if (v_blanking && !v_blanking_d)
+            vbl_count <= vbl_count + 1'b1;
 
         spi_cs_sync <= {spi_cs_sync[0], spi_cs};
         spi_clk_sync <= {spi_clk_sync[0], spi_clk};
@@ -277,6 +290,7 @@ always @(posedge clk) begin
             reg_sw1 <= reg_sw1_stage;
             reg_sw2 <= reg_sw2_stage;
             reg_kbd_akd <= reg_kbd_akd_stage;
+            cpu_irq_n <= ~mouse_irq_stage;
         end
 
         // A reset released while CS is already low stays disarmed. Require a
@@ -359,6 +373,10 @@ always @(posedge clk) begin
                         // AKD updates never post or consume a keyboard byte.
                         5'd18: if (rx_shifter_x[7:1] == 7'd0)
                             reg_kbd_akd_stage <= rx_shifter_x[0];
+                        // Mouse IRQ is a maintained level, not a one-shot.
+                        5'd19: if (rx_shifter_x[7:1] == 7'd0)
+                            mouse_irq_stage <= rx_shifter_x[0];
+                        // 20 is the nondestructive VBL counter read.
                         default: begin
                         end
                     endcase
@@ -368,6 +386,8 @@ always @(posedge clk) begin
         // Clear outstanding CPU mailboxes during a local reset without
         // resetting the SPI receiver or staged paddle/button/AKD values.
         if (!cpu_reset_n) begin
+            mouse_irq_stage <= 1'b0;
+            cpu_irq_n <= 1'b1;
             reg_wr_pending_ext <= 1'b0;
             reg_rd_pending_ext <= 1'b0;
             reg_kbd_pending_ext <= 1'b0;

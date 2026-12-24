@@ -394,7 +394,7 @@ void framing(Dma& a) {
         a.direct(address,false,uint8_t(edges),true,INC,edges);
     }
     a.direct(0x400,true);
-    for (unsigned sel:{14u,17u,18u,19u,20u,21u,22u,23u,24u,25u,26u,27u,28u,29u,30u,31u})
+    for (unsigned sel:{14u,17u,18u,19u,21u,22u,23u,24u,25u,26u,27u,28u,29u,30u,31u})
         equal(a.frame(sel,0xff).data,255,"reserved selector response");
     const unsigned s=a.status();
     for (unsigned n=0;n<13;++n) {

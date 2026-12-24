@@ -9,6 +9,7 @@ static uint8_t memory[65536], slot_rom[256], request_byte, response_byte;
 static bool request_pending, response_pending, synchronized;
 static unsigned requests, reads;
 static iomem_t io;
+static rtl_access_t cpu;
 
 // CPU runs untimed in this test. No simulated clock/RTC data in these hooks.
 void timer_Start(timer_data_t *t,uint32_t p) { (void)t; (void)p; }
@@ -37,10 +38,10 @@ static bool frame(void *ctx,uint8_t selector,uint8_t data,spi_reply_t *reply)
 static uint8_t read_bus(uint16_t address)
 {
     switch (address) {
-    case 0xc0f1: return request_pending?0x80:0;
-    case 0xc0f3: return response_pending?0x80:0;
+    case 0xc0f1: CHECK(cpu.regs.p.f_i); return request_pending?0x80:0;
+    case 0xc0f3: CHECK(cpu.regs.p.f_i); return response_pending?0x80:0;
     case 0xc0f2:
-        CHECK(response_pending);
+        CHECK(cpu.regs.p.f_i && response_pending);
         response_pending=false; reads++;
         return response_byte;
     default:
@@ -53,14 +54,14 @@ static uint8_t read_bus(uint16_t address)
 static void write_bus(uint16_t address,uint8_t value)
 {
     if (address==0xc0f1) {
-        CHECK(!request_pending && value==IOMEM_GET_CLOCK);
+        CHECK(cpu.regs.p.f_i && !request_pending && value==IOMEM_GET_CLOCK);
         request_byte=value; request_pending=true; requests++;
     } else {
         CHECK(address<0xc080 || address>=0xc100);
         memory[address]=value;
     }
 }
-static void execute(unsigned slot,bool valid)
+static void execute(unsigned slot,bool valid,bool masked)
 {
     const uint16_t addr=(uint16_t)(0xc000+256u*slot);
     memcpy(memory+addr,slot_rom,256);
@@ -74,14 +75,13 @@ static void execute(unsigned slot,bool valid)
     requests=reads=0; request_pending=response_pending=false; synchronized=valid;
     iomem_init(&io,(rom_image_t){0});
     iomem_set_clock_source(&io,time_source);
-    rtl_access_t cpu;
     rtl_init_65816(&cpu);
     cpu.cpu_real_time=FALSE; cpu.exec_state=Exec_State_Fetch;
-    cpu.regs.e=TRUE; cpu.regs.p.f_m=cpu.regs.p.f_x=cpu.regs.p.f_i=TRUE;
+    cpu.regs.e=TRUE; cpu.regs.p.f_m=cpu.regs.p.f_x=TRUE; cpu.regs.p.f_i=masked;
     cpu.regs.sp.w=0x01ef; cpu.regs.pc=0x0800;
     for (unsigned i=0;i<20000;i++) {
         if (cpu.regs.pc==0x0808 && cpu.exec_state==Exec_State_Fetch) {
-            CHECK(cpu.regs.sp.w==0x01ef && cpu.regs.x.b==(slot<<4));
+            CHECK(cpu.regs.sp.w==0x01ef && cpu.regs.x.b==(slot<<4) && cpu.regs.p.f_i==masked);
             CHECK(memory[0x2b]==(slot<<4) && memory[0x40]==0x5a && memory[0x41]==0xa5);
             CHECK(memory[0x0212]==0x99 && requests==1 && !response_pending && !request_pending);
             CHECK(reads==(valid?19:2));
@@ -114,7 +114,7 @@ int main(int argc,char **argv)
     CHECK(f && fread(memory+0x8000,1,0x8000,f)==0x8000); fclose(f);
     CHECK(memory[0xff58]==0x60);
     CHECK(slot_rom[0]==0x08 && slot_rom[2]==0x28 && slot_rom[4]==0x58 && slot_rom[6]==0x70);
-    execute(4,true); execute(5,true); execute(5,false); execute(1,true);
+    execute(4,true,false); execute(4,true,true); execute(5,true,false); execute(5,false,true); execute(1,true,false);
     puts("Assembled Clock Card ROM executes at slots 1/4/5, valid and unavailable time");
     return 0;
 }

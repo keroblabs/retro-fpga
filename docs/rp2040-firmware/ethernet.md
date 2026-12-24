@@ -145,7 +145,7 @@ bad8/full8 are FPGA modulo-256 hardware counters. If no bridge ID, check SPI1
 pins and image. If bad/missing PHY ID, check reset/MDC/MDIO. If no negotiated
 link, check cable/switch support for 100/10 full. Link with no lease: inspect
 RX/TX counters and router lease list or Wireshark. Unplug/replug cable,
-test renewed DHCP, verify USB keys/arrows/reset and mouse paddle and SD
+test renewed DHCP, verify USB keys/arrows/reset and mouse, gamepad/paddles and SD
 boot still work. No physical tests are claimed here.
 
 ## E5 — Telnet management console

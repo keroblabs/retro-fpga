@@ -60,7 +60,7 @@ application memory footprint.
 
 ## Integrated Apple IIe USB hub, keyboard, mouse and gamepad
 
-Use the branch-matched FPGA bitstream (new SPI CPU-reset selector 17) and
+Use the branch-matched FPGA bitstream (SPI CPU-reset selector 17 and mouse IRQ/VBL selectors 19/20) and
 SRAM firmware. Initialise the TinyUSB submodule in the SDK checkout:
 
 ```sh
@@ -68,13 +68,16 @@ git -C "$PICO_SDK_PATH" submodule update --init lib/tinyusb lib/lwip
 cmake -S rp2040 -B rp2040/build/usb-apple -DCMAKE_BUILD_TYPE=Debug \
     -DPICO_SDK_PATH="$PICO_SDK_PATH" -DRP2040_BUILD_USB_HOST_TEST=OFF \
     -DRP2040_ENABLE_USB_HOST=ON -DRP2040_ENABLE_KEYBOARD_UART=OFF \
-    -DRP2040_ENABLE_SDCARD_ROM=ON
+    -DRP2040_ENABLE_SDCARD_ROM=ON -DRP2040_ENABLE_CLOCK_ROM=ON \
+    -DRP2040_ENABLE_MOUSE_ROM=ON
 cmake --build rp2040/build/usb-apple --parallel 4
 ```
 
-Use `RP2040_ENABLE_SDCARD_ROM=OFF` and `RP2040_ENABLE_CLOCK_ROM=OFF` for BASIC without external slots.
+Use `RP2040_ENABLE_SDCARD_ROM=OFF`, `RP2040_ENABLE_CLOCK_ROM=OFF` and
+`RP2040_ENABLE_MOUSE_ROM=OFF` for BASIC without external slots.
 The normal Ethernet build includes the Slot 4 [Clock Card](../docs/rp2040-firmware/clock-card.md).
-The SD profile requires the existing XA assembler tooling. Keep GPIO3
+Native USB builds default to the Slot 5 [Mouse Card](../docs/rp2040-firmware/mouse-card.md).
+The slot ROM profiles require the existing XA assembler tooling. Keep GPIO3
 as the FPGA hard reset; do not wire a second reset GPIO. The native host
 has external VBUS and supports a directly connected HID device or one
 externally powered USB hub (four non-hub device addresses, six HID
@@ -423,7 +426,7 @@ For a non-writing ROM asset check use `prepare_rom.py --check` with the
 same `--out-dir` and inputs as generation. The host-side `with-slots` profile
 accepts `--slot N=BIN` for validated, zero-padded binary slot images. The
 direct-SD build uses this input for its generated slot-7 ROM; the default
-build still uses `basic-no-slots`. To verify SD ROM packing against the
+host-test build still uses `basic-no-slots` (unless slots are enabled). To verify SD ROM packing against the
 C reference stream, set `RP2040_ENABLE_SDCARD_ROM=ON` on a separate host-test
 build as well. Neither profile adds any RP2040 HDD services.
 

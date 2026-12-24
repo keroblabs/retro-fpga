@@ -73,6 +73,9 @@
         LDY #$00
         LDX #$03
         STX $3C
+        PHP
+        SEI
+        CLD
 
 ; Discover the actual ROM slot from the return address left by JSR/RTS.
         JSR RTS_ROM_ADDR
@@ -84,9 +87,6 @@
         ASL
         TAX
         STX $2B                     ; standard boot slot * 16
-        PHP
-        SEI
-        CLD
         BIT IOSTB_DISABLE           ; read CFFF before entering expansion ROM
         JSR setup_boot_param        ; next slot-page fetch reselects C800
         LDA #$0F

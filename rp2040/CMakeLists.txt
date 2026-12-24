@@ -87,6 +87,7 @@ endif()
 
 option(RP2040_ENABLE_ETHERNET "Enable FPGA MII Ethernet, lwIP DHCP client and management console" ON)
 option(RP2040_ENABLE_CLOCK_ROM "Download the Slot 4 Clock Card ROM" ${RP2040_ENABLE_ETHERNET})
+option(RP2040_ENABLE_MOUSE_ROM "Download the Slot 5 Mouse Card ROM" ${RP2040_ENABLE_USB_HOST})
 include(cmake/firmware.cmake)
 add_executable(rp2040_bringup source/main.c source/board_rp2040.c)
 target_link_libraries(rp2040_bringup PRIVATE pico_stdlib hardware_pio rp2040_service)

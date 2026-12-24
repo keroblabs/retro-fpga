@@ -15,6 +15,7 @@ struct Boundary {
     {
         p.spi_cs = 1;
         p.spi_clk = p.spi_mosi = p.clk = 0;
+        p.v_blanking = 0;
         p.reg_wr_data = p.dma_status = p.dma_data_out = 0;
         p.reg_wr_pending_set = p.reg_rd_pending_clr = p.reg_kbd_pending_clr = 1;
         reset();
@@ -152,8 +153,36 @@ void spi_wire()
     h.frame(SPI_KEYBOARD_AKD, 1);
     h.advance(CPU_PERIOD);
     require(h.p.reg_kbd_akd && !h.p.reg_kbd_pending_state, "AKD without strobe");
+    require(h.p.cpu_irq_n, "IRQ starts released");
+    h.frame(SPI_MOUSE_IRQ, 1);
+    h.advance(CPU_PERIOD);
+    require(!h.p.cpu_irq_n, "IRQ assertion");
+    h.frame(SPI_MOUSE_IRQ, 0xff);
+    h.advance(CPU_PERIOD);
+    require(!h.p.cpu_irq_n, "invalid IRQ payload must be ignored");
+    h.poll(0);
+    require(!h.p.cpu_irq_n, "poll must not release IRQ");
+    h.frame(SPI_MOUSE_IRQ, 0);
+    h.advance(CPU_PERIOD);
+    require(h.p.cpu_irq_n, "IRQ release");
+    require(h.frame(SPI_VBL_COUNT).data==0, "VBL reset counter");
+    h.p.v_blanking=1; h.advance(CPU_PERIOD);
+    require(h.frame(SPI_VBL_COUNT).data==1, "VBL rising edge");
+    require(h.frame(SPI_VBL_COUNT).data==1, "VBL high must not count twice");
+    h.p.v_blanking=0; h.advance(CPU_PERIOD);
+    h.p.v_blanking=1; h.advance(CPU_PERIOD);
+    require(h.frame(SPI_VBL_COUNT).data==2, "second VBL edge");
+    h.p.v_blanking=0;
+    h.frame(SPI_MOUSE_IRQ, 1);
+    h.advance(CPU_PERIOD);
+    h.p.cpu_reset_n=0; h.advance(CPU_PERIOD);
+    require(h.p.cpu_irq_n, "CPU reset releases IRQ");
+    h.p.cpu_reset_n=1; h.advance(CPU_PERIOD);
+    require(h.p.cpu_irq_n, "IRQ stays released after CPU reset");
+    h.frame(SPI_MOUSE_IRQ, 1);
+    h.advance(CPU_PERIOD);
     h.p.spi_cs = 0; h.advance(8); h.reset();
-    require(!h.p.reg_kbd_akd, "hard reset clears AKD");
+    require(!h.p.reg_kbd_akd && h.p.cpu_irq_n, "hard reset clears AKD and IRQ");
     // Deliberate partial frame while CS stays asserted through reset. No
     // legitimate bitbang frame is allowed until after CS-high/SCK-low idle.
     const unsigned pattern = (SPI_CTRL2APL << 8) | 0x5a;

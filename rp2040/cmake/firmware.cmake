@@ -4,6 +4,7 @@ get_filename_component(RP2040_DIR "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
 option(RP2040_ENABLE_SDCARD_ROM "Download the slot-7 FPGA SD card ROM at startup" OFF)
 option(RP2040_ENABLE_CLOCK_ROM "Download the Slot 4 Clock Card ROM" OFF)
+option(RP2040_ENABLE_MOUSE_ROM "Download the Slot 5 Mouse Card ROM" OFF)
 
 set(RP2040_BOARD_ROM_HEADER "${RP2040_DIR}/../emulators/apple_iie/emulator/onboard/apple2rom.h")
 set(RP2040_ROM_GENERATOR "${RP2040_DIR}/tools/prepare_rom.py")
@@ -15,7 +16,7 @@ set(RP2040_ROM_ARTIFACTS "${RP2040_ROM_MANIFEST}" "${RP2040_ROM_C}"
     "${RP2040_GENERATED}/apple-system.bin" "${RP2040_GENERATED}/rom-backing.bin")
 set(RP2040_ROM_ARGS --apple-header "${RP2040_BOARD_ROM_HEADER}" --out-dir "${RP2040_GENERATED}")
 # Use one native XA assembler for both slot ROMs, even for a cross build.
-if(RP2040_ENABLE_SDCARD_ROM OR RP2040_ENABLE_CLOCK_ROM)
+if(RP2040_ENABLE_SDCARD_ROM OR RP2040_ENABLE_CLOCK_ROM OR RP2040_ENABLE_MOUSE_ROM)
     find_program(RP2040_HOST_CC NAMES cc gcc clang NO_CMAKE_FIND_ROOT_PATH)
     if(NOT RP2040_HOST_CC)
         message(FATAL_ERROR "A native C compiler is required to assemble slot ROMs")
@@ -54,6 +55,13 @@ if(RP2040_ENABLE_CLOCK_ROM)
     list(APPEND RP2040_SLOT_ROM_INPUTS "${clock_slot_rom}")
     list(APPEND RP2040_SLOT_ROM_ASSIGNMENTS "4=${clock_slot_rom}")
 endif()
+if(RP2040_ENABLE_MOUSE_ROM)
+    set(mouse_slot_rom "${CMAKE_CURRENT_BINARY_DIR}/mouse-slot5.bin")
+    rp2040_assemble_slot("${mouse_slot_rom}" "${RP2040_DIR}/slot_roms/mouse_src.asm")
+    list(APPEND RP2040_ROM_ARGS --slot "5=${mouse_slot_rom}")
+    list(APPEND RP2040_SLOT_ROM_INPUTS "${mouse_slot_rom}")
+    list(APPEND RP2040_SLOT_ROM_ASSIGNMENTS "5=${mouse_slot_rom}")
+endif()
 if(RP2040_ENABLE_SDCARD_ROM)
     set(sdcard_dir "${RP2040_DIR}/../rtl/apple_fpga/rtl_fpga/sdcard")
     set(sdcard_slot_rom "${CMAKE_CURRENT_BINARY_DIR}/sdcard-slot7.bin")
@@ -84,6 +92,7 @@ add_library(rp2040_service STATIC
     "${RP2040_DIR}/source/ethernet/network_clock.c"
     "${RP2040_DIR}/source/keyboard.c"
     "${RP2040_DIR}/source/hid_input.c"
+    "${RP2040_DIR}/source/mouse_card.c"
     "${RP2040_DIR}/source/paddles.c"
     "${RP2040_DIR}/source/rom_download.c"
     "${RP2040_ROM_C}")

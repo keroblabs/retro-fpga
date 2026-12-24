@@ -11,7 +11,7 @@ module apple_system #(
     /* verilator lint_on SYNCASYNCNET */
     // From apple_vga_memory; all enables are synchronous to clk.
     input wire cpu_ready, cpu_rise_ce, cpu_fall_ce,
-    output wire core_reset_n,
+    output wire core_reset_n, core_irq_n,
     // CPU core side: stable from before rise through fall.
     input wire [15:0] core_addr,
     input wire core_rw, core_m1,
@@ -98,7 +98,8 @@ module apple_system #(
     assign core_done        = core_bus_selected && sys_done;
 
     reg boot_active;
-    wire cpu_reset_request;
+    wire cpu_reset_request, spi_irq_n;
+    assign core_irq_n = !core_reset_n || boot_active || spi_irq_n;
     reg cpu_reset_pending;
     reg [4:0] reset_cycles;
     assign core_reset_n = reset_n && (reset_cycles == 0);
@@ -248,6 +249,7 @@ module apple_system #(
     apple_system_spi u_spi (
         .reset(reset_n),.clk(clk),.cpu_rise_ce(rise),.cpu_fall_ce(physical_fall),
         .cpu_reset_n(core_reset_n),.cpu_reset_request(cpu_reset_request),
+        .cpu_irq_n(spi_irq_n),.v_blanking(v_blanking),
         .spi_cs(spi_cs),.spi_clk(spi_clk),.spi_mosi(spi_mosi),.spi_miso(spi_miso),
         .reg_wr_data(reg_wr_data),.reg_rd_data(reg_rd_data),.reg_kbd_data(reg_kbd_data),
         .reg_kbd_akd(reg_kbd_akd),

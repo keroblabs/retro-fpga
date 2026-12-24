@@ -102,7 +102,7 @@ void hid_input_keyboard(hid_input_t *in, keyboard_t *queue, uint8_t mods,
 }
 
 // Mouse input stays independent of the Apple game port. Keep the last
-// relative report for diagnostics/future mouse-card transport.
+// relative report for diagnostics and integrate each report into the card.
 void hid_input_mouse(hid_input_t *in, uint8_t buttons, int8_t x, int8_t y,
                      int8_t wheel)
 {
@@ -110,6 +110,7 @@ void hid_input_mouse(hid_input_t *in, uint8_t buttons, int8_t x, int8_t y,
     in->mouse_x = x;
     in->mouse_y = y;
     in->mouse_wheel = wheel;
+    if (in->mouse) mouse_card_input(in->mouse, buttons, x, y);
 }
 
 void hid_input_gamepad(hid_input_t *in, const f310_report_t *report)
@@ -152,6 +153,7 @@ void hid_input_mouse_removed(hid_input_t *in)
 {
     in->mouse_buttons = 0;
     in->mouse_x = in->mouse_y = in->mouse_wheel = 0;
+    if (in->mouse) mouse_card_input(in->mouse, 0, 0, 0);
 }
 
 // Modifier-only keys, caps lock and host-only shortcuts do not generate

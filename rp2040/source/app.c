@@ -21,7 +21,8 @@ static bool transfer(void *ctx, uint8_t selector, uint8_t data, spi_reply_t *rep
         app->diag.last_data = reply->data;
         if (!(reply->flags & ~SPI_FLAGS_MASK) &&
             (reply->data == SPI_UNUSED_REPLY ||
-             (selector == SPI_APL2CTRL && (reply->flags & SPI_FLAG_REQUEST))))
+             (selector == SPI_APL2CTRL && (reply->flags & SPI_FLAG_REQUEST)) ||
+             selector == SPI_VBL_COUNT))
             return true;
     }
     ++app->diag.invalid_frames;
@@ -45,6 +46,7 @@ void app_init(firmware_app_t *app, spi_bus_t bus, rom_image_t image,
     *app = (firmware_app_t){.spi = bus, .uart_read = uart_read, .uart_ctx = uart_ctx};
     iomem_init(&app->iomem, image);
     hid_input_init(&app->hid);
+    app->hid.mouse = &app->iomem.mouse;
     for (unsigned i = 0; i < 4; ++i) app->sent_input[i] = 128;
 }
 
@@ -87,6 +89,9 @@ static bool issue_cpu_reset(firmware_app_t *app, uint64_t now_us)
         return false;
     }
     app->hid.repeat_key = 0;
+    mouse_card_reset(&app->iomem.mouse);
+    app->iomem.sent_mouse_irq = app->iomem.vbl_valid = false;
+    app->iomem.next_vbl_poll = 0;
     keyboard_flush(&app->keyboard);
     // RTL clears the mailbox during a 16-CPU-period reset pulse.
     app->reset_until = now_us + 1000u;

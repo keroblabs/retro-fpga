@@ -4,6 +4,7 @@
 #include "rom_download.h"
 #include "spi_link.h"
 #include "protocol.h"
+#include "mouse_card.h"
 
 typedef bool (*iomem_frame_fn)(void *ctx, uint8_t selector, uint8_t data,
                                spi_reply_t *reply);
@@ -11,7 +12,7 @@ typedef bool (*iomem_frame_fn)(void *ctx, uint8_t selector, uint8_t data,
 typedef bool (*iomem_clock_fn)(uint64_t now_us, uint64_t *unix_us);
 
 typedef enum {
-    IOMEM_IDLE, IOMEM_RECEIVE, IOMEM_WAIT_FREE, IOMEM_SEND, IOMEM_WAIT_CONSUMED,
+    IOMEM_IDLE, IOMEM_RECEIVE, IOMEM_MOUSE_PARAMS, IOMEM_WAIT_FREE, IOMEM_SEND, IOMEM_WAIT_CONSUMED,
 } iomem_phase_t;
 
 typedef enum {
@@ -28,6 +29,12 @@ typedef struct {
     iomem_clock_fn clock_read;
     uint8_t clock_response[CLOCK_RESPONSE_SIZE];
     uint8_t clock_length;
+    mouse_card_t mouse;
+    uint8_t mouse_params[5], mouse_response[5];
+    uint8_t mouse_expected, mouse_received, mouse_length;
+    bool sent_mouse_irq, vbl_valid;
+    uint8_t vbl_count;
+    uint64_t next_vbl_poll;
     uint32_t commands, accepted, consumed, max_latency_us;
     uint64_t active_since, byte_since, written_at;
 } iomem_t;

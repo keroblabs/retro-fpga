@@ -23,7 +23,9 @@ this implementation supports only that clock read format, not arbitrary
 legacy mode changes or clock setting. WRITE returns without using IOMEM.
 READ requests a fresh snapshot, copies the returned bytes into $0200,
 and zero-terminates the result; it preserves $40/$41 and does not write
-past $0211.
+past $0211. Both READ and WRITE save caller status, mask IRQs with SEI,
+and restore status before returning. This prevents Mouse Card interrupts
+from interleaving with a Clock Card mailbox transaction.
 
 The RP2040 target defaults `RP2040_ENABLE_CLOCK_ROM` to the Ethernet build
 option, i.e. ON for the normal Ethernet build. Enable/disable explicitly

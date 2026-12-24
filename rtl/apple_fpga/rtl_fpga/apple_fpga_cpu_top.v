@@ -82,14 +82,14 @@ module apple_fpga_cpu_top #(
     output wire        DEBUG_refresh,
     output wire        DEBUG_active
 );
-    wire core_reset_n;
+    wire core_reset_n, core_irq_n;
     apple_fpga_cpu_adapter u_cpu_bus (
         .clk(clk), 
         .reset_n(core_reset_n),
         .cpu_ready(cpu_ready), 
         .cpu_rise_ce(cpu_rise_ce), 
         .cpu_fall_ce(cpu_fall_ce),
-        .irq_n(irq_n), 
+        .irq_n(irq_n & core_irq_n),
         .nmi_n(nmi_n), 
         .abort_n(abort_n),
         .cpu_address24(cpu_address24), 
@@ -140,6 +140,7 @@ module apple_fpga_cpu_top #(
         .cpu_fall_ce(cpu_fall_ce),
         .cpu_ready(cpu_ready),
         .core_reset_n(core_reset_n),
+        .core_irq_n(core_irq_n),
         .spi_cs(spi_cs),
         .spi_clk(spi_clk),
         .spi_mosi(spi_mosi),

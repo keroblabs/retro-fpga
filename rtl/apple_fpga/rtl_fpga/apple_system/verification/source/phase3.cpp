@@ -190,7 +190,7 @@ void framing(Driver& d,SpiController& spi) {
         spi.exchange(1,0xa5);spi.exchange(2,0x42);
         auto r=spi.exchange(sel,sel==9?0:0xff,6,14,true);
         equal(r.status,7,"non-mailbox selector status");
-        equal(r.data,(sel==15 || sel==16)?0:255,"non-mailbox selector response");
+        equal(r.data,(sel==15 || sel==16 || sel==20)?0:255,"non-mailbox selector response");
         equal(d.rtl.core_halt_request,0,"non-executing selector halted CPU");
         tx_flag(d,true);rx_flag(d,true);kbd_flag(d,true);
         equal(spi.exchange(0).data,0x5a,"non-mailbox TX corruption");
@@ -198,6 +198,44 @@ void framing(Driver& d,SpiController& spi) {
         equal(d.read(0xc000),0xc2,"non-mailbox keyboard corruption");
         d.write(0xc010);idle_mailboxes(d,spi);
     }
+}
+void mouse_irq(Driver& d,SpiController& spi) {
+    // The system output must gate the SPI level during bootstrap.
+    equal(d.rtl.core_irq_n,1,"IRQ idle after reset");
+    spi.exchange(19,1);
+    equal(d.rtl.core_irq_n,1,"IRQ suppressed during boot");
+    d.write(0xc046);
+    equal(d.rtl.core_irq_n,0,"IRQ asserted after boot");
+    spi.exchange(19,0);
+    equal(d.rtl.core_irq_n,1,"IRQ released");
+    for(unsigned n=0;n<13;++n) {
+        spi.exchange(19,1,6,n);
+        equal(d.rtl.core_irq_n,1,"incomplete IRQ frame");
+    }
+    spi.exchange(19,1);
+    equal(d.rtl.core_irq_n,0,"IRQ level held");
+    spi.exchange(19,0xff);
+    equal(d.rtl.core_irq_n,0,"invalid IRQ payload");
+    // IRQ and VBL selectors must leave all three mailboxes intact.
+    send_cpu(d,0x5a);
+    spi.exchange(1,0xa5); spi.exchange(2,0x42);
+    equal(spi.exchange(20).data,0,"initial VBL counter");
+    d.rtl.v_blanking=1; d.read(0x0200);
+    auto r=spi.exchange(20);
+    equal(r.data,1,"VBL edge counter"); equal(r.status,7,"VBL preserves pending flags");
+    equal(spi.exchange(20).data,1,"VBL high not counted twice");
+    d.rtl.v_blanking=0; d.read(0x0200);
+    d.rtl.v_blanking=1; d.read(0x0200);
+    equal(spi.exchange(20).data,2,"next VBL edge");
+    equal(spi.exchange(19,0).status,7,"IRQ release preserves flags");
+    equal(d.rtl.core_irq_n,1,"IRQ released while mailboxes pending");
+    equal(spi.exchange(0).data,0x5a,"IRQ/VBL TX unchanged");
+    consume_rx(d,0xa5);
+    equal(d.read(0xc000),0xc2,"IRQ/VBL keyboard unchanged");
+    d.write(0xc010); idle_mailboxes(d,spi);
+    spi.exchange(19,1); d.reset();
+    equal(d.rtl.core_irq_n,1,"hard reset releases IRQ");
+    equal(spi.exchange(20).data,0,"hard reset clears VBL counter");
 }
 void publish_edges(Driver& d,SpiController& spi) {
     const unsigned half=d.half_period(), period=2*half;
@@ -314,7 +352,7 @@ void mixed(Driver& d,SpiController& spi) {
 bool is_phase3(const std::string& name) {
     return name=="spi_tx_bytes" || name=="spi_rx_bytes" || name=="spi_duplex" ||
            name=="spi_framing" || name=="spi_publish_edges" ||
-           name=="spi_reset_frames" || name=="spi_mixed" || name=="sd_iomem";
+           name=="spi_reset_frames" || name=="spi_mixed" || name=="sd_iomem" || name=="mouse_irq";
 }
 void run_phase3(Driver& d,const std::string& name) {
     SpiController spi(d);
@@ -326,5 +364,6 @@ void run_phase3(Driver& d,const std::string& name) {
     else if(name=="spi_reset_frames") reset_frames(d,spi);
     else if(name=="spi_mixed") mixed(d,spi);
     else if(name=="sd_iomem") sd_iomem(d,spi);
+    else if(name=="mouse_irq") mouse_irq(d,spi);
     else throw std::runtime_error("unknown Phase 3 scenario");
 }

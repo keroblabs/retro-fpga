@@ -33,6 +33,7 @@ module apple_fpga_core #(
     output wire        cpu_fall_ce,
     output wire        cpu_ready,
     output wire        core_reset_n,
+    output wire        core_irq_n,
 
     // IOMEM transport and Apple peripheral signals.
     input  wire        spi_cs,
@@ -96,6 +97,7 @@ module apple_fpga_core #(
         .reset_n          (reset_n),
         .cpu_ready        (cpu_ready),
         .core_reset_n     (core_reset_n),
+        .core_irq_n       (core_irq_n),
         .cpu_rise_ce      (cpu_rise_ce),
         .cpu_fall_ce      (cpu_fall_ce),
         .core_addr        (core_addr),

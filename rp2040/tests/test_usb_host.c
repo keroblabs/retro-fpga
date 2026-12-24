@@ -25,9 +25,11 @@ static void mount(uint8_t dev, uint8_t instance, uint8_t proto)
 
 int main(void)
 {
-    firmware_app_t app = {0};
+    firmware_app_t app;
+    app_init(&app,(spi_bus_t){0},(rom_image_t){0},NULL,NULL);
     app.diag.stage = APP_DOWNLOAD_COMPLETE;
-    hid_input_init(&app.hid);
+    mouse_card_execute(&app.iomem.mouse,MOUSE_SET,
+                       (uint8_t[]){MOUSE_ON|MOUSE_IRQ_MOVE|MOUSE_IRQ_BUTTON},NULL);
     usb_host_start(&app);
     CHECK(CFG_TUH_HUB == 1 && CFG_TUH_DEVICE_MAX >= 3 && CFG_TUH_HID >= 4);
     CHECK(sizeof(f310_desc) == 99 && f310_descriptor_matches(f310_desc,sizeof(f310_desc)));
@@ -95,6 +97,8 @@ int main(void)
     CHECK(app.keyboard.count == 1 && hid_input_any_key_down(&app.hid));
     CHECK(hid_input_buttons(&app.hid) == 3 && app.hid.mouse_buttons == 3);
     CHECK(app.hid.mouse_x == -2 && app.hid.mouse_y == 8 && !app.hid.mouse_wheel);
+    CHECK(app.iomem.mouse.x==3 && app.iomem.mouse.y==8 && app.iomem.mouse.button);
+    CHECK(app.iomem.mouse.irq==(MOUSE_IRQ_MOVE|MOUSE_IRQ_BUTTON));
     CHECK(!memcmp(app.hid.paddle,"\x80\x2a\x00\xff",4));
     CHECK(usb_host_diag.gamepad_reports == 1 && usb_host_diag.mouse_reports == 2);
     CHECK(usb_host_diag.gamepad_axes[1] == 42 && usb_host_diag.gamepad_buttons == 32);
@@ -112,6 +116,7 @@ int main(void)
     tuh_hid_umount_cb(1,0); tuh_hid_umount_cb(1,1);
     CHECK(hid_input_any_key_down(&app.hid) && hid_input_buttons(&app.hid) == 3);
     CHECK(app.hid.mouse_buttons == 2 && app.hid.paddle[0] == 255);
+    CHECK(!app.iomem.mouse.button && app.iomem.mouse.x==3 && app.iomem.mouse.y==8);
     usb_host_task();
     CHECK(usb_host_diag.attached && usb_host_diag.stage == USB_REPORT_RECEIVED);
     tuh_hid_report_received_cb(4,0,up,sizeof(up));

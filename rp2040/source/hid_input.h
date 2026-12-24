@@ -3,6 +3,7 @@
 
 #include "keyboard.h"
 #include "f310.h"
+#include "mouse_card.h"
 
 enum {
     HID_CTRL_MASK = 0x11, HID_SHIFT_MASK = 0x22,
@@ -13,6 +14,7 @@ enum {
 typedef enum { INPUT_RESET_NONE, INPUT_RESET_CPU, INPUT_RESET_COLD } input_reset_t;
 typedef struct {
     input_reset_t reset;
+    mouse_card_t *mouse;
     bool caps_lock;
     uint8_t modifiers, mouse_buttons, gamepad_buttons;
     int8_t mouse_x, mouse_y, mouse_wheel;

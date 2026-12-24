@@ -63,7 +63,7 @@ endforeach()
 
 # Phase 3: real SPI wire-level transport and CPU mailbox handshake.
 foreach(case spi_tx_bytes spi_rx_bytes spi_duplex spi_framing spi_publish_edges
-    spi_reset_frames spi_mixed sd_iomem)
+    spi_reset_frames spi_mixed sd_iomem mouse_irq)
     add_test(NAME system.${case} COMMAND system_tests ${case})
     set_tests_properties(system.${case} PROPERTIES LABELS phase3 TIMEOUT 300
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")

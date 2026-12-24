@@ -18,6 +18,8 @@
         BCC clock_write
 
 clock_read:
+        PHP
+        SEI
         ; Preserve original slot discovery - JSR to an RTS in the monitor
         ; leaves its caller's Cn high byte at $0100,SP. $2B/X = n*16.
         PHA
@@ -71,9 +73,12 @@ drain:
         LDA $C0F2
         BNE drain
 read_done:
+        PLP
         RTS
 
 clock_write:
+        PHP
+        SEI
         ; ProDOS calls WRITE with $A3 to select format; this dedicated
         ; ROM exposes that one format, so no RP2040 transaction is needed.
         ; Retain slot discovery and A as in the reference WRITE routine.
@@ -88,6 +93,7 @@ clock_write:
         STA $2B
         TAX
         PLA
+        PLP
         RTS
 
         .org $ff

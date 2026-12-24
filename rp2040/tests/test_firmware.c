@@ -24,7 +24,9 @@ typedef struct {
     unsigned replies_count, key_count;
     uint8_t pads[64][2];
     unsigned pad_count, reset_count, akd_count;
-    bool akd;
+    bool akd, mouse_irq;
+    uint8_t vbl_count;
+    unsigned irq_updates;
     uint8_t uart[128];
     unsigned uart_read, uart_write;
 } fixture_t;
@@ -60,10 +62,17 @@ static void commit(fixture_t *f)
         f->akd = data != 0;
         ++f->akd_count;
         break;
+    case SPI_MOUSE_IRQ:
+        CHECK(data<=1);
+        f->mouse_irq=data!=0; ++f->irq_updates;
+        break;
+    case SPI_VBL_COUNT:
+        CHECK(data==0);
+        break;
     case SPI_CPU_RESET:
         CHECK(data == SPI_CPU_RESET_PULSE);
         ++f->reset_count;
-        f->key = f->response = f->request = false;
+        f->key = f->response = f->request = f->mouse_irq = false;
         break;
     case SPI_POLL:
         CHECK(data == 0);
@@ -143,6 +152,8 @@ static bool sample(void *ctx, bool *level)
     if (f->samples >= 5 && (f->tx >> (f->samples - 5)) == SPI_APL2CTRL &&
         (f->flags & SPI_FLAG_REQUEST))
         data = f->request_data;
+    if (f->samples >= 5 && (f->tx >> (f->samples - 5)) == SPI_VBL_COUNT)
+        data=f->vbl_count;
     const uint16_t rx = f->raw ? f->raw_rx : (uint16_t)((f->flags << 8) | data);
     *level = ((rx >> (12 - f->samples++)) & 1u) != 0;
     return true;
@@ -683,11 +694,117 @@ static void test_clock(void)
     CHECK(f.reset_count==1);
 }
 
+static void mouse_call(firmware_app_t *app, fixture_t *f, uint8_t cmd,
+                       const uint8_t *params, unsigned n, unsigned count)
+{
+    f->replies_count=0;
+    request(f,IOMEM_MOUSE_BASE+cmd);
+    for (unsigned i=0; i<n; ++i) {
+        for (unsigned j=0; f->request && j<20; ++j) steps(app,f,1);
+        CHECK(!f->request);
+        request(f,params[i]);
+    }
+    for (unsigned j=0; f->replies_count<count+1 && j<100; ++j) steps(app,f,1);
+    CHECK(f->replies_count==count+1 && f->replies[0]==IOMEM_ACK);
+    CHECK(app->diag.stage==APP_DOWNLOAD_COMPLETE);
+    // Do not poll consumption of the last byte yet. The next call can post
+    // immediately and exercise the WAIT_CONSUMED/next-request overlap.
+}
+
+static void test_mouse(void)
+{
+    firmware_app_t app;
+    fixture_t f;
+    app_start(&app,&f,image());
+    finish_boot(&app,&f);
+    CHECK(app.diag.stage==APP_DOWNLOAD_COMPLETE);
+    const uint8_t enable[]={MOUSE_ON|MOUSE_IRQ_MOVE|MOUSE_IRQ_BUTTON};
+    mouse_call(&app,&f,MOUSE_INIT,NULL,0,0);
+    mouse_call(&app,&f,MOUSE_SET,enable,1,0);
+    // Reversed and nonzero bounds on X, separate unsigned Y bounds.
+    const uint8_t clamp_x[]={200,10,0,0,0}, clamp_y[]={5,100,0,0,1};
+    mouse_call(&app,&f,MOUSE_CLAMP,clamp_x,5,0);
+    mouse_call(&app,&f,MOUSE_CLAMP,clamp_y,5,0);
+    CHECK(app.iomem.mouse.x==10 && app.iomem.mouse.y==5);
+    hid_input_mouse(&app.hid,1,25,20,0);
+    hid_input_mouse(&app.hid,1,20,10,0);
+    steps(&app,&f,10);
+    CHECK(f.mouse_irq && app.iomem.mouse.x==55 && app.iomem.mouse.y==35);
+    // Clock and mouse share the same transport; a pending mouse cause
+    // must survive a clock request and the next immediately posted SERVE.
+    f.replies_count=0;
+    request(&f,IOMEM_GET_CLOCK);
+    for (unsigned j=0; f.replies_count<2 && j<100; ++j) steps(&app,&f,1);
+    CHECK(f.replies_count==2 && f.replies[0]==IOMEM_ACK && f.replies[1]==0 && f.mouse_irq);
+    CHECK(!memcmp(app.hid.paddle,"\x80\x80\x80\x80",4));
+    mouse_call(&app,&f,MOUSE_SERVE,NULL,0,1);
+    CHECK(f.replies[1]==(MOUSE_IRQ_MOVE|MOUSE_IRQ_BUTTON) && !f.mouse_irq);
+    mouse_call(&app,&f,MOUSE_READ,NULL,0,5);
+    CHECK(!memcmp(f.replies+1,(uint8_t[]){55,35,0,0,MOUSE_MOVED|MOUSE_BUTTON},5));
+    mouse_call(&app,&f,MOUSE_READ,NULL,0,5);
+    CHECK(f.replies[5]==(MOUSE_BUTTON|MOUSE_PREV_BUTTON));
+    hid_input_mouse_removed(&app.hid);
+    hid_input_mouse(&app.hid,2,-128,127,0); // right button ignored, signed clipping
+    steps(&app,&f,10);
+    CHECK(f.mouse_irq && app.iomem.mouse.x==10 && app.iomem.mouse.y==100);
+    mouse_call(&app,&f,MOUSE_SERVE,NULL,0,1);
+    CHECK(f.replies[1]==(MOUSE_IRQ_MOVE|MOUSE_IRQ_BUTTON));
+    mouse_call(&app,&f,MOUSE_READ,NULL,0,5);
+    CHECK(f.replies[5]==(MOUSE_MOVED|MOUSE_PREV_BUTTON));
+    const uint8_t pos[]={255,0,255,0};
+    mouse_call(&app,&f,MOUSE_POS,pos,4,4);
+    CHECK(!memcmp(f.replies+1,(uint8_t[]){200,5,0,0},4));
+    mouse_call(&app,&f,MOUSE_HOME,NULL,0,0);
+    CHECK(app.iomem.mouse.x==10 && app.iomem.mouse.y==5);
+    mouse_call(&app,&f,MOUSE_CLEAR,NULL,0,0);
+    CHECK(app.iomem.mouse.x==10 && app.iomem.mouse.y==5);
+    const uint8_t vbl[]={MOUSE_ON|MOUSE_IRQ_VBL};
+    mouse_call(&app,&f,MOUSE_SET,vbl,1,0);
+    steps(&app,&f,100);
+    CHECK(!f.mouse_irq && app.iomem.vbl_valid);
+    ++f.vbl_count;
+    steps(&app,&f,100);
+    CHECK(f.mouse_irq);
+    mouse_call(&app,&f,MOUSE_SERVE,NULL,0,1);
+    CHECK(f.replies[1]==MOUSE_IRQ_VBL && !f.mouse_irq);
+    steps(&app,&f,100);
+    CHECK(!f.mouse_irq);
+    f.vbl_count+=2; // missed frames coalesce to one pending VBL cause
+    steps(&app,&f,100);
+    CHECK(f.mouse_irq);
+    const uint8_t off[]={0};
+    mouse_call(&app,&f,MOUSE_SET,off,1,0);
+    CHECK(!f.mouse_irq && app.iomem.mouse.mode==0);
+    mouse_call(&app,&f,MOUSE_COUT,(uint8_t[]){1},1,0);
+    mouse_call(&app,&f,MOUSE_CIN,NULL,0,1);
+    CHECK(f.replies[1]=='0');
+    mouse_call(&app,&f,MOUSE_CIN,NULL,0,1);
+    CHECK(f.replies[1]==',');
+    mouse_call(&app,&f,MOUSE_SET,enable,1,0);
+    hid_input_mouse(&app.hid,1,1,1,0);
+    steps(&app,&f,20);
+    CHECK(f.mouse_irq);
+    CHECK(app_request_cpu_reset(&app,f.now/1000));
+    steps(&app,&f,10);
+    CHECK(f.reset_count==1 && !f.mouse_irq && !app.iomem.mouse.mode);
+    // Incomplete parameters must not execute or grow the fixed buffer.
+    app_start(&app,&f,image());
+    finish_boot(&app,&f);
+    request(&f,IOMEM_MOUSE_BASE+MOUSE_CLAMP);
+    steps(&app,&f,5);
+    CHECK(app.iomem.phase==IOMEM_MOUSE_PARAMS && !f.request);
+    request(&f,10); steps(&app,&f,5);
+    CHECK(app.iomem.mouse_received==1 && app.iomem.mouse.min_x==0);
+    f.now+=(uint64_t)IOMEM_BYTE_TIMEOUT_US*1000u;
+    steps(&app,&f,1);
+    CHECK(app.diag.stage==APP_FAULT && app.diag.fault==APP_FAULT_BYTE_TIMEOUT);
+}
+
 int main(int argc, char **argv)
 {
     static const struct { const char *name; void (*test)(void); } tests[] = {
         {"wire", test_wire}, {"mailbox", test_mailbox}, {"boot", test_boot},
-        {"faults", test_faults}, {"keyboard", test_keyboard}, {"hid", test_hid}, {"akd", test_akd}, {"remote_reset", test_remote_reset}, {"clock", test_clock},
+        {"faults", test_faults}, {"keyboard", test_keyboard}, {"hid", test_hid}, {"akd", test_akd}, {"remote_reset", test_remote_reset}, {"clock", test_clock}, {"mouse", test_mouse},
     };
     CHECK(argc == 2);
     const bool all = strcmp(argv[1], "all") == 0;
