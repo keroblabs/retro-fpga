@@ -69,6 +69,8 @@ struct Hardware {
     struct RetireTrace {unsigned edge,address,data; bool valid,read,m1;};
     std::array<RetireTrace,48> trace{};
     unsigned trace_next=0,trace_count=0;
+    bool irq_probe_armed=false;
+    unsigned irq_vectors=0, irq_handler_fetches=0;
 
     Hardware() {
         std::ifstream file(INTEGRATION_BOOT_ROM);
@@ -240,6 +242,17 @@ struct Hardware {
             for(auto word:memory.cpu_reads)
                 check(word==(physical(mapping.address)&~uint32_t(3)),"CPU cache fill address");
         } else check(memory.cpu_reads.empty(),"unexpected CPU physical read");
+        if(irq_probe_armed && req.read) {
+            if(!p.core_vpb) {
+                check(irq_vectors<2,"unexpected additional interrupt vector pull");
+                check(req.address==0xfffeu+irq_vectors,"unexpected IRQ vector address");
+                check(mapping.owner==Owner::Memory &&
+                      mapping.address==0x1fffeu+irq_vectors,"IRQ vector not in AUX0 LC RAM");
+                check(value==(irq_vectors==0?0x04:0xfd),"wrong IRQ vector byte");
+                ++irq_vectors;
+            }
+            if(req.instruction&&req.address==0xfd04) ++irq_handler_fetches;
+        }
         score_boot();
         mmu.commit(req); iou.commit(req);
         ++bus_cycles;
@@ -479,6 +492,43 @@ void sd_boot(Hardware& h,bool high_capacity,bool prodos_image) {
             "CMD16 issued on wrong capacity mode");
 }
 
+// Load a synthetic sector using the production slot-7 path, then assert
+// the real SPI interrupt source. Test only emulation-mode bank-zero IRQ,
+// with Multiscribe's AUX0 language-card vector configuration.
+void irq_lc(Hardware& h) {
+    auto& card=h.card.emplace(true);
+    const auto probe=media_file(INTEGRATION_IRQ_PROBE_BIN);
+    h.check(probe.size()==512,"IRQ diagnostic boot sector size");
+    std::copy(probe.begin(),probe.end(),card.sectors[SdCardModel::drive1].begin());
+    download(h);
+    for(unsigned n=0;n<300000 && !(h.sd_sector_fetch&&h.expected[0x0310]==0xa5);++n)
+        h.period();
+    h.check(h.sd_sector_fetch&&h.expected[0x0310]==0xa5,"IRQ probe did not boot");
+    h.check(h.mmu.altzp&&h.mmu.lc_read&&h.mmu.lc_write&&h.mmu.aux==0,
+            "IRQ probe LC setup");
+    h.check(h.expected[0x1fffe]==0x04&&h.expected[0x1ffff]==0xfd,
+            "IRQ probe AUX vector installation");
+    const auto progress=h.expected[0x0312];
+    for(unsigned n=0;n<64;++n) h.period();
+    h.check(h.expected[0x0312]!=progress&&h.expected[0x0311]==0,
+            "foreground did not run before IRQ");
+    h.irq_probe_armed=true;
+    SpiController spi(h.driver);
+    h.check(spi.exchange(19,1).samples==14,"IRQ assert SPI frame");
+    for(unsigned n=0;n<10000&&h.expected[0x0311]==0;++n) h.period();
+    h.check(h.expected[0x0311]==0x5a,"IRQ handler not reached or stack/status incorrect");
+    h.check(h.irq_vectors==2&&h.irq_handler_fetches==1,"IRQ vector/handler fetch sequence");
+    const auto stopped=h.expected[0x0312];
+    h.check(spi.exchange(19,0).samples==14,"IRQ release SPI frame");
+    for(unsigned n=0;n<10000&&h.expected[0x0312]==stopped;++n) h.period();
+    h.check(h.expected[0x0312]!=stopped&&h.expected[0x0311]==0x5a,
+            "RTI did not restore foreground and AUX stack");
+    for(unsigned n=0;n<64;++n) h.period();
+    h.check(h.expected[0x0311]==0x5a&&h.irq_vectors==2&&h.irq_handler_fetches==1,
+            "IRQ repeated after release or stack corrupted");
+    std::cout<<"AUX LC IRQ $FFFE/$FFFF -> $FD04; handler, status, stack and RTI verified\n";
+}
+
 // Actual SPI DMA request, automatic RTL halt acknowledgement, physical
 // byte write and read, idle/freeze and automatic resume. The host cannot
 // set core_halted, even in the test.
@@ -544,12 +594,13 @@ int main(int argc,char** argv) {
     Verilated::threadContextp()->threads(1);
     const std::string name=argc==2?argv[1]:"";
     try {
-        const bool sd_test=name=="sd_boot_sdhc"||name=="sd_boot_sdsc"||name=="sd_prodos_image";
+        const bool sd_test=name=="sd_boot_sdhc"||name=="sd_boot_sdsc"||name=="sd_prodos_image"||name=="cpu_irq_lc";
         prepare_image(sd_test?INTEGRATION_SD_SLOT_BIN:INTEGRATION_SLOT7_BIN);
         Hardware h;h.start();
         if(name=="cpu_reset") reset_screen(h);
         else if(name=="cpu_dma") dma(h);
         else if(name=="cpu_boot") download(h);
+        else if(name=="cpu_irq_lc") irq_lc(h);
         else if(sd_test) sd_boot(h,name!="sd_boot_sdsc",name=="sd_prodos_image");
         else throw std::runtime_error("unknown hardware CPU case");
         h.report(name);

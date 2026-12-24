@@ -223,6 +223,12 @@ if(INTEGRATION_HARDWARE_CPU)
     set(SD_DIR "${RTL_ROOT}/sdcard")
     set(SD_SLOT_BIN "${CMAKE_CURRENT_BINARY_DIR}/sdcard-slot7.bin")
     set(SD_PROBE_BIN "${CMAKE_CURRENT_BINARY_DIR}/sd-boot-probe.bin")
+    set(IRQ_PROBE_ASM "${CMAKE_CURRENT_SOURCE_DIR}/tests/irq_lc_probe.asm")
+    set(IRQ_PROBE_BIN "${CMAKE_CURRENT_BINARY_DIR}/irq-lc-probe.bin")
+    add_custom_command(OUTPUT "${IRQ_PROBE_BIN}"
+        COMMAND boot_xa_host "${IRQ_PROBE_ASM}" "${IRQ_PROBE_BIN}"
+        DEPENDS boot_xa_host "${IRQ_PROBE_ASM}" VERBATIM)
+    add_custom_target(irq_probe_image DEPENDS "${IRQ_PROBE_BIN}")
     add_custom_command(OUTPUT "${SD_SLOT_BIN}" "${SD_PROBE_BIN}"
         COMMAND boot_xa_host "${SD_DIR}/hdd_src_sdcard.asm" "${SD_SLOT_BIN}"
         COMMAND boot_xa_host "${SD_DIR}/tests/sd_boot_probe.asm" "${SD_PROBE_BIN}"
@@ -240,12 +246,13 @@ if(INTEGRATION_HARDWARE_CPU)
         INTEGRATION_SLOT7_BIN="${SLOT7_BIN}"
         INTEGRATION_SD_SLOT_BIN="${SD_SLOT_BIN}"
         INTEGRATION_SD_PROBE_BIN="${SD_PROBE_BIN}"
+        INTEGRATION_IRQ_PROBE_BIN="${IRQ_PROBE_BIN}"
         INTEGRATION_PRODOS_DISK="${APPLE}/images/harddrive/hdd_01.bin")
     target_compile_options(hardware_cpu_tests PRIVATE -UNDEBUG)
     # Only the ROM producer objects are referenced from this archive;
     # the hardware test never calls or drives the software CPU.
     target_link_libraries(hardware_cpu_tests PRIVATE boot_support)
-    add_dependencies(hardware_cpu_tests boot_slot7_image sd_boot_images)
+    add_dependencies(hardware_cpu_tests boot_slot7_image sd_boot_images irq_probe_image)
     verilate(hardware_cpu_tests
         TOP_MODULE apple_fpga_cpu_top PREFIX Vapple_fpga_cpu_top
         SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/hardware_cpu_lint.vlt"
@@ -260,7 +267,7 @@ if(INTEGRATION_HARDWARE_CPU)
             -GCLOCK_HZ=${INTEGRATION_CLOCK_HZ}
             -GCAS_LATENCY=${INTEGRATION_CAS_LATENCY}
             -GT_REFI_NS=${INTEGRATION_REFI_NS})
-    foreach(case cpu_reset cpu_dma cpu_boot)
+    foreach(case cpu_reset cpu_dma cpu_boot cpu_irq_lc)
         add_test(NAME hardware_cpu.${case} COMMAND hardware_cpu_tests ${case})
         set_tests_properties(hardware_cpu.${case} PROPERTIES LABELS phase6d
             TIMEOUT 3600 WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
