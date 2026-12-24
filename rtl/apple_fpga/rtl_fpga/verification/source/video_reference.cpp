@@ -62,25 +62,36 @@ uint8_t lores_byte(const Scenario& s, unsigned row, unsigned col, bool aux)
 uint8_t hires_byte(const Scenario& s, unsigned line, unsigned col, bool aux)
 {
     if (s.pattern == Pattern::HgrVectors && !aux) {
-        // 32 combinations: left/current/right, native parity and byte bit 7.
-        // Place the triples at every seven-dot boundary (including every
-        // 14-dot packed-word boundary). Repeat with line-edge probes.
-        const unsigned vector = line % 32;
-        const unsigned parity = (vector >> 3) & 1;
-        const unsigned high = (vector >> 4) & 1;
+        // 128 combinations: prev2/prev/current/next/next2, native parity and
+        // byte bit 7. Place the 5-bit windows at every 7-dot boundary
+        // (including every 14-dot packed-word boundary), plus full-line solid
+        // fills (128..131) and line-edge probes (132..191).
+        if (line >= 128 && line < 132) {
+            const unsigned high = ((line - 128) >> 1) & 1;
+            const unsigned odd_fill = (line - 128) & 1;
+            const unsigned even_col_bits = odd_fill ? 0x2a : 0x55;
+            const unsigned odd_col_bits  = odd_fill ? 0x55 : 0x2a;
+            return uint8_t((high << 7) | ((col & 1) ? odd_col_bits : even_col_bits));
+        }
+        const unsigned vector = line % 128;
+        const unsigned parity = (vector >> 5) & 1;
+        const unsigned high = (vector >> 6) & 1;
         unsigned data = high << 7;
         for (unsigned bit = 0; bit < 7; ++bit) {
             const int x = int(col*7+bit);
             bool on = false;
-            for (int boundary=7; boundary<280; boundary+=7) {
-                int centre = boundary-1;
-                if (unsigned(centre%2)!=parity) ++centre;
-                if (x>=centre-1 && x<=centre+1)
-                    on |= (vector >> (x-centre+1)) & 1;
+            if (line < 128) {
+                for (int boundary=7; boundary<280; boundary+=7) {
+                    int centre = boundary-1;
+                    if (unsigned(centre%2)!=parity) ++centre;
+                    if (x>=centre-2 && x<=centre+2)
+                        on |= (vector >> (x-centre+2)) & 1;
+                }
+            } else {
+                // Edges have no neighbours outside the visible source line.
+                if (x <= 2) on = (vector >> (x + 2)) & 1;
+                if (x >= 277) on = (vector >> (279 - x + 2)) & 1;
             }
-            // Edges have no neighbours outside the visible source line.
-            if (line>=32 && (x==0 || x==279)) on = (vector>>1)&1;
-            if (line>=64 && (x==1 || x==278)) on = (vector>>2)&1;
             if (on) data |= 1u<<bit;
         }
         return uint8_t(data);
@@ -167,12 +178,21 @@ uint16_t pixel(const Scenario& s, const Font& font, unsigned x, unsigned y, bool
     }
     if (!s.wide) {
         const int dot = int(x/2);
-        if (!hgr_bit(s,line,dot)) return 0;
-        if (!s.color || hgr_bit(s,line,dot-1) || hgr_bit(s,line,dot+1))
-            return rgb565(0xfff);
+        const bool curr = hgr_bit(s,line,dot);
+        if (!s.color) return rgb565(curr ? 0xfff : 0);
+        const bool prev = hgr_bit(s,line,dot-1);
+        const bool next = hgr_bit(s,line,dot+1);
         const bool high = (hires_byte(s,line,unsigned(dot)/7,false)&128)!=0;
-        unsigned index = high ? ((dot%2) ? 9 : 6) : ((dot%2) ? 12 : 3);
-        return rgb565(artifact_palette[index]);
+        if (curr) {
+            if (prev || next) return rgb565(0xfff);
+            unsigned index = high ? ((dot%2) ? 9 : 6) : ((dot%2) ? 12 : 3);
+            return rgb565(artifact_palette[index]);
+        }
+        if (prev && next && !(hgr_bit(s,line,dot-2) && hgr_bit(s,line,dot+2))) {
+            unsigned index = high ? ((dot%2) ? 6 : 9) : ((dot%2) ? 3 : 12);
+            return rgb565(artifact_palette[index]);
+        }
+        return 0;
     }
     if (!s.color) return rgb565(dhgr_bit(s,line,x) ? 0xfff : 0);
     // Documented digital DHGR colour contract: four consecutive serial
@@ -210,22 +230,27 @@ void verify_vector_coverage(const Scenario& s)
         std::printf("Coverage: all 256 character codes in each displayed bank, all 8 glyph rows\n");
     }
     if (s.pattern == Pattern::HgrVectors) {
-        uint32_t all=0, byte_edges=0, word_edges=0;
+        uint64_t all[2]={}, byte_edges[2]={}, word_edges[2]={};
         for (unsigned line=0;line<192;++line)
             for (int x=0;x<280;++x) {
-                const unsigned flags = unsigned(hgr_bit(s,line,x-1))
-                    | (unsigned(hgr_bit(s,line,x))<<1)
-                    | (unsigned(hgr_bit(s,line,x+1))<<2)
-                    | (unsigned(x%2)<<3)
-                    | (unsigned(hires_byte(s,line,unsigned(x)/7,false)>>7)<<4);
-                const uint32_t bit = uint32_t(1)<<flags;
-                all |= bit;
-                if (x%7==0 || x%7==6) byte_edges |= bit;
-                if (x%14==0 || x%14==13) word_edges |= bit;
+                const unsigned flags = unsigned(hgr_bit(s,line,x-2))
+                    | (unsigned(hgr_bit(s,line,x-1))<<1)
+                    | (unsigned(hgr_bit(s,line,x))<<2)
+                    | (unsigned(hgr_bit(s,line,x+1))<<3)
+                    | (unsigned(hgr_bit(s,line,x+2))<<4)
+                    | (unsigned(x%2)<<5)
+                    | (unsigned(hires_byte(s,line,unsigned(x)/7,false)>>7)<<6);
+                const unsigned bank = flags >> 6;
+                const uint64_t bit = uint64_t(1)<<(flags & 63);
+                all[bank] |= bit;
+                if (x%7==0 || x%7==6) byte_edges[bank] |= bit;
+                if (x%14==0 || x%14==13) word_edges[bank] |= bit;
             }
-        if (all!=0xffffffffu || byte_edges!=0xffffffffu || word_edges!=0xffffffffu)
-            throw std::runtime_error("missing HGR neighbourhood/phase vector coverage");
-        std::printf("Coverage: 32/32 HGR vectors, 32/32 at byte edges, 32/32 at packed-word edges\n");
+        if (all[0]!=~uint64_t(0) || all[1]!=~uint64_t(0) ||
+            byte_edges[0]!=~uint64_t(0) || byte_edges[1]!=~uint64_t(0) ||
+            word_edges[0]!=~uint64_t(0) || word_edges[1]!=~uint64_t(0))
+            throw std::runtime_error("missing 5-bit HGR neighbourhood/phase vector coverage");
+        std::printf("Coverage: 128/128 HGR 5-bit vectors, 128/128 at byte edges, 128/128 at packed-word edges\n");
     }
     if (s.pattern == Pattern::DhgrVectors) {
         unsigned all[4]={}, byte_edges[4]={}, word_edges[4]={};

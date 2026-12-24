@@ -75,8 +75,10 @@ module apple_vga_tb #(
     wire [11:0]         lores_probe_rgb;
     wire                unpack_mono,
                         unused_hgr,
+                        unused_prev2,
                         unused_previous,
                         unused_next,
+                        unused_next2,
                         unused_colour;
     wire [3:0]          unused_window;
     reg                 fault_reset_n = 1'b0,
@@ -136,16 +138,18 @@ module apple_vga_tb #(
     apple_vga_unpack unpack_probe (
         .word_in            (unpack_word),
         .next_wide_bits      (3'd0),
-        .next_hgr_bit        (1'b0),
-        .previous_hgr_bit    (1'b0),
+        .next_hgr_bits       (2'b00),
+        .previous_hgr_bits   (2'b00),
         .first_word          (1'b1),
         .last_word           (1'b1),
         .wide_mode           (unpack_wide),
         .position            (unpack_position),
         .mono_bit            (unpack_mono),
         .hgr_bit             (unused_hgr),
+        .hgr_prev2           (unused_prev2),
         .hgr_previous        (unused_previous),
         .hgr_next            (unused_next),
+        .hgr_next2           (unused_next2),
         .hgr_colour_select   (unused_colour),
         .serial_window       (unused_window)
     );
@@ -222,14 +226,25 @@ module apple_vga_tb #(
                    12'hfff : 12'h000;
         if (!wide_mode) begin
             native_x = image_x / 2;
-            if (!reference_bit(line_number, native_x, 0)) return 12'h000;
-            if (reference_bit(line_number, native_x - 1, 0) ||
-                reference_bit(line_number, native_x + 1, 0)) return 12'hfff;
             byte_number = 1 + 2 * ((image_x % 28) / 14);
-            if (packed_word[byte_number * 8 + 7])
-                colour_index = (native_x % 2 != 0) ? 4'h9 : 4'h6;
-            else
-                colour_index = (native_x % 2 != 0) ? 4'hc : 4'h3;
+            if (reference_bit(line_number, native_x, 0)) begin
+                if (reference_bit(line_number, native_x - 1, 0) ||
+                    reference_bit(line_number, native_x + 1, 0)) return 12'hfff;
+                if (packed_word[byte_number * 8 + 7])
+                    colour_index = (native_x % 2 != 0) ? 4'h9 : 4'h6;
+                else
+                    colour_index = (native_x % 2 != 0) ? 4'hc : 4'h3;
+            end else if (reference_bit(line_number, native_x - 1, 0) &&
+                         reference_bit(line_number, native_x + 1, 0) &&
+                         !(reference_bit(line_number, native_x - 2, 0) &&
+                           reference_bit(line_number, native_x + 2, 0))) begin
+                if (packed_word[byte_number * 8 + 7])
+                    colour_index = (native_x % 2 != 0) ? 4'h6 : 4'h9;
+                else
+                    colour_index = (native_x % 2 != 0) ? 4'h3 : 4'hc;
+            end else begin
+                return 12'h000;
+            end
         end else begin
             for (int offset = 0; offset < 4; offset++)
                 pattern[3 - offset] = reference_bit(line_number, image_x + offset, 1);

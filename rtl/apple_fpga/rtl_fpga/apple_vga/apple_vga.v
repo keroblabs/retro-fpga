@@ -57,8 +57,8 @@ module apple_vga #(
                         next_word;
     reg [4:0]           word_index,
                         position;
-    reg                 previous_hgr_bit,
-                        read_pending,
+    reg [1:0]           previous_hgr_bits;
+    reg                 read_pending,
                         read_current_pending;
     wire                preload_current = pixel_ce && display_valid && (h_count == 10'd8);
     wire                preload_next    = pixel_ce && display_valid && (h_count == 10'd9);
@@ -70,8 +70,10 @@ module apple_vga #(
     wire [5:0]          read_address    = (display_bank ? 6'd20 : 6'd0) + {1'b0, read_word};
     wire                mono_bit,
                         hgr_bit,
+                        hgr_prev2,
                         hgr_previous,
                         hgr_next,
+                        hgr_next2,
                         hgr_colour_select;
     wire [3:0]          serial_window;
     reg [1:0]           phase_stage1;
@@ -81,8 +83,10 @@ module apple_vga #(
                         lores_stage2,
                         mono_stage1,
                         hgr_stage1,
+                        prev2_stage1,
                         previous_stage1,
                         next_stage1,
+                        next2_stage1,
                         colour_stage1,
                         odd_stage1,
                         valid_stage1,
@@ -182,16 +186,18 @@ module apple_vga #(
     apple_vga_unpack u_unpack (
         .word_in            (current_word),
         .next_wide_bits      (next_word[2:0]),
-        .next_hgr_bit        (next_word[8]),
-        .previous_hgr_bit    (previous_hgr_bit),
+        .next_hgr_bits       (next_word[9:8]),
+        .previous_hgr_bits   (previous_hgr_bits),
         .first_word          (word_index == 5'd0),
         .last_word           (word_index == 5'd19),
         .wide_mode           (display_dhires_enable),
         .position            (position),
         .mono_bit            (mono_bit),
         .hgr_bit             (hgr_bit),
+        .hgr_prev2           (hgr_prev2),
         .hgr_previous        (hgr_previous),
         .hgr_next            (hgr_next),
+        .hgr_next2           (hgr_next2),
         .hgr_colour_select   (hgr_colour_select),
         .serial_window       (serial_window)
     );
@@ -209,8 +215,10 @@ module apple_vga #(
         .color_enable        (color_enable_stage1),
         .mono_bit            (mono_stage1),
         .hgr_bit             (hgr_stage1),
+        .hgr_prev2           (prev2_stage1),
         .hgr_previous        (previous_stage1),
         .hgr_next            (next_stage1),
+        .hgr_next2           (next2_stage1),
         .hgr_colour_select   (colour_stage1),
         .native_odd          (odd_stage1),
         .serial_window       (window_stage1),
@@ -227,7 +235,7 @@ module apple_vga #(
         if (!reset_n) begin
             current_word        <= 32'd0;
             next_word           <= 32'd0;
-            previous_hgr_bit    <= 1'b0;
+            previous_hgr_bits   <= 2'b00;
             read_pending        <= 1'b0;
             read_current_pending <= 1'b0;
             word_index          <= 5'd0;
@@ -239,7 +247,7 @@ module apple_vga #(
                 if (read_current_pending) current_word <= read_data;
                 else next_word <= read_data;
             end
-            if (preload_current) previous_hgr_bit <= 1'b0;
+            if (preload_current) previous_hgr_bits <= 2'b00;
             if (pixel_ce) begin
                 if (!image_active) begin
                     word_index <= 5'd0;
@@ -248,8 +256,8 @@ module apple_vga #(
                     position   <= 5'd0;
                     word_index <= (word_index == 5'd19) ? 5'd0 : word_index + 5'd1;
                     if (display_valid) begin
-                        current_word     <= next_word;
-                        previous_hgr_bit <= current_word[30];
+                        current_word      <= next_word;
+                        previous_hgr_bits <= current_word[30:29];
                     end
                 end else begin
                     position <= position + 5'd1;
@@ -267,8 +275,10 @@ module apple_vga #(
             lores_stage2      <= 1'b0;
             mono_stage1       <= 1'b0;
             hgr_stage1        <= 1'b0;
+            prev2_stage1      <= 1'b0;
             previous_stage1   <= 1'b0;
             next_stage1       <= 1'b0;
+            next2_stage1      <= 1'b0;
             colour_stage1     <= 1'b0;
             odd_stage1        <= 1'b0;
             valid_stage1      <= 1'b0;
@@ -299,8 +309,10 @@ module apple_vga #(
             lores_rgb_stage1  <= lores_rgb;
             mono_stage1       <= mono_bit;
             hgr_stage1        <= hgr_bit;
+            prev2_stage1      <= hgr_prev2;
             previous_stage1   <= hgr_previous;
             next_stage1       <= hgr_next;
+            next2_stage1      <= hgr_next2;
             colour_stage1     <= hgr_colour_select;
             odd_stage1        <= position[1];
             window_stage1     <= serial_window;

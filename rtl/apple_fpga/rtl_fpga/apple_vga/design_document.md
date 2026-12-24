@@ -406,26 +406,31 @@ the analogue half-dot displacement or its transition fringes.
 | Lit native pixel with a lit neighbour | White | White |
 | All zero bits | Black | Black |
 
-The complete digital decoding rule, in priority order, is:
+The complete digital decoding rule, in priority order, uses the five-bit
+neighbour window (`prev2, prev, current, next, next2`):
 
 ```text
-if current_bit == 0:
-  palette_index = 0x0
-else if previous_bit || next_bit:
-  palette_index = 0xF
+if current_bit == 1:
+  if previous_bit || next_bit:
+    palette_index = 0xF
+  else:
+    palette_index = [0x3, 0xC, 0x6, 0x9][(main_bit7 << 1) | native_column[0]]
+else if previous_bit && next_bit && !(prev2_bit && next2_bit):
+  palette_index = [0x3, 0xC, 0x6, 0x9][(main_bit7 << 1) | !native_column[0]]
 else:
-  palette_index = [0x3, 0xC, 0x6, 0x9][(main_bit7 << 1) | native_column[0]]
+  palette_index = 0x0
 ```
 
-Implement this as combinational logic or an equivalent small LUT. Inputs
-are previous/current/next native bits, the current byte's bit 7, and
-full-line native-column parity: five bits, 32 input combinations.
-There is no undefined phase-transition LUT to obtain before starting RTL.
+Unlit pixels sandwiched between lit pixels where at least one neighbour is
+an isolated colour dot (i.e. not a `1 1 0 1 1` one-pixel black gap between
+white strokes) fill with the surrounding artifact colour so solid colour
+runs (`1 0 1 0 ...`) render continuously instead of striping. Isolated lit
+pixels (`0 1 0`) do not smear into adjacent unlit pixels.
 
 The current byte supplies `main_bit7`, never the previous byte. Neighbour
-bits must cross byte and packed-word boundaries; do not break a white
-run at each seven-bit or 14-bit group. Pad neighbours beyond source-line
-edges with zero. Every decoded native colour occupies exactly two
+bits (`x-2..x+2`) cross byte and packed-word boundaries; do not break a
+white or colour run at each seven-bit or 14-bit group. Pad neighbours beyond
+source-line edges with zero. Every decoded native colour occupies exactly two
 consecutive VGA positions. Both doubled rows replay the same sequence.
 
 Test all 32 combinations and the cross-byte/word cases against these
