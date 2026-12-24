@@ -12,6 +12,7 @@ module apple_system #(
     // From apple_vga_memory; all enables are synchronous to clk.
     input wire cpu_ready, cpu_rise_ce, cpu_fall_ce,
     output wire core_reset_n, core_irq_n,
+    input wire [9:0] debug_cpu_state, // bus error, VPB, address bank
     // CPU core side: stable from before rise through fall.
     input wire [15:0] core_addr,
     input wire core_rw, core_m1,
@@ -246,6 +247,172 @@ module apple_system #(
         .reg_wr_pending_state(reg_wr_pending_state),.reg_rd_pending_state(reg_rd_pending_state),
         .reg_kbd_pending_state(reg_kbd_pending_state)
     );
+    // Passive CPU bus recorder. Neither SPI readout nor snapshot changes
+    // the CPU/MMU/mailbox. Only completed CPU transactions are recorded;
+    // internal cycles and DMA accesses cannot masquerade as instructions.
+    wire [7:0] debug_index;
+    wire debug_snapshot;
+    reg [7:0] debug_data;
+    wire debug_vpb = debug_cpu_state[8];
+    wire debug_bus_error = debug_cpu_state[9];
+    // sys_done is a one-master-clock completion pulse, typically well
+    // before the falling CPU edge. Retain it until that cycle retires.
+    reg debug_response_seen;
+    wire debug_commit = fall && !dma_cpu_sel && core_bus_selected &&
+                        (debug_response_seen || core_done) &&
+                        (!core_rw || core_rdata_valid);
+    always @(posedge clk) begin
+        if (!core_reset_n || physical_rise || physical_fall)
+            debug_response_seen <= 1'b0;
+        else if (core_done && !dma_cpu_sel)
+            debug_response_seen <= 1'b1;
+    end
+    reg [31:0] debug_irq_trace [0:31];
+    reg [31:0] debug_recent_trace [0:15];
+    reg [31:0] snap_irq_trace [0:31];
+    reg [31:0] snap_recent_trace [0:15];
+    reg [7:0] debug_header [0:31];
+    reg [5:0] debug_irq_count, snap_irq_count;
+    reg [4:0] debug_recent_count, snap_recent_count;
+    reg [3:0] debug_recent_head, snap_recent_head;
+    reg debug_capture, debug_irq_d;
+    reg [15:0] debug_last_pc, debug_vector_addr, debug_vector_word;
+    reg [7:0] debug_last_opcode;
+    reg [15:0] debug_irq_edges, debug_vector_pulls;
+    reg [31:0] debug_bus_count;
+    wire [7:0] debug_map = {SW_SLOT3ROM,SW_SLOTXROM,SW_RAMWR,SW_RAMRD,
+                            EXP16_BANK,EXP16_WRITE,EXP16_RAM,SW_ALTZP};
+    wire [7:0] debug_flags = {2'b00,EXP16_RAM,SW_ALTZP,
+                             !core_irq_n,!debug_vpb,core_m1,core_rw};
+    wire [31:0] debug_entry = {debug_flags,
+                           core_rw ? core_rdata : core_wdata,core_addr};
+    wire [4:0] debug_irq_offset = debug_index[6:2] - 5'd8;
+    wire [3:0] debug_recent_offset = debug_index[5:2] - 4'd8;
+    wire [3:0] debug_recent_index = snap_recent_head -
+                                      snap_recent_count[3:0] + debug_recent_offset;
+    reg [31:0] debug_word;
+    integer di;
+
+    always @(posedge clk) begin
+        if (!core_reset_n) begin
+            debug_irq_d <= 1'b1;
+            debug_capture <= 1'b0;
+            debug_irq_count <= 6'd0;
+            debug_recent_count <= 5'd0;
+            debug_recent_head <= 4'd0;
+            debug_last_pc <= 16'd0;
+            debug_last_opcode <= 8'd0;
+            debug_vector_addr <= 16'd0;
+            debug_vector_word <= 16'd0;
+            debug_irq_edges <= 16'd0;
+            debug_vector_pulls <= 16'd0;
+            debug_bus_count <= 32'd0;
+        end else begin
+            debug_irq_d <= core_irq_n;
+            if (debug_irq_d && !core_irq_n) begin
+                debug_irq_count <= 6'd0;
+                debug_capture <= 1'b1;
+                debug_irq_edges <= debug_irq_edges + 1'b1;
+            end else if (debug_commit && debug_capture) begin
+                debug_irq_trace[debug_irq_count[4:0]] <= debug_entry;
+                debug_irq_count <= debug_irq_count + 1'b1;
+                if (debug_irq_count == 6'd31)
+                    debug_capture <= 1'b0;
+            end
+            if (debug_commit) begin
+                debug_bus_count <= debug_bus_count + 1'b1;
+                debug_recent_trace[debug_recent_head] <= debug_entry;
+                debug_recent_head <= debug_recent_head + 1'b1;
+                if (debug_recent_count != 5'd16)
+                    debug_recent_count <= debug_recent_count + 1'b1;
+                if (core_m1 && core_rw) begin
+                    debug_last_pc <= core_addr;
+                    debug_last_opcode <= core_rdata;
+                end
+                if (!debug_vpb && core_rw) begin
+                    debug_vector_pulls <= debug_vector_pulls + 1'b1;
+                    if (!core_addr[0]) begin
+                        debug_vector_addr <= core_addr;
+                        debug_vector_word <= {8'd0,core_rdata};
+                    end else
+                        debug_vector_word[15:8] <= core_rdata;
+                end
+            end
+        end
+    end
+
+    // Atomic, stable snapshot: copy the trace ring and counters on a
+    // single master edge, then let the RP2040 read them at its own pace.
+    always @(posedge clk) begin
+        if (!core_reset_n) begin
+            snap_irq_count <= 6'd0;
+            snap_recent_count <= 5'd0;
+            snap_recent_head <= 4'd0;
+            for (di=0; di<32; di=di+1)
+                debug_header[di] <= 8'd0;
+        end else if (debug_snapshot) begin
+            snap_irq_count <= debug_irq_count;
+            snap_recent_count <= debug_recent_count;
+            snap_recent_head <= debug_recent_head;
+            for (di=0; di<32; di=di+1)
+                snap_irq_trace[di] <= debug_irq_trace[di];
+            for (di=0; di<16; di=di+1)
+                snap_recent_trace[di] <= debug_recent_trace[di];
+            debug_header[0] <= 8'hD1;
+            debug_header[1] <= {core_rw,core_valid,boot_active,!core_reset_n,
+                               core_halted,cpu_ready,debug_bus_error,!core_irq_n};
+            debug_header[2] <= core_addr[7:0];
+            debug_header[3] <= core_addr[15:8];
+            debug_header[4] <= debug_cpu_state[7:0];
+            debug_header[5] <= debug_last_pc[7:0];
+            debug_header[6] <= debug_last_pc[15:8];
+            debug_header[7] <= debug_last_opcode;
+            debug_header[8] <= debug_bus_count[7:0];
+            debug_header[9] <= debug_bus_count[15:8];
+            debug_header[10] <= debug_bus_count[23:16];
+            debug_header[11] <= debug_bus_count[31:24];
+            debug_header[12] <= debug_irq_edges[7:0];
+            debug_header[13] <= debug_irq_edges[15:8];
+            debug_header[14] <= debug_vector_addr[7:0];
+            debug_header[15] <= debug_vector_addr[15:8];
+            debug_header[16] <= debug_vector_word[7:0];
+            debug_header[17] <= debug_vector_word[15:8];
+            debug_header[18] <= debug_vector_pulls[7:0];
+            debug_header[19] <= debug_vector_pulls[15:8];
+            debug_header[20] <= {2'b00,debug_irq_count};
+            debug_header[21] <= {3'b000,debug_recent_count};
+            debug_header[22] <= debug_map;
+            for (di=23; di<32; di=di+1)
+                debug_header[di] <= 8'd0;
+        end
+    end
+
+    always @(*) begin
+        debug_word = 32'd0;
+        debug_data = 8'hFF;
+        if (debug_index < 8'd32)
+            debug_data = debug_header[debug_index[4:0]];
+        else if (debug_index < 8'd160) begin
+            if ({1'b0,debug_irq_offset} < snap_irq_count)
+                debug_word = snap_irq_trace[debug_irq_offset];
+            case (debug_index[1:0])
+                2'd0: debug_data = debug_word[7:0];
+                2'd1: debug_data = debug_word[15:8];
+                2'd2: debug_data = debug_word[23:16];
+                2'd3: debug_data = debug_word[31:24];
+            endcase
+        end else if (debug_index < 8'd224) begin
+            if ({1'b0,debug_recent_offset} < snap_recent_count)
+                debug_word = snap_recent_trace[debug_recent_index];
+            case (debug_index[1:0])
+                2'd0: debug_data = debug_word[7:0];
+                2'd1: debug_data = debug_word[15:8];
+                2'd2: debug_data = debug_word[23:16];
+                2'd3: debug_data = debug_word[31:24];
+            endcase
+        end
+    end
+
     apple_system_spi u_spi (
         .reset(reset_n),.clk(clk),.cpu_rise_ce(rise),.cpu_fall_ce(physical_fall),
         .cpu_reset_n(core_reset_n),.cpu_reset_request(cpu_reset_request),
@@ -266,7 +433,8 @@ module apple_system #(
         .dma_control    (dma_control),
         .dma_control_wr (dma_control_wr),
         .dma_data_out   (dma_data_out),
-        .dma_status     (dma_status)
+        .dma_status     (dma_status),
+        .debug_index(debug_index),.debug_snapshot(debug_snapshot),.debug_data(debug_data)
     );
 
     wire [7:0] sd_rdata;

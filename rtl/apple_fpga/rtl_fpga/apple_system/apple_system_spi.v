@@ -43,7 +43,10 @@ module apple_system_spi (
     output reg [7:0] dma_control,
     output reg       dma_control_wr,
     input      [7:0] dma_data_out,
-    input      [7:0] dma_status
+    input      [7:0] dma_status,
+    output reg [7:0] debug_index,
+    output reg       debug_snapshot,
+    input      [7:0] debug_data
 );
 
 assign spi_miso = tx_shifter_r[7];
@@ -84,6 +87,7 @@ reg       reg_kbd_akd_stage;
 reg       mouse_irq_stage;
 reg       v_blanking_d;
 reg [7:0] vbl_count;
+reg debug_snapshot_valid;
 
 reg [3:0]  bit_count_r, bit_count_x;
 reg [7:0]  tx_shifter_r, tx_shifter_x;
@@ -166,6 +170,8 @@ always @(*) begin
                 5'd15: tx_shifter_x = dma_data_out;
                 5'd16: tx_shifter_x = dma_status;
                 5'd20: tx_shifter_x = vbl_count;
+                5'd22: if (debug_snapshot_valid) tx_shifter_x = debug_data;
+                      else tx_shifter_x = 8'hFF;
                 default: tx_shifter_x = 8'hFF;
             endcase
         end
@@ -203,6 +209,9 @@ always @(posedge clk) begin
         cpu_irq_n <= 1'b1;
         v_blanking_d <= 1'b0;
         vbl_count <= 8'd0;
+        debug_index <= 8'd0;
+        debug_snapshot <= 1'b0;
+        debug_snapshot_valid <= 1'b0;
 
         reg_rd_data_int <= 8'd0;
         reg_kbd_data_int <= 7'd0;
@@ -238,6 +247,7 @@ always @(posedge clk) begin
         // A complete CONTROL frame produces one master-clock pulse.
         dma_control_wr <= 1'b0;
         cpu_reset_request <= 1'b0;
+        debug_snapshot <= 1'b0;
         v_blanking_d <= v_blanking;
         if (v_blanking && !v_blanking_d)
             vbl_count <= vbl_count + 1'b1;
@@ -377,6 +387,15 @@ always @(posedge clk) begin
                         5'd19: if (rx_shifter_x[7:1] == 7'd0)
                             mouse_irq_stage <= rx_shifter_x[0];
                         // 20 is the nondestructive VBL counter read.
+                        // Snapshot magic prevents arbitrary legacy writes
+                        // from restarting the diagnostic stream.
+                        5'd21: if (rx_shifter_x[7:0] == 8'hA5) begin
+                            debug_snapshot <= 1'b1;
+                            debug_snapshot_valid <= 1'b1;
+                            debug_index <= 8'd0;
+                        end
+                        5'd22: if (debug_snapshot_valid && debug_index != 8'hFF)
+                            debug_index <= debug_index + 1'b1;
                         default: begin
                         end
                     endcase
@@ -386,6 +405,7 @@ always @(posedge clk) begin
         // Clear outstanding CPU mailboxes during a local reset without
         // resetting the SPI receiver or staged paddle/button/AKD values.
         if (!cpu_reset_n) begin
+            debug_snapshot_valid <= 1'b0;
             mouse_irq_stage <= 1'b0;
             cpu_irq_n <= 1'b1;
             reg_wr_pending_ext <= 1'b0;

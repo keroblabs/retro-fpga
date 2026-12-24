@@ -141,6 +141,7 @@ module apple_fpga_cpu_top #(
         .cpu_ready(cpu_ready),
         .core_reset_n(core_reset_n),
         .core_irq_n(core_irq_n),
+        .debug_cpu_state({cpu_bus_error, core_vpb, cpu_address24[23:16]}),
         .spi_cs(spi_cs),
         .spi_clk(spi_clk),
         .spi_mosi(spi_mosi),

@@ -16,6 +16,7 @@ struct Boundary {
         p.spi_cs = 1;
         p.spi_clk = p.spi_mosi = p.clk = 0;
         p.v_blanking = 0;
+        p.debug_data = 0xff;
         p.reg_wr_data = p.dma_status = p.dma_data_out = 0;
         p.reg_wr_pending_set = p.reg_rd_pending_clr = p.reg_kbd_pending_clr = 1;
         reset();

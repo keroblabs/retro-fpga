@@ -124,7 +124,7 @@ void telnet_server_task(const console_context_t *ctx, bool available)
 
     console_poll(&console,ctx);
     unsigned consumed=0;
-    while (used && consumed<INPUT_BUDGET && !console.waiting_reset &&
+    while (used && consumed<INPUT_BUDGET && !console.waiting_reset && !console.waiting_cpu_debug &&
            console.output_off==console.output_len && !console.closing) {
         console_feed(&console,input[rd],ctx);
         rd=(rd+1)%INPUT_SIZE; used--; consumed++;
@@ -144,7 +144,7 @@ void telnet_server_task(const console_context_t *ctx, bool available)
     // Retry unsent TCP data after bridge queue pressure, even when no
     // application bytes remain. lwIP handles retransmit and ordering.
     tcp_output(client);
-    if (!console.waiting_reset && console.output_off==console.output_len &&
+    if (!console.waiting_reset && !console.waiting_cpu_debug && console.output_off==console.output_len &&
         (console.closing || (peer_closed && !used)))
         close_client();
 }

@@ -3,7 +3,7 @@
 #include "app.h"
 #include <stddef.h>
 
-enum { CONSOLE_LINE_SIZE=80, CONSOLE_OUTPUT_SIZE=512, CONSOLE_PORT=23 };
+enum { CONSOLE_LINE_SIZE=80, CONSOLE_OUTPUT_SIZE=2048, CONSOLE_PORT=23 };
 typedef struct {
     firmware_app_t *app;
     uint64_t now;
@@ -19,7 +19,7 @@ typedef struct {
     uint8_t output[CONSOLE_OUTPUT_SIZE];
     size_t line_len, output_len, output_off;
     uint8_t telnet_state, telnet_verb;
-    bool overflow, skip_lf, waiting_reset, closing;
+    bool overflow, skip_lf, waiting_reset, waiting_cpu_debug, closing;
 } console_t;
 
 // Caller owns output until copied to TCP. Do not feed another byte while

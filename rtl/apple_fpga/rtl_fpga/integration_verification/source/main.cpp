@@ -126,6 +126,7 @@ struct Harness {
         p.core_wdata = 0;
         p.core_halted = 0;
         p.core_valid = 1;
+        p.debug_cpu_state = 0x100;
         p.spi_cs = 1;
         p.spi_clk = 0;
         p.spi_mosi = 0;

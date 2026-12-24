@@ -29,6 +29,10 @@ typedef enum {
     APP_REMOTE_RESET_DONE, APP_REMOTE_RESET_FAILED,
 } app_remote_reset_t;
 
+typedef enum {
+    APP_CPU_DEBUG_IDLE, APP_CPU_DEBUG_PENDING, APP_CPU_DEBUG_DONE, APP_CPU_DEBUG_FAILED,
+} app_cpu_debug_t;
+
 typedef struct {
     spi_bus_t spi;
     app_uart_read_fn uart_read;
@@ -41,6 +45,10 @@ typedef struct {
     uint8_t sent_input[5], input_cursor;
     uint64_t reset_until, cold_until, remote_reset_deadline;
     app_remote_reset_t remote_reset;
+    app_cpu_debug_t cpu_debug;
+    bool cpu_debug_started, cpu_debug_slot;
+    uint8_t cpu_debug_count, cpu_debug_data[CPU_DEBUG_SIZE];
+    uint64_t cpu_debug_deadline;
 } firmware_app_t;
 
 void app_init(firmware_app_t *app, spi_bus_t bus, rom_image_t image,
@@ -49,6 +57,7 @@ void app_init(firmware_app_t *app, spi_bus_t bus, rom_image_t image,
 // Refuse while booting/faulted, another reset is active, or SW0/SW1 are held.
 bool app_request_cpu_reset(firmware_app_t *app, uint64_t now_us);
 // One cooperative step. At most one frame; no mailbox wait inside a step.
+bool app_request_cpu_debug(firmware_app_t *app, uint64_t now_us);
 void app_step(firmware_app_t *app, uint64_t now_us);
 
 #endif

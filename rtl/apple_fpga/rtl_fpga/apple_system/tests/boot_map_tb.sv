@@ -10,6 +10,7 @@ module boot_map_tb;
     wire [7:0] core_rdata;
     wire core_rdata_valid,core_done;
     reg core_halted=0;
+    wire [9:0] debug_cpu_state=10'h100;
     wire core_halt_request, core_reset_n, core_irq_n;
     wire [23:0] cpu_addr;
     wire cpu_sdram_n,cpu_rw,cpu_m1;

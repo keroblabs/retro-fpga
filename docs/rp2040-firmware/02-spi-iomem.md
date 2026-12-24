@@ -54,6 +54,8 @@ The 19 clocks/frame plus guards take about 10.5 µs at 2 MHz before CPU/FIFO ove
 | 18 | 12 | KEYBOARD_AKD | data 00/01 sets physical any-key-down level; other data ignored; independent of keyboard pending |
 | 19 | 13 | MOUSE_IRQ | data 01 asserts CPU IRQ_N low, 00 releases; other values ignored |
 | 20 | 14 | VBL_COUNT | read eight-bit rolling counter of FPGA vertical-blank starts; no side effects |
+| 21 | 15 | CPU debug snapshot | data A5 takes atomic passive snapshot and resets read cursor |
+| 22 | 16 | CPU debug read | returns one snapshot byte and advances cursor on complete frame; FF before snapshot |
 
 Note that selector 5 is **not** paddle 2. Slot command opcode 0x10 is an IOMEM byte, not SPI selector 16. Do not infer pending flag indexing from paddle selectors. Only flags 0/1/2 are meaningful.
 
@@ -124,3 +126,45 @@ The firmware pauses transfers for 1 ms and drops pre-reset queued keys.
 A system reset still uses GPIO3 and requires a new coordinated ROM download.
 For Open-Apple cold start, firmware first publishes SW0, sends reset, and
 holds SW0 for at least 250 ms even if AltL is released immediately.
+
+
+## Passive CPU diagnostic snapshot (development branch)
+
+Telnet `cpu` queues a snapshot through the normal cooperative SPI owner,
+interleaving one diagnostic frame with ordinary idle mailbox polls. It never
+requests DMA ownership, halts the CPU or reads Apple memory through the CPU.
+It requires a compatible FPGA and the RP2040 firmware to be operational.
+A reset, incompatible FPGA or two-second deadline ends the diagnostic request
+without faulting the normal Apple service. A busy mailbox can delay it.
+
+Selector 21 with payload A5 captures the registers and both trace buffers in a
+single FPGA master-clock edge; selector 22 reads the following 224 bytes in
+order. All multibyte fields are little-endian.
+
+| Offset | Value |
+| ---: | --- |
+| 0 | Version signature D1 |
+| 1 | Flags bits 0–7: SPI IRQ asserted, CPU bus error, ready, halted, reset active, bootstrap active, core valid, read |
+| 2–4 | Current CPU address (24 bits) |
+| 5–7 | Last completed opcode fetch address and byte |
+| 8–11 | Completed CPU bus cycles |
+| 12–13 | SPI IRQ assertion edges |
+| 14–17 | Last vector low address, vector target word |
+| 18–19 | Vector pull count (includes reset and software vectors) |
+| 20–21 | First-after-IRQ and recent trace counts (max 32/16) |
+| 22 | MMU bits 0–7: ALTZP, LC read, LC write, LC bank, RAMRD, RAMWR, SLOTxROM, SLOT3ROM |
+| 23–31 | Reserved zero |
+| 32–159 | First 32 bus cycles after latest SPI IRQ assertion, oldest first |
+| 160–223 | Most recent 16 bus cycles at snapshot, oldest first |
+
+Each trace entry is address low/high, data, flags. Trace flags bits 0–5
+are read, opcode fetch, vector pull (VPB low), SPI IRQ asserted, ALTZP,
+LC read. The recorder excludes internal CPU cycles and mapped DMA cycles.
+The first trace restarts on each new SPI IRQ assertion; both live traces and
+counters reset on CPU reset. On the board the external CPU IRQ input is tied
+inactive, so the SPI IRQ flag is the relevant physical interrupt source.
+The diagnostic does not claim to be a full register debugger, nor does it
+capture every master-clock or internal cycle.
+
+For Multiscribe, collect `cpu` before enabling mouse interrupts and again
+after the freeze, without resetting in between. Also collect `mouse`.

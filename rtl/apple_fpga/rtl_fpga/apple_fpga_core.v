@@ -34,6 +34,7 @@ module apple_fpga_core #(
     output wire        cpu_ready,
     output wire        core_reset_n,
     output wire        core_irq_n,
+    input  wire [9:0]  debug_cpu_state, // bus error, VPB, address bank
 
     // IOMEM transport and Apple peripheral signals.
     input  wire        spi_cs,
@@ -98,6 +99,7 @@ module apple_fpga_core #(
         .cpu_ready        (cpu_ready),
         .core_reset_n     (core_reset_n),
         .core_irq_n       (core_irq_n),
+        .debug_cpu_state  (debug_cpu_state),
         .cpu_rise_ce      (cpu_rise_ce),
         .cpu_fall_ce      (cpu_fall_ce),
         .core_addr        (core_addr),

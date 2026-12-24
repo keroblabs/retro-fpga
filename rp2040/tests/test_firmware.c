@@ -26,7 +26,8 @@ typedef struct {
     unsigned pad_count, reset_count, akd_count;
     bool akd, mouse_irq;
     uint8_t vbl_count;
-    unsigned irq_updates;
+    unsigned irq_updates, debug_index, debug_snapshots;
+    uint8_t debug_data[CPU_DEBUG_SIZE];
     uint8_t uart[128];
     unsigned uart_read, uart_write;
 } fixture_t;
@@ -68,6 +69,14 @@ static void commit(fixture_t *f)
         break;
     case SPI_VBL_COUNT:
         CHECK(data==0);
+        break;
+    case SPI_CPU_DEBUG_SNAPSHOT:
+        CHECK(data==CPU_DEBUG_MAGIC);
+        f->debug_index=0; ++f->debug_snapshots;
+        break;
+    case SPI_CPU_DEBUG_READ:
+        CHECK(data==0 && f->debug_index<CPU_DEBUG_SIZE);
+        ++f->debug_index;
         break;
     case SPI_CPU_RESET:
         CHECK(data == SPI_CPU_RESET_PULSE);
@@ -154,6 +163,8 @@ static bool sample(void *ctx, bool *level)
         data = f->request_data;
     if (f->samples >= 5 && (f->tx >> (f->samples - 5)) == SPI_VBL_COUNT)
         data=f->vbl_count;
+    if (f->samples >= 5 && (f->tx >> (f->samples - 5)) == SPI_CPU_DEBUG_READ)
+        data=f->debug_data[f->debug_index];
     const uint16_t rx = f->raw ? f->raw_rx : (uint16_t)((f->flags << 8) | data);
     *level = ((rx >> (12 - f->samples++)) & 1u) != 0;
     return true;
@@ -807,11 +818,43 @@ static void test_mouse(void)
     CHECK(app.diag.stage==APP_FAULT && app.diag.fault==APP_FAULT_BYTE_TIMEOUT);
 }
 
+static void test_cpu_debug(void)
+{
+    firmware_app_t app;
+    fixture_t f;
+    app_start(&app,&f,image());
+    CHECK(!app_request_cpu_debug(&app,f.now/1000));
+    finish_boot(&app,&f);
+    for (unsigned i=0;i<CPU_DEBUG_SIZE;++i) f.debug_data[i]=(uint8_t)i;
+    f.debug_data[0]=CPU_DEBUG_SIGNATURE;
+    CHECK(app_request_cpu_debug(&app,f.now/1000));
+    CHECK(!app_request_cpu_debug(&app,f.now/1000));
+    steps(&app,&f,5);
+    f.replies_count=0;
+    request(&f,IOMEM_GET_CLOCK);
+    for (unsigned n=0;n<2000 && app.cpu_debug==APP_CPU_DEBUG_PENDING;++n)
+        steps(&app,&f,1);
+    CHECK(app.cpu_debug==APP_CPU_DEBUG_DONE && app.cpu_debug_count==CPU_DEBUG_SIZE);
+    CHECK(f.debug_snapshots==1 && f.debug_index==CPU_DEBUG_SIZE);
+    CHECK(!memcmp(f.debug_data,app.cpu_debug_data,CPU_DEBUG_SIZE));
+    CHECK(f.replies_count==2 && f.replies[0]==IOMEM_ACK);
+    CHECK(app.diag.stage==APP_DOWNLOAD_COMPLETE);
+    // Older FPGA returns FF rather than a valid snapshot signature.
+    f.debug_data[0]=0xff;
+    CHECK(app_request_cpu_debug(&app,f.now/1000));
+    steps(&app,&f,20);
+    CHECK(app.cpu_debug==APP_CPU_DEBUG_FAILED && app.diag.stage==APP_DOWNLOAD_COMPLETE);
+    CHECK(app_request_cpu_debug(&app,f.now/1000));
+    f.now+=UINT64_C(2000001000);
+    steps(&app,&f,1);
+    CHECK(app.cpu_debug==APP_CPU_DEBUG_FAILED && app.diag.stage==APP_DOWNLOAD_COMPLETE);
+}
+
 int main(int argc, char **argv)
 {
     static const struct { const char *name; void (*test)(void); } tests[] = {
         {"wire", test_wire}, {"mailbox", test_mailbox}, {"boot", test_boot},
-        {"faults", test_faults}, {"keyboard", test_keyboard}, {"hid", test_hid}, {"akd", test_akd}, {"remote_reset", test_remote_reset}, {"clock", test_clock}, {"mouse", test_mouse},
+        {"faults", test_faults}, {"keyboard", test_keyboard}, {"hid", test_hid}, {"akd", test_akd}, {"remote_reset", test_remote_reset}, {"clock", test_clock}, {"mouse", test_mouse}, {"cpu_debug", test_cpu_debug},
     };
     CHECK(argc == 2);
     const bool all = strcmp(argv[1], "all") == 0;

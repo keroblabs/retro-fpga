@@ -236,6 +236,34 @@ void mouse_irq(Driver& d,SpiController& spi) {
     spi.exchange(19,1); d.reset();
     equal(d.rtl.core_irq_n,1,"hard reset releases IRQ");
     equal(spi.exchange(20).data,0,"hard reset clears VBL counter");
+    // Passive snapshot records actual completed bus cycles, not a
+    // mailbox read or mapped DMA. Readout is stable while CPU advances.
+    d.write(0xc046);
+    equal(spi.exchange(22).data,255,"no debug snapshot before magic");
+    spi.exchange(19,1);
+    d.rtl.debug_cpu_state=0; // VPB low for the two vector cycles
+    const auto vlo=d.read(0xfffe), vhi=d.read(0xffff);
+    d.rtl.debug_cpu_state=0x300; // VPB high, simulated CPU bus-error flag
+    d.read(0x1234,true);
+    spi.exchange(21,0xa5);
+    std::array<uint8_t,224> snapshot{};
+    for(auto& byte:snapshot) byte=spi.exchange(22).data;
+    equal(snapshot[0],0xd1,"debug snapshot signature");
+    equal(snapshot[1]&3,3,"debug IRQ/error flags");
+    equal(snapshot[12],1,"IRQ edge count");
+    equal(snapshot[14],0xfe,"vector low address");
+    equal(snapshot[15],0xff,"vector high address");
+    equal(snapshot[16],vlo,"vector low data");
+    equal(snapshot[17],vhi,"vector high data");
+    equal(snapshot[18],2,"vector pulls");
+    if(snapshot[20]==0 || snapshot[20]>32 || snapshot[21]!=16)
+        throw std::runtime_error("debug trace counts");
+    // Snapshot must remain stable even as SPI clocks additional bus
+    // accesses; starting a new snapshot after IRQ release changes flags.
+    spi.exchange(19,0);
+    spi.exchange(21,0xa5);
+    equal(spi.exchange(22).data,0xd1,"second snapshot signature");
+    equal(spi.exchange(22).data&1,0,"second snapshot sees IRQ released");
 }
 void publish_edges(Driver& d,SpiController& spi) {
     const unsigned half=d.half_period(), period=2*half;

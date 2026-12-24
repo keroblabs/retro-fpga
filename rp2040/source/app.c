@@ -22,7 +22,7 @@ static bool transfer(void *ctx, uint8_t selector, uint8_t data, spi_reply_t *rep
         if (!(reply->flags & ~SPI_FLAGS_MASK) &&
             (reply->data == SPI_UNUSED_REPLY ||
              (selector == SPI_APL2CTRL && (reply->flags & SPI_FLAG_REQUEST)) ||
-             selector == SPI_VBL_COUNT))
+             selector == SPI_VBL_COUNT || selector == SPI_CPU_DEBUG_READ))
             return true;
     }
     ++app->diag.invalid_frames;
@@ -167,9 +167,48 @@ static void service_input(firmware_app_t *app, uint64_t now_us)
     }
 }
 
+bool app_request_cpu_debug(firmware_app_t *app, uint64_t now_us)
+{
+    if (app->diag.stage != APP_DOWNLOAD_COMPLETE ||
+        app->cpu_debug == APP_CPU_DEBUG_PENDING || app->reset_until ||
+        app->remote_reset == APP_REMOTE_RESET_PENDING ||
+        app->hid.reset != INPUT_RESET_NONE)
+        return false;
+    app->cpu_debug = APP_CPU_DEBUG_PENDING;
+    app->cpu_debug_started = app->cpu_debug_slot = false;
+    app->cpu_debug_count = 0;
+    app->cpu_debug_deadline = now_us + 2000000u;
+    return true;
+}
+
+static void service_cpu_debug(firmware_app_t *app)
+{
+    spi_reply_t reply;
+    app->cpu_debug_slot = false;
+    if (!app->cpu_debug_started) {
+        if (!transfer(app, SPI_CPU_DEBUG_SNAPSHOT, CPU_DEBUG_MAGIC, &reply))
+            app->cpu_debug = APP_CPU_DEBUG_FAILED;
+        else app->cpu_debug_started = true;
+        return;
+    }
+    if (!transfer(app, SPI_CPU_DEBUG_READ, 0, &reply) ||
+        (!app->cpu_debug_count && reply.data != CPU_DEBUG_SIGNATURE)) {
+        app->cpu_debug = APP_CPU_DEBUG_FAILED;
+        return;
+    }
+    app->cpu_debug_data[app->cpu_debug_count++] = reply.data;
+    if (app->cpu_debug_count == CPU_DEBUG_SIZE)
+        app->cpu_debug = APP_CPU_DEBUG_DONE;
+}
+
 void app_step(firmware_app_t *app, uint64_t now_us)
 {
     app_diagnostics_t *d = &app->diag;
+    if (app->cpu_debug == APP_CPU_DEBUG_PENDING &&
+        (now_us >= app->cpu_debug_deadline || d->stage != APP_DOWNLOAD_COMPLETE ||
+         app->reset_until || app->remote_reset == APP_REMOTE_RESET_PENDING ||
+         app->hid.reset != INPUT_RESET_NONE))
+        app->cpu_debug = APP_CPU_DEBUG_FAILED;
     if (app->remote_reset == APP_REMOTE_RESET_PENDING &&
         (now_us >= app->remote_reset_deadline || reset_conflict(app, now_us)))
         app->remote_reset = APP_REMOTE_RESET_FAILED;
@@ -202,6 +241,15 @@ void app_step(firmware_app_t *app, uint64_t now_us)
 
     if (app->input_slot_free) {
         service_input(app, now_us);
+        return;
+    }
+
+    // One diagnostic byte only after an ordinary idle poll, never in
+    // the middle of a mailbox handshake. Interleave so a live Apple
+    // and its VBL/keyboard service keep running during trace readout.
+    if (app->cpu_debug == APP_CPU_DEBUG_PENDING && app->cpu_debug_slot &&
+        app->iomem.phase == IOMEM_IDLE) {
+        service_cpu_debug(app);
         return;
     }
 
@@ -240,6 +288,7 @@ void app_step(firmware_app_t *app, uint64_t now_us)
             fault(app, APP_FAULT_IMAGE);
     } else if (event == IOMEM_IDLE_POLL) {
         if (d->stage == APP_DOWNLOAD_COMPLETE) {
+            app->cpu_debug_slot = app->cpu_debug == APP_CPU_DEBUG_PENDING;
             app->key_slot_free = keyboard_poll(&app->keyboard, (d->last_flags & SPI_FLAG_KEY) != 0);
             const uint8_t buttons = hid_input_buttons(&app->hid) |
                 (now_us < app->cold_until ? 1u : 0u);

@@ -24,6 +24,53 @@ void console_init(console_t *c)
              "Type help for commands.\r\n" PROMPT);
 }
 
+static unsigned le16(const uint8_t *p)
+{
+    return (unsigned)p[0] | (unsigned)p[1]<<8;
+}
+
+static unsigned long le32(const uint8_t *p)
+{
+    return (unsigned long)le16(p) | (unsigned long)le16(p+2)<<16;
+}
+
+static void print_cpu_debug(console_t *c, const uint8_t *d)
+{
+    size_t n=0;
+    // 48 rows at most. Bound every append even if the wire is corrupt.
+#define APPEND(...) do { \
+    int len=snprintf((char *)c->output+n,sizeof c->output-n,__VA_ARGS__); \
+    if (len<0 || (size_t)len>=sizeof c->output-n) { \
+        output(c,"ERR: CPU debug output too long\r\n" PROMPT); return; \
+    } n+=(size_t)len; \
+} while (0)
+    APPEND("CPU address: $%02X%04X last opcode: $%04X=$%02X\r\n"
+           "IRQ asserted: %u bus error: %u ready: %u halted: %u boot: %u valid: %u RW: %u\r\n"
+           "CPU bus cycles: %lu IRQ edges: %u vector pulls: %u\r\n"
+           "Last vector: $%04X -> $%04X MMU: $%02X\r\n",
+           (unsigned)d[4],le16(d+2),le16(d+5),(unsigned)d[7],
+           (unsigned)(d[1]&1),(unsigned)((d[1]>>1)&1),
+           (unsigned)((d[1]>>2)&1),(unsigned)((d[1]>>3)&1),
+           (unsigned)((d[1]>>5)&1),(unsigned)((d[1]>>6)&1),
+           (unsigned)((d[1]>>7)&1),le32(d+8),le16(d+12),le16(d+18),
+           le16(d+14),le16(d+16),(unsigned)d[22]);
+    for (unsigned group=0;group<2;++group) {
+        const unsigned count=d[20+group], max=group?16:32;
+        const unsigned base=group?160:32;
+        APPEND("%s (%u):\r\n",group?"Recent bus":"First bus after latest IRQ",count);
+        for (unsigned i=0;i<count && i<max;++i) {
+            const uint8_t *r=d+base+4*i;
+            const unsigned f=r[3];
+            APPEND("%02u $%04X %c $%02X I%u A%u L%u\r\n",i,le16(r),
+                   f&4?'V':f&2?'F':f&1?'R':'W',(unsigned)r[2],
+                   (f>>3)&1,(f>>4)&1,(f>>5)&1);
+        }
+    }
+    APPEND("V=vector F=opcode R=read W=write I=IRQ A=ALTZP L=LC read\r\n" PROMPT);
+    c->output_len=n; c->output_off=0;
+#undef APPEND
+}
+
 static void execute(console_t *c, const console_context_t *ctx)
 {
     c->line[c->line_len]=0;
@@ -41,6 +88,7 @@ static void execute(console_t *c, const console_context_t *ctx)
                  "version  Firmware console revision\r\n"
                  "uptime   RP2040 uptime\r\n"
                  "mouse    Mouse IRQ and mailbox diagnostics\r\n"
+                 "cpu      Passive FPGA CPU/vector/bus trace\r\n"
                  "mouseirq on|off  Diagnostic IRQ wire override\r\n"
                  "reset    Plain Apple CPU reset\r\n"
                  "quit     Close this session\r\n" PROMPT);
@@ -108,6 +156,11 @@ static void execute(console_t *c, const console_context_t *ctx)
         output(c,ctx->app->iomem.mouse_irq_inhibit?
             "Mouse IRQ inhibited (pending causes retained; check mouse)\r\n" PROMPT:
             "Mouse IRQ enabled (check mouse)\r\n" PROMPT);
+    } else if (!strcmp(word,"cpu")) {
+        if (app_request_cpu_debug(ctx->app,ctx->now)) {
+            c->waiting_cpu_debug=true;
+            output(c,"Reading FPGA CPU snapshot...\r\n");
+        } else output(c,"ERR: CPU snapshot unavailable\r\n" PROMPT);
     } else if (!strcmp(word,"reset")) {
         if (app_request_cpu_reset(ctx->app,ctx->now)) {
             c->waiting_reset=true;
@@ -127,7 +180,17 @@ static void execute(console_t *c, const console_context_t *ctx)
 
 void console_poll(console_t *c, const console_context_t *ctx)
 {
-    if (!c->waiting_reset || c->output_off!=c->output_len) return;
+    if (c->output_off!=c->output_len) return;
+    if (c->waiting_cpu_debug) {
+        if (ctx->app->cpu_debug==APP_CPU_DEBUG_DONE)
+            print_cpu_debug(c,ctx->app->cpu_debug_data);
+        else if (ctx->app->cpu_debug==APP_CPU_DEBUG_FAILED)
+            output(c,"ERR: CPU snapshot unavailable (unsupported FPGA, reset, link or timeout)\r\n" PROMPT);
+        else return;
+        c->waiting_cpu_debug=false;
+        return;
+    }
+    if (!c->waiting_reset) return;
     if (ctx->app->remote_reset==APP_REMOTE_RESET_DONE) {
         // The SPI response and guard are observable; CPU execution is not.
         output(c,"CPU reset issued; guard elapsed; IOMEM responding.\r\n" PROMPT);
@@ -139,7 +202,7 @@ void console_poll(console_t *c, const console_context_t *ctx)
 
 void console_feed(console_t *c, uint8_t b, const console_context_t *ctx)
 {
-    if (c->output_off!=c->output_len || c->waiting_reset || c->closing) return;
+    if (c->output_off!=c->output_len || c->waiting_reset || c->waiting_cpu_debug || c->closing) return;
     // NVT Telnet: reject all options (client local echo), consume subnegotiation,
     // and handle escaped IAC. Parser state survives TCP segment boundaries.
     switch (c->telnet_state) {

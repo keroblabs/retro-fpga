@@ -37,7 +37,7 @@ void Driver::reset(bool ready) {
     rtl.reset_n=0; rtl.cpu_ready=0;
     rtl.cpu_rise_ce=0; rtl.cpu_fall_ce=0;
     rtl.core_addr=0; rtl.core_rw=1; rtl.core_m1=0; rtl.core_wdata=0;
-    rtl.core_halted=0; rtl.core_valid=1;
+    rtl.core_halted=0; rtl.core_valid=1; rtl.debug_cpu_state=0x100;
     rtl.cpu_rdata=0; rtl.cpu_rdata_valid=0; rtl.cpu_done=0;
     rtl.v_blanking=0; rtl.spi_cs=1; rtl.spi_clk=0; rtl.spi_mosi=0; rtl.CAS_IN=0;
     rtl.sd_card_detect_n=1; rtl.sd_spi_miso=1;
