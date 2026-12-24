@@ -32,7 +32,7 @@ typedef struct {
     mouse_card_t mouse;
     uint8_t mouse_params[5], mouse_response[5];
     uint8_t mouse_expected, mouse_received, mouse_length;
-    bool sent_mouse_irq, vbl_valid, mouse_irq_inhibit;
+    bool sent_mouse_irq, vbl_valid, mouse_irq_inhibit, mouse_irq_once;
     uint8_t vbl_count, last_mouse_serve;
     // Lifetime diagnostic counters; INIT and CPU reset do not erase them.
     uint32_t mouse_calls[MOUSE_CIN+1];

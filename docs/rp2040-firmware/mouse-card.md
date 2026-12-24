@@ -144,3 +144,15 @@ for interrupts may remain frozen even if the wire is released.
 Use `mouseirq on` to restore normal delivery; CPU reset also restores it.
 The console never communicates directly with SPI; the IOMEM scheduler
 publishes level changes at transaction boundaries.
+
+After the B-bit correction, the physical MultiScribe IRQ reached SERVE and
+READ, but the CPU subsequently returned to $FA4F (an operand byte of a
+monitor ROM JSR) and latched a nonzero-bank bus error. The second IRQ edge
+overwrote the first trace. For a controlled reproduction, inhibit interrupts
+before loading MultiScribe, then use `mouseirq once` instead of `mouseirq on`.
+After the first SERVE while an IRQ is asserted, the transport releases IRQ
+and inhibits subsequent assertions while preserving pending causes. Collect
+`cpu` and `mouse` before resetting, even if MultiScribe continues running.
+`mouseirq on` and `mouseirq off` cancel the one-shot setting; CPU reset
+restores normal continuous operation. This is diagnostic only, not a change
+to normal Mouse Card semantics.

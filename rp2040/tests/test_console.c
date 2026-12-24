@@ -52,6 +52,11 @@ int main(void)
     CHECK(app.iomem.mouse_irq_inhibit && app.iomem.mouse.irq==MOUSE_IRQ_VBL);
     feed("mouseirq on\n"); expect("enabled");
     CHECK(!app.iomem.mouse_irq_inhibit);
+    feed("mouseirq once\n"); expect("armed for one service");
+    CHECK(app.iomem.mouse_irq_once && !app.iomem.mouse_irq_inhibit);
+    feed("mouseirq off\n"); expect("inhibited");
+    CHECK(app.iomem.mouse_irq_inhibit && !app.iomem.mouse_irq_once);
+    feed("mouseirq on\n"); expect("enabled");
     feed("cpu\n"); expect("Reading FPGA CPU snapshot");
     CHECK(c.waiting_cpu_debug && app.cpu_debug==APP_CPU_DEBUG_PENDING);
     console_poll(&c,&ctx); CHECK(c.output_off==c.output_len);

@@ -790,6 +790,19 @@ static void test_mouse(void)
     f.vbl_count+=2; // missed frames coalesce to one pending VBL cause
     steps(&app,&f,100);
     CHECK(f.mouse_irq && app.iomem.mouse_vbl_edges==3);
+    // Single service preserves the first IRQ trace even when a subsequent
+    // VBL cause becomes pending before the foreground recovers.
+    app.iomem.mouse_irq_once=true;
+    const unsigned asserts=app.iomem.mouse_irq_asserts;
+    mouse_call(&app,&f,MOUSE_SERVE,NULL,0,1);
+    CHECK(!f.mouse_irq && app.iomem.mouse_irq_inhibit && !app.iomem.mouse_irq_once);
+    ++f.vbl_count;
+    steps(&app,&f,100);
+    CHECK(!f.mouse_irq && app.iomem.mouse.irq==MOUSE_IRQ_VBL);
+    CHECK(app.iomem.mouse_irq_asserts==asserts);
+    app.iomem.mouse_irq_inhibit=false;
+    steps(&app,&f,100);
+    CHECK(f.mouse_irq);
     const uint8_t off[]={0};
     mouse_call(&app,&f,MOUSE_SET,off,1,0);
     CHECK(!f.mouse_irq && app.iomem.mouse.mode==0);

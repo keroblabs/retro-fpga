@@ -42,7 +42,16 @@ static void execute_mouse(iomem_t *io)
     ++io->mouse_calls[cmd];
     io->mouse_length=(uint8_t)mouse_card_execute(&io->mouse,
         cmd,io->mouse_params,io->mouse_response);
-    if (cmd==MOUSE_SERVE) io->last_mouse_serve=io->mouse_response[0];
+    if (cmd==MOUSE_SERVE) {
+        io->last_mouse_serve=io->mouse_response[0];
+        // One-shot diagnostic: keep the actual interrupt asserted until
+        // it is serviced, then inhibit subsequent assertions. Pending
+        // causes and ordinary Mouse Card reads still behave normally.
+        if (io->mouse_irq_once && io->sent_mouse_irq) {
+            io->mouse_irq_once=false;
+            io->mouse_irq_inhibit=true;
+        }
+    }
     if (vbl_enabled != ((io->mouse.mode & MOUSE_IRQ_VBL) != 0)) {
         io->vbl_valid=false;
         io->next_vbl_poll=0;
