@@ -42,23 +42,34 @@ def resize(data, target):
     old = u16(data, TOTAL_BLOCKS)
     old_ptr = u16(data, BITMAP_PTR)
     old_map_size = bitmap_blocks(old)
-    if not 3 <= old <= len(data) // BLOCK_SIZE:
-        raise ValueError("invalid volume size or truncated input")
+    actual = len(data) // BLOCK_SIZE
+    if not 3 <= old <= MAX_BLOCKS:
+        raise ValueError("invalid declared volume size")
     if target < old:
         raise ValueError("shrinking a ProDOS volume is not supported")
     if old_ptr < 3 or old_ptr + old_map_size > old:
         raise ValueError("allocation bitmap is outside the volume")
+
+    if old_ptr + old_map_size > actual:
+        raise ValueError("truncated input: allocation bitmap is incomplete")
 
     old_map = data[old_ptr * BLOCK_SIZE:(old_ptr + old_map_size) * BLOCK_SIZE]
 
     def was_free(block):
         return bool(old_map[block // 8] & (0x80 >> (block % 8)))
 
+    # A trimmed image is safe to zero-extend only if every omitted block
+    # is marked free. A missing allocated block is not recoverable by padding.
+    if actual < old:
+        for block in range(actual, old):
+            if not was_free(block):
+                raise ValueError(f"truncated input: allocated block {block} is missing")
+
     # Refuse obvious inconsistencies rather than overwriting directory blocks.
     reserved = {0, 1, *range(old_ptr, old_ptr + old_map_size)}
     previous, block = 0, 2
     while block:
-        if not 2 <= block < old or block in reserved:
+        if not 2 <= block < min(old, actual) or block in reserved:
             raise ValueError("invalid or cyclic root directory chain")
         reserved.add(block)
         offset = block * BLOCK_SIZE
@@ -69,7 +80,7 @@ def resize(data, target):
         raise ValueError("boot, root directory or bitmap block marked free")
 
     if target == old:
-        return data[:old * BLOCK_SIZE], old, old_ptr, old_ptr
+        return data[:old * BLOCK_SIZE].ljust(old * BLOCK_SIZE, b"\x00"), old, old_ptr, old_ptr
 
     new_map_size = bitmap_blocks(target)
 
@@ -107,7 +118,7 @@ def resize(data, target):
             new_map[block // 8] |= 0x80 >> (block % 8)
 
     result = bytearray(data[:old * BLOCK_SIZE])
-    result.extend(bytes((target - old) * BLOCK_SIZE))
+    result.extend(bytes(target * BLOCK_SIZE - len(result)))
     start = new_ptr * BLOCK_SIZE
     result[start:start + len(new_map)] = new_map
     struct.pack_into("<H", result, BITMAP_PTR, new_ptr)
@@ -130,7 +141,8 @@ def main():
             raise ValueError("source must be a regular file")
         if source.stat().st_size > 65536 * BLOCK_SIZE:
             raise ValueError("input exceeds the raw ProDOS image size limit")
-        result, old, old_ptr, new_ptr = resize(source.read_bytes(), args.blocks)
+        data = source.read_bytes()
+        result, old, old_ptr, new_ptr = resize(data, args.blocks)
         # Exclusive creation protects the input and any existing output.
         with output.open("xb") as handle:
             try:
@@ -141,6 +153,8 @@ def main():
                 raise
     except (OSError, ValueError) as error:
         parser.exit(1, f"error: {error}\n")
+    if len(data) // BLOCK_SIZE < old:
+        print(f"Restored {old - len(data) // BLOCK_SIZE:,} omitted free blocks")
     print(f"{source}: {old} -> {args.blocks} blocks ({len(result):,} bytes)")
     print(f"Allocation bitmap: block {old_ptr} -> {new_ptr}")
     print(f"Output: {output}")

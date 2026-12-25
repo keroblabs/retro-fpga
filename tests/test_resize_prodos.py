@@ -105,6 +105,36 @@ class ResizeTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(output.stat().st_size, 33553920)
 
+    def test_trimmed_geos_geometry(self):
+        full = make_volume(65535, allocated=[1965])
+        trimmed = full[:1966 * 512]
+        result, old, old_ptr, new_ptr = resize_prodos.resize(trimmed, 65535)
+        self.assertEqual((old, old_ptr, new_ptr), (65535, 6, 6))
+        self.assertEqual(len(result), 33553920)
+        self.assertEqual(result, full)
+
+    def test_trimmed_volume_can_also_grow(self):
+        full = make_volume(16384, allocated=[10, 100])
+        trimmed = full[:101 * 512]
+        padded_result = resize_prodos.resize(full, 65535)
+        self.assertEqual(resize_prodos.resize(trimmed, 65535), padded_result)
+
+    def test_trimmed_image_with_missing_allocated_block_rejected(self):
+        full = make_volume(65535, allocated=[1966])
+        with self.assertRaisesRegex(ValueError, "allocated block 1966 is missing"):
+            resize_prodos.resize(full[:1966 * 512], 65535)
+
+    def test_truncated_bitmap_rejected(self):
+        full = make_volume(65535)
+        with self.assertRaisesRegex(ValueError, "bitmap is incomplete"):
+            resize_prodos.resize(full[:21 * 512], 65535)
+
+    def test_trimmed_directory_block_marked_free_rejected(self):
+        full = make_volume(65535)
+        struct.pack_into("<H", full, 5 * 512 + 2, 1966)
+        with self.assertRaisesRegex(ValueError, "root directory chain"):
+            resize_prodos.resize(full[:1966 * 512], 65535)
+
     def test_noop_preserves_image(self):
         source = make_volume(280)
         result, _, _, _ = resize_prodos.resize(source, 280)

@@ -34,13 +34,21 @@ With no explicit output filename the script creates `GEOS-resized.po`.
 The default is 65535 blocks; to choose another size, e.g. 32768:
 
 ```bash
-python3 scripts/resize-prodos.py GEOS.po GEOS-16MiB.po --blocks 32768
+python3 scripts/resize-prodos.py small.po small-16MiB.po --blocks 32768
 ```
 
 The script expands the volume header and allocation bitmap, relocating the
 bitmap if necessary; it preserves existing allocated file blocks and the boot
 blocks. It refuses shrinking, existing output files and unsupported layouts.
-It assumes the source filesystem is healthy; it is not a full ProDOS checker.
+Trimmed images are supported if the complete allocation bitmap is present and
+every omitted block is marked free. For example, a GEOS image of 1,966
+physical blocks declaring a 65,535-block volume can be restored by zero-padding
+to its declared size without modifying any existing bytes, including the
+header and bitmap. If any omitted block is allocated, the script refuses to
+proceed. Growth beyond the declared volume still updates the filesystem.
+
+It assumes the source filesystem is healthy; it is not a full ProDOS checker
+and cannot independently verify GEOS-specific hidden data.
 If GEOS is a 2MG or floppy image, first check that it is a compatible
 bootable ProDOS volume; growing a disk does not install or configure GEOS.
 
