@@ -64,10 +64,14 @@ int main(void)
     app.cpu_debug_data[1]=3;
     app.cpu_debug_data[14]=0xfe; app.cpu_debug_data[15]=0xff;
     app.cpu_debug_data[16]=0x04; app.cpu_debug_data[17]=0xfd;
-    app.cpu_debug_data[20]=32; app.cpu_debug_data[21]=16;
+    app.cpu_debug_data[20]=CPU_DEBUG_IRQ_ENTRIES; app.cpu_debug_data[21]=CPU_DEBUG_RECENT_ENTRIES;
+    app.cpu_debug_data[32+4*(CPU_DEBUG_IRQ_ENTRIES-1)]=0xab;
+    app.cpu_debug_data[CPU_DEBUG_RECENT_OFFSET]=0xcd;
     app.cpu_debug=APP_CPU_DEBUG_DONE;
     console_poll(&c,&ctx);
     CHECK(!c.waiting_cpu_debug);
+    CHECK(strstr((char *)c.output,"191 $00AB")!=NULL);
+    CHECK(strstr((char *)c.output,"00 $00CD")!=NULL);
     expect("Last vector: $FFFE -> $FD04");
     feed("cpu\n"); expect("Reading FPGA CPU snapshot");
     app.cpu_debug=APP_CPU_DEBUG_FAILED;

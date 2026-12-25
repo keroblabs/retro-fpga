@@ -3,6 +3,7 @@
 #include "VP65C816.h"
 #include "verilated.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <initializer_list>
@@ -192,6 +193,51 @@ void exercise(Cause cause,bool emulation,unsigned mx) {
     cpu.check(cpu.writes.back()==std::make_pair(0x1ffu,status),"RTI did not restore SP/P");
     cpu.check(cpu.vectors.size()==2,"unexpected second interrupt");
 }
+// Reproduce the physical trace's stack depth and the ROM's B-bit
+// discrimination sequence. No MMU model: this isolates CPU operations.
+void exercise_dispatch() {
+    Cpu cpu;
+    cpu.install_vector(0xfffc,entry);
+    cpu.install_vector(0xfffe,handler);
+    const std::vector<uint8_t> setup{
+        0x78,0xa2,0xfb,0x9a, // SEI; LDX #$FB; TXS
+        0xa9,0x80,0x38,0x58  // LDA #$80; SEC; CLI (saved P=$A1)
+    };
+    std::copy(setup.begin(),setup.end(),cpu.ram.begin()+entry);
+    const std::vector<uint8_t> dispatch{
+        0xd8,0x48,0x48,0x48, // CLD; three PHA
+        0x8a,0xba,0xe8,0xe8,0xe8,0xe8, // TXA; TSX; INX x4
+        0x48,0x98,0x48, // PHA; TYA; PHA
+        0xbd,0x00,0x01, // LDA $0100,X (saved P at $01F9)
+        0x29,0x10,0xa8,0x88, // AND #$10; TAY; DEY
+        0x30,0x03, // BMI IRQ path
+        0x4c,0x00,0x92, // wrong: BRK
+        0x4c,0x00,0x91  // correct: IRQ
+    };
+    std::copy(dispatch.begin(),dispatch.end(),cpu.ram.begin()+handler);
+    cpu.reset();
+    cpu.fetch(entry+setup.size()+1);
+    cpu.armed=true;
+    cpu.p.IRQ_N=0;
+    bool status_read=false;
+    for(unsigned n=0;n<200;++n) {
+        const auto b=cpu.tick();
+        if(b.opcode&&b.address==handler) {
+            cpu.p.IRQ_N=1;
+            cpu.check(cpu.ram[0x1f9]==0xa1,"unexpected physical-trace status");
+        }
+        if(cpu.last_opcode==handler+13 && b.valid && b.read && b.address==0x1f9) {
+            cpu.check(b.data==0xa1,"dispatcher read wrong status");
+            status_read=true;
+        }
+        if(b.opcode&&b.address==0x9200) cpu.check(false,"hardware IRQ misclassified as BRK");
+        if(b.opcode&&b.address==0x9100) {
+            cpu.check(status_read,"dispatcher did not read saved status at $01F9");
+            return;
+        }
+    }
+    cpu.check(false,"dispatcher timeout");
+}
 } // namespace
 
 int main(int argc,char** argv) {
@@ -213,6 +259,14 @@ int main(int argc,char** argv) {
                 ++failed;
             }
         }
+    }
+    try {
+        exercise_dispatch();
+        std::cout<<"PASS ROM-style IRQ discrimination at SP=$01FB\n";
+        ++passed;
+    } catch(const std::exception& e) {
+        std::cerr<<"FAIL ROM-style IRQ discrimination: "<<e.what()<<"\n";
+        ++failed;
     }
     std::cout<<passed<<" passed, "<<failed<<" failed\n";
     return failed?1:0;

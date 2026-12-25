@@ -156,3 +156,16 @@ and inhibits subsequent assertions while preserving pending causes. Collect
 `mouseirq on` and `mouseirq off` cancel the one-shot setting; CPU reset
 restores normal continuous operation. This is diagnostic only, not a change
 to normal Mouse Card semantics.
+
+The one-shot hardware capture confirmed exactly one IRQ assertion and one
+release, one SERVE and one READ, and the same invalid RTI target. On entry
+the CPU correctly saved $F514 and P=$A1 (B clear) at AUX stack addresses
+$01FB-$01F9, then fetched $C3FA through the auxiliary language card. At
+the failing return ALTZP was clear and RTI read P=$FF and PC=$FA4F at
+main stack addresses $010B-$010D. The monitor's BRK path contains a JSR
+whose stacked return address is $FA4F; that is a strong clue, not proof
+that the ROM took that branch. The first 32 entries ended before the
+ROM's stack status read. CPU debug protocol D2 extends this trace to
+192 cycles while preserving the final 16 cycles, requiring matching
+FPGA and RP2040 builds. A direct CPU regression also isolates the
+ROM-style status discrimination sequence at SP=$01FB.

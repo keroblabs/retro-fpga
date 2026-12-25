@@ -177,7 +177,7 @@ bool app_request_cpu_debug(firmware_app_t *app, uint64_t now_us)
     app->cpu_debug = APP_CPU_DEBUG_PENDING;
     app->cpu_debug_started = app->cpu_debug_slot = false;
     app->cpu_debug_count = 0;
-    app->cpu_debug_deadline = now_us + 2000000u;
+    app->cpu_debug_deadline = now_us + 5000000u;
     return true;
 }
 

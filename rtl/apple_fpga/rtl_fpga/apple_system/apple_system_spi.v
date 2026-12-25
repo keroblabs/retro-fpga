@@ -44,7 +44,7 @@ module apple_system_spi (
     output reg       dma_control_wr,
     input      [7:0] dma_data_out,
     input      [7:0] dma_status,
-    output reg [7:0] debug_index,
+    output reg [9:0] debug_index,
     output reg       debug_snapshot,
     input      [7:0] debug_data
 );
@@ -209,7 +209,7 @@ always @(posedge clk) begin
         cpu_irq_n <= 1'b1;
         v_blanking_d <= 1'b0;
         vbl_count <= 8'd0;
-        debug_index <= 8'd0;
+        debug_index <= 10'd0;
         debug_snapshot <= 1'b0;
         debug_snapshot_valid <= 1'b0;
 
@@ -392,9 +392,9 @@ always @(posedge clk) begin
                         5'd21: if (rx_shifter_x[7:0] == 8'hA5) begin
                             debug_snapshot <= 1'b1;
                             debug_snapshot_valid <= 1'b1;
-                            debug_index <= 8'd0;
+                            debug_index <= 10'd0;
                         end
-                        5'd22: if (debug_snapshot_valid && debug_index != 8'hFF)
+                        5'd22: if (debug_snapshot_valid && debug_index != 10'h3FF)
                             debug_index <= debug_index + 1'b1;
                         default: begin
                         end

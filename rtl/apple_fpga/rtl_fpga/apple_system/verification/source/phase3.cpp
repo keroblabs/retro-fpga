@@ -245,10 +245,13 @@ void mouse_irq(Driver& d,SpiController& spi) {
     const auto vlo=d.read(0xfffe), vhi=d.read(0xffff);
     d.rtl.debug_cpu_state=0x300; // VPB high, simulated CPU bus-error flag
     d.read(0x1234,true);
+    // Fill beyond both old 8-bit byte cursor and old trace limit.
+    // The vector and opcode cycles precede the marker sequence below.
+    for (unsigned i=0;i<210;++i) d.write(uint16_t(0x2000+i),uint8_t(i));
     spi.exchange(21,0xa5);
-    std::array<uint8_t,224> snapshot{};
+    std::array<uint8_t,864> snapshot{};
     for(auto& byte:snapshot) byte=spi.exchange(22).data;
-    equal(snapshot[0],0xd1,"debug snapshot signature");
+    equal(snapshot[0],0xd2,"debug snapshot signature");
     equal(snapshot[1]&3,3,"debug IRQ/error flags");
     equal(snapshot[12],1,"IRQ edge count");
     equal(snapshot[14],0xfe,"vector low address");
@@ -256,13 +259,30 @@ void mouse_irq(Driver& d,SpiController& spi) {
     equal(snapshot[16],vlo,"vector low data");
     equal(snapshot[17],vhi,"vector high data");
     equal(snapshot[18],2,"vector pulls");
-    if(snapshot[20]==0 || snapshot[20]>32 || snapshot[21]!=16)
-        throw std::runtime_error("debug trace counts");
+    equal(snapshot[20],192,"first trace saturates");
+    equal(snapshot[21],16,"recent trace saturates");
+    unsigned start=0;
+    while (start<16 && (snapshot[32+4*start]!=0 || snapshot[33+4*start]!=0x20))
+        ++start;
+    if(start==16) throw std::runtime_error("IRQ trace marker not found");
+    for(unsigned i=start;i<192;++i) {
+        const unsigned pos=32+4*i, marker=i-start;
+        equal(snapshot[pos],marker,"first trace marker address low");
+        equal(snapshot[pos+1],0x20,"first trace marker address high");
+        equal(snapshot[pos+2],marker,"first trace marker data");
+        equal(snapshot[pos+3]&1,0,"first trace marker write");
+    }
+    for(unsigned i=0;i<16;++i) {
+        const unsigned pos=800+4*i, marker=194+i;
+        equal(snapshot[pos],marker,"recent trace marker address low");
+        equal(snapshot[pos+1],0x20,"recent trace marker address high");
+        equal(snapshot[pos+2],marker,"recent trace marker data");
+    }
     // Snapshot must remain stable even as SPI clocks additional bus
     // accesses; starting a new snapshot after IRQ release changes flags.
     spi.exchange(19,0);
     spi.exchange(21,0xa5);
-    equal(spi.exchange(22).data,0xd1,"second snapshot signature");
+    equal(spi.exchange(22).data,0xd2,"second snapshot signature");
     equal(spi.exchange(22).data&1,0,"second snapshot sees IRQ released");
 }
 void publish_edges(Driver& d,SpiController& spi) {

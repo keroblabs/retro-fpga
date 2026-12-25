@@ -134,16 +134,16 @@ Telnet `cpu` queues a snapshot through the normal cooperative SPI owner,
 interleaving one diagnostic frame with ordinary idle mailbox polls. It never
 requests DMA ownership, halts the CPU or reads Apple memory through the CPU.
 It requires a compatible FPGA and the RP2040 firmware to be operational.
-A reset, incompatible FPGA or two-second deadline ends the diagnostic request
+A reset, incompatible FPGA or five-second deadline ends the diagnostic request
 without faulting the normal Apple service. A busy mailbox can delay it.
 
 Selector 21 with payload A5 captures the registers and both trace buffers in a
-single FPGA master-clock edge; selector 22 reads the following 224 bytes in
+single FPGA master-clock edge; selector 22 reads the following 864 bytes in
 order. All multibyte fields are little-endian.
 
 | Offset | Value |
 | ---: | --- |
-| 0 | Version signature D1 |
+| 0 | Version signature D2 (requires matching RP2040 firmware; D1 rejected) |
 | 1 | Flags bits 0–7: SPI IRQ asserted, CPU bus error, ready, halted, reset active, bootstrap active, core valid, read |
 | 2–4 | Current CPU address (24 bits) |
 | 5–7 | Last completed opcode fetch address and byte |
@@ -151,11 +151,11 @@ order. All multibyte fields are little-endian.
 | 12–13 | SPI IRQ assertion edges |
 | 14–17 | Last vector low address, vector target word |
 | 18–19 | Vector pull count (includes reset and software vectors) |
-| 20–21 | First-after-IRQ and recent trace counts (max 32/16) |
+| 20–21 | First-after-IRQ and recent trace counts (max 192/16) |
 | 22 | MMU bits 0–7: ALTZP, LC read, LC write, LC bank, RAMRD, RAMWR, SLOTxROM, SLOT3ROM |
 | 23–31 | Reserved zero |
-| 32–159 | First 32 bus cycles after latest SPI IRQ assertion, oldest first |
-| 160–223 | Most recent 16 bus cycles at snapshot, oldest first |
+| 32–799 | First 192 bus cycles after latest SPI IRQ assertion, oldest first |
+| 800–863 | Most recent 16 bus cycles at snapshot, oldest first |
 
 Each trace entry is address low/high, data, flags. Trace flags bits 0–5
 are read, opcode fetch, vector pull (VPB low), SPI IRQ asserted, ALTZP,

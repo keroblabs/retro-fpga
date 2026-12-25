@@ -37,7 +37,7 @@ static unsigned long le32(const uint8_t *p)
 static void print_cpu_debug(console_t *c, const uint8_t *d)
 {
     size_t n=0;
-    // 48 rows at most. Bound every append even if the wire is corrupt.
+    // 208 rows at most. Bound every append even if the wire is corrupt.
 #define APPEND(...) do { \
     int len=snprintf((char *)c->output+n,sizeof c->output-n,__VA_ARGS__); \
     if (len<0 || (size_t)len>=sizeof c->output-n) { \
@@ -55,8 +55,8 @@ static void print_cpu_debug(console_t *c, const uint8_t *d)
            (unsigned)((d[1]>>7)&1),le32(d+8),le16(d+12),le16(d+18),
            le16(d+14),le16(d+16),(unsigned)d[22]);
     for (unsigned group=0;group<2;++group) {
-        const unsigned count=d[20+group], max=group?16:32;
-        const unsigned base=group?160:32;
+        const unsigned count=d[20+group], max=group?CPU_DEBUG_RECENT_ENTRIES:CPU_DEBUG_IRQ_ENTRIES;
+        const unsigned base=group?CPU_DEBUG_RECENT_OFFSET:32;
         APPEND("%s (%u):\r\n",group?"Recent bus":"First bus after latest IRQ",count);
         for (unsigned i=0;i<count && i<max;++i) {
             const uint8_t *r=d+base+4*i;

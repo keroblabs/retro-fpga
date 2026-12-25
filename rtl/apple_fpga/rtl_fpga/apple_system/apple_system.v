@@ -253,7 +253,7 @@ module apple_system #(
     // Passive CPU bus recorder. Neither SPI readout nor snapshot changes
     // the CPU/MMU/mailbox. Only completed CPU transactions are recorded;
     // internal cycles and DMA accesses cannot masquerade as instructions.
-    wire [7:0] debug_index;
+    wire [9:0] debug_index;
     wire debug_snapshot;
     reg [7:0] debug_data;
     wire debug_vpb = debug_cpu_state[8];
@@ -270,12 +270,12 @@ module apple_system #(
         else if (core_done && !dma_cpu_sel)
             debug_response_seen <= 1'b1;
     end
-    reg [31:0] debug_irq_trace [0:31];
+    reg [31:0] debug_irq_trace [0:191];
     reg [31:0] debug_recent_trace [0:15];
-    reg [31:0] snap_irq_trace [0:31];
+    reg [31:0] snap_irq_trace [0:191];
     reg [31:0] snap_recent_trace [0:15];
     reg [7:0] debug_header [0:31];
-    reg [5:0] debug_irq_count, snap_irq_count;
+    reg [7:0] debug_irq_count, snap_irq_count;
     reg [4:0] debug_recent_count, snap_recent_count;
     reg [3:0] debug_recent_head, snap_recent_head;
     reg debug_capture, debug_irq_d;
@@ -289,7 +289,7 @@ module apple_system #(
                              !core_irq_n,!debug_vpb,core_m1,core_rw};
     wire [31:0] debug_entry = {debug_flags,
                            core_rw ? core_rdata : core_wdata,core_addr};
-    wire [4:0] debug_irq_offset = debug_index[6:2] - 5'd8;
+    wire [7:0] debug_irq_offset = debug_index[9:2] - 8'd8;
     wire [3:0] debug_recent_offset = debug_index[5:2] - 4'd8;
     wire [3:0] debug_recent_index = snap_recent_head -
                                       snap_recent_count[3:0] + debug_recent_offset;
@@ -300,7 +300,7 @@ module apple_system #(
         if (!core_reset_n) begin
             debug_irq_d <= 1'b1;
             debug_capture <= 1'b0;
-            debug_irq_count <= 6'd0;
+            debug_irq_count <= 8'd0;
             debug_recent_count <= 5'd0;
             debug_recent_head <= 4'd0;
             debug_last_pc <= 16'd0;
@@ -313,13 +313,13 @@ module apple_system #(
         end else begin
             debug_irq_d <= core_irq_n;
             if (debug_irq_d && !core_irq_n) begin
-                debug_irq_count <= 6'd0;
+                debug_irq_count <= 8'd0;
                 debug_capture <= 1'b1;
                 debug_irq_edges <= debug_irq_edges + 1'b1;
             end else if (debug_commit && debug_capture) begin
-                debug_irq_trace[debug_irq_count[4:0]] <= debug_entry;
+                debug_irq_trace[debug_irq_count] <= debug_entry;
                 debug_irq_count <= debug_irq_count + 1'b1;
-                if (debug_irq_count == 6'd31)
+                if (debug_irq_count == 8'd191)
                     debug_capture <= 1'b0;
             end
             if (debug_commit) begin
@@ -348,7 +348,7 @@ module apple_system #(
     // single master edge, then let the RP2040 read them at its own pace.
     always @(posedge clk) begin
         if (!core_reset_n) begin
-            snap_irq_count <= 6'd0;
+            snap_irq_count <= 8'd0;
             snap_recent_count <= 5'd0;
             snap_recent_head <= 4'd0;
             for (di=0; di<32; di=di+1)
@@ -357,11 +357,11 @@ module apple_system #(
             snap_irq_count <= debug_irq_count;
             snap_recent_count <= debug_recent_count;
             snap_recent_head <= debug_recent_head;
-            for (di=0; di<32; di=di+1)
+            for (di=0; di<192; di=di+1)
                 snap_irq_trace[di] <= debug_irq_trace[di];
             for (di=0; di<16; di=di+1)
                 snap_recent_trace[di] <= debug_recent_trace[di];
-            debug_header[0] <= 8'hD1;
+            debug_header[0] <= 8'hD2;
             debug_header[1] <= {core_rw,core_valid,boot_active,!core_reset_n,
                                core_halted,cpu_ready,debug_bus_error,!core_irq_n};
             debug_header[2] <= core_addr[7:0];
@@ -382,7 +382,7 @@ module apple_system #(
             debug_header[17] <= debug_vector_word[15:8];
             debug_header[18] <= debug_vector_pulls[7:0];
             debug_header[19] <= debug_vector_pulls[15:8];
-            debug_header[20] <= {2'b00,debug_irq_count};
+            debug_header[20] <= debug_irq_count;
             debug_header[21] <= {3'b000,debug_recent_count};
             debug_header[22] <= debug_map;
             for (di=23; di<32; di=di+1)
@@ -393,10 +393,10 @@ module apple_system #(
     always @(*) begin
         debug_word = 32'd0;
         debug_data = 8'hFF;
-        if (debug_index < 8'd32)
+        if (debug_index < 10'd32)
             debug_data = debug_header[debug_index[4:0]];
-        else if (debug_index < 8'd160) begin
-            if ({1'b0,debug_irq_offset} < snap_irq_count)
+        else if (debug_index < 10'd800) begin
+            if (debug_irq_offset < snap_irq_count)
                 debug_word = snap_irq_trace[debug_irq_offset];
             case (debug_index[1:0])
                 2'd0: debug_data = debug_word[7:0];
@@ -404,7 +404,7 @@ module apple_system #(
                 2'd2: debug_data = debug_word[23:16];
                 2'd3: debug_data = debug_word[31:24];
             endcase
-        end else if (debug_index < 8'd224) begin
+        end else if (debug_index < 10'd864) begin
             if ({1'b0,debug_recent_offset} < snap_recent_count)
                 debug_word = snap_recent_trace[debug_recent_index];
             case (debug_index[1:0])

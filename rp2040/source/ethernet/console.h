@@ -3,7 +3,7 @@
 #include "app.h"
 #include <stddef.h>
 
-enum { CONSOLE_LINE_SIZE=80, CONSOLE_OUTPUT_SIZE=2048, CONSOLE_PORT=23 };
+enum { CONSOLE_LINE_SIZE=80, CONSOLE_OUTPUT_SIZE=8192, CONSOLE_PORT=23 };
 typedef struct {
     firmware_app_t *app;
     uint64_t now;

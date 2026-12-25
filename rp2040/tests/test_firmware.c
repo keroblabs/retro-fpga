@@ -845,7 +845,7 @@ static void test_cpu_debug(void)
     steps(&app,&f,5);
     f.replies_count=0;
     request(&f,IOMEM_GET_CLOCK);
-    for (unsigned n=0;n<2000 && app.cpu_debug==APP_CPU_DEBUG_PENDING;++n)
+    for (unsigned n=0;n<10000 && app.cpu_debug==APP_CPU_DEBUG_PENDING;++n)
         steps(&app,&f,1);
     CHECK(app.cpu_debug==APP_CPU_DEBUG_DONE && app.cpu_debug_count==CPU_DEBUG_SIZE);
     CHECK(f.debug_snapshots==1 && f.debug_index==CPU_DEBUG_SIZE);
@@ -858,7 +858,7 @@ static void test_cpu_debug(void)
     steps(&app,&f,20);
     CHECK(app.cpu_debug==APP_CPU_DEBUG_FAILED && app.diag.stage==APP_DOWNLOAD_COMPLETE);
     CHECK(app_request_cpu_debug(&app,f.now/1000));
-    f.now+=UINT64_C(2000001000);
+    f.now+=UINT64_C(5000001000);
     steps(&app,&f,1);
     CHECK(app.cpu_debug==APP_CPU_DEBUG_FAILED && app.diag.stage==APP_DOWNLOAD_COMPLETE);
 }

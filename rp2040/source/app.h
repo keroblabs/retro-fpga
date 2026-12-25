@@ -47,7 +47,8 @@ typedef struct {
     app_remote_reset_t remote_reset;
     app_cpu_debug_t cpu_debug;
     bool cpu_debug_started, cpu_debug_slot;
-    uint8_t cpu_debug_count, cpu_debug_data[CPU_DEBUG_SIZE];
+    uint16_t cpu_debug_count;
+    uint8_t cpu_debug_data[CPU_DEBUG_SIZE];
     uint64_t cpu_debug_deadline;
 } firmware_app_t;
 
