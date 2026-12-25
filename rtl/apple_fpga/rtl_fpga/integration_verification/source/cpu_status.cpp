@@ -238,6 +238,76 @@ void exercise_dispatch() {
     }
     cpu.check(false,"dispatcher timeout");
 }
+// TSX must derive N and Z from X's effective width. The 16-bit
+// stack pointer can have a different sign/zero result from its low byte.
+void exercise_tsx(bool emulation,unsigned mx,unsigned sp) {
+    Cpu cpu;
+    // Keep the test program away from the native stack range $8000+.
+    constexpr unsigned tsx_entry=0x6000;
+    cpu.install_vector(0xfffc,tsx_entry);
+    unsigned pos=tsx_entry;
+    auto emit=[&](std::initializer_list<uint8_t> bytes) {
+        for(auto byte:bytes) cpu.ram.at(pos++)=byte;
+    };
+    emit({0x78}); // SEI
+    if(emulation) {
+        emit({0xa2,uint8_t(sp),0x9a}); // LDX #low(S); TXS
+    } else {
+        emit({0x18,0xfb,0xc2,0x30,0xa9,uint8_t(sp),uint8_t(sp>>8),0x1b});
+        // CLC; XCE; REP #$30; LDA #S; TCS
+        if(mx) emit({0xe2,uint8_t(mx)});
+    }
+    // Preserve C/D/I/V and the selected M/X across TSX.
+    emit({0x38,0xf8,0xe2,0x40,0xba,0x08,0x8e,0x10,0x03});
+    // SEC; SED; SEP #$40; TSX; PHP; STX $0310
+    const bool x8=emulation||(mx&0x10);
+    const unsigned x=sp&(x8?0xffu:0xffffu);
+    const unsigned sign=x8?0x80:0x8000;
+    const unsigned status=0x4d|(emulation?0x30:mx)|(x&sign?0x80:0)|(x==0?2:0);
+    cpu.ram[0x0310]=cpu.ram[0x0311]=0xa5;
+    cpu.reset();
+    cpu.fetch(pos);
+    cpu.check(cpu.ram[sp]==status,"TSX N/Z or preserved status flags incorrect");
+    cpu.check(cpu.ram[0x0310]==(x&0xff),"TSX X low incorrect");
+    cpu.check(cpu.ram[0x0311]==(x8?0xa5:(x>>8)),"TSX X high/width incorrect");
+}
+
+// Synthetic equivalent of ProDOS's asymmetric stack guard. TSX; BMI
+// must skip 16 pulls for SP=$FA, while LDX #$FA; BMI skips 16 pushes.
+// A bad TSX sign leaves SP=$0A at RTI, exactly the hardware failure.
+void exercise_tsx_irq_guard() {
+    Cpu cpu;
+    cpu.install_vector(0xfffc,entry);
+    cpu.ram[0x1fb]=0x24; cpu.ram[0x1fc]=0x00; cpu.ram[0x1fd]=0x91;
+    const std::vector<uint8_t> code{
+        0x78,0xa2,0xfa,0x9a, // SEI; LDX #$FA; TXS
+        0xba,0x30,0x06, // TSX; BMI skip_pulls
+        0xa0,0x0f,0x68,0x88,0x10,0xfc, // LDY #15; PLA; DEY; BPL loop
+        0xa2,0xfa,0x30,0x06, // LDX #$FA; BMI skip_pushes
+        0xa0,0x0f,0x48,0x88,0x10,0xfc, // LDY #15; PHA; DEY; BPL loop
+        0x40 // RTI
+    };
+    std::copy(code.begin(),code.end(),cpu.ram.begin()+entry);
+    cpu.reset();
+    const auto rti=entry+code.size()-1;
+    for(unsigned i=0;i<200;++i) {
+        const auto b=cpu.tick();
+        if(b.opcode&&b.address==rti) {
+            // Pin-level RTI stack reads, followed by the expected target.
+            for(unsigned n=0;n<16;++n) {
+                const auto ret=cpu.tick();
+                if(ret.valid&&ret.read&&!ret.opcode&&ret.address>=0x100&&ret.address<0x200)
+                    cpu.check(ret.address>=0x1fb&&ret.address<=0x1fd,"RTI used displaced stack frame");
+                if(ret.opcode) {
+                    cpu.check(ret.address==0x9100,"RTI used wrong return PC after stack guard");
+                    return;
+                }
+            }
+            cpu.check(false,"RTI timeout");
+        }
+    }
+    cpu.check(false,"stack guard did not reach RTI");
+}
 } // namespace
 
 int main(int argc,char** argv) {
@@ -266,6 +336,30 @@ int main(int argc,char** argv) {
         ++passed;
     } catch(const std::exception& e) {
         std::cerr<<"FAIL ROM-style IRQ discrimination: "<<e.what()<<"\n";
+        ++failed;
+    }
+    for(unsigned mode=0;mode<5;++mode) {
+        const bool emulation=mode==0;
+        const unsigned mx=emulation?0x30:(mode-1)*0x10;
+        for(unsigned sp:{0x0100u,0x017fu,0x0180u,0x01fau,0x01ffu,
+                         0x0000u,0x8000u,0x807fu,0x8080u,0x8001u}) {
+            if(emulation&&(sp>>8)!=1) continue;
+            try {
+                exercise_tsx(emulation,mx,sp);
+                ++passed;
+            } catch(const std::exception& e) {
+                std::cerr<<"FAIL TSX mode="<<mode<<" SP=$"<<std::hex<<sp<<std::dec
+                         <<": "<<e.what()<<"\n";
+                ++failed;
+            }
+        }
+    }
+    try {
+        exercise_tsx_irq_guard();
+        std::cout<<"PASS ProDOS-style TSX/BMI stack guard and RTI\n";
+        ++passed;
+    } catch(const std::exception& e) {
+        std::cerr<<"FAIL ProDOS-style TSX/BMI stack guard: "<<e.what()<<"\n";
         ++failed;
     }
     std::cout<<passed<<" passed, "<<failed<<" failed\n";

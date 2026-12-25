@@ -588,7 +588,11 @@ Separate opt-in Verilator target hardware_cpu_tests, label phase6d:
   emulation and all four native M/X combinations. Checks stack status,
   vector pulls, return PC, and status/SP restored by RTI. This covers the
   emulation B-bit mux fix: hardware interrupt pushes B=0, software pushes
-  B=1, and native mode pushes the real X flag.
+  B=1, and native mode pushes the real X flag. Also checks ROM-style
+  IRQ discrimination, TSX N/Z and X across emulation and all native M/X
+  combinations, and the ProDOS-style TSX/BMI 16-byte stack guard through
+  RTI. The TSX result flags must follow the destination index width, not
+  the physical 16-bit stack pointer.
 - cpu_irq_lc: complete autonomous Apple/SD boot and SPI IRQ through an
   AUX0 language-card vector at $FFFE/$FFFF, handler at $FD04, stacked
   status, stack pointer and return to foreground. Retain this full

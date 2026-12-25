@@ -169,3 +169,17 @@ ROM's stack status read. CPU debug protocol D2 extends this trace to
 192 cycles while preserving the final 16 cycles, requiring matching
 FPGA and RP2040 builds. A direct CPU regression also isolates the
 ROM-style status discrimination sequence at SP=$01FB.
+
+The extended D2 capture disproved the suspected BRK path: the ROM read
+P=$21 at AUX $01F9, selected hardware IRQ, and constructed a synthetic
+main-stack frame ($C3F4, P=$F4) at $01FC/$01FD and $01FB. It entered
+ProDOS at $BFEB with SP=$FA, confirmed by the write of $FA to $BF8B at
+$DF49. The installed ProDOS bytes in the repository hard-drive image
+match the physical trace. Its stack guard at $DF64 uses TSX/BMI to skip
+16 pulls for a high stack pointer, and its exit at $DFB6 uses LDX
+$BF8B/BMI to skip 16 pushes. TSX microcode forced the ALU to 16-bit
+width: SP=$01FA produced X=$FA but N=0, whereas LDX $BF8B produces
+N=1. The asymmetric guard therefore explains the observed +16 stack
+displacement to $0A, with RTI reading $010B-$010D instead of $01FB-$01FD.
+Correct TSX microcode to select ALU width by X/E, not force 16-bit;
+TSC remains 16-bit. The physical retest is still required.
