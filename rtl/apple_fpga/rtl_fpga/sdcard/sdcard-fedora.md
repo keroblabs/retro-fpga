@@ -98,6 +98,8 @@ check_geometry && sudo mkfs.fat -F 32 -n RETRODATA "$P2" && sudo fsck.fat -n "$P
 
 ## 2. Write and verify the raw ProDOS images
 
+For replacing just one drive on an existing card, see the [SD hard-drive workflow](../../../../docs/sd-card-hdd-workflow.md), including the ProDOS image enlargement utility.
+
 Use raw 512-byte **ProDOS block order** images, not 2MG, ZIP, or DOS-ordered
 sector dumps. Drive 1 needs a bootable image with ProDOS and its startup files;
 drive 2 can be a blank formatted ProDOS volume. Give the two volumes distinct
